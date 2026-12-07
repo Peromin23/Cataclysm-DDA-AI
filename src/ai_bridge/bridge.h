@@ -346,6 +346,24 @@ class bridge
             return latest_;
         }
 
+        // Latest actual rendered image, independent of the RL step cache.
+        // Frame inspection works before input/reward providers are connected.
+        void publish_frame( std::vector<std::uint8_t> rgb ) {
+            if( rgb.size() != frame_bytes ) {
+                throw std::invalid_argument( "invalid RGB frame size" );
+            }
+            auto pixels = std::make_shared<const std::vector<std::uint8_t>>( std::move( rgb ) );
+            std::lock_guard<std::mutex> lock( mutex_ );
+            if( stage_ != phase::stopping ) {
+                live_frame_ = std::move( pixels );
+            }
+        }
+
+        std::shared_ptr<const std::vector<std::uint8_t>> latest_frame() const {
+            std::lock_guard<std::mutex> lock( mutex_ );
+            return live_frame_;
+        }
+
         void stop() {
             std::lock_guard<std::mutex> lock( mutex_ );
             stage_ = phase::stopping;
@@ -383,5 +401,6 @@ class bridge
         std::optional<command> pending_;
         std::optional<command> active_;
         std::shared_ptr<const result> latest_;
+        std::shared_ptr<const std::vector<std::uint8_t>> live_frame_;
 };
 } // namespace cdda_ai
