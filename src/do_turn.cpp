@@ -1,4 +1,7 @@
 #include "do_turn.h"
+#if defined(CDDA_AI_BRIDGE)
+#include "ai_bridge/input_controller.h"
+#endif
 
 #if defined(EMSCRIPTEN)
 #include <emscripten.h>
@@ -112,6 +115,9 @@ namespace turn_handler
 {
 bool cleanup_at_end()
 {
+#if defined(CDDA_AI_BRIDGE)
+    cdda_ai::finish_game_input( g->uquit == QUIT_DIED || g->uquit == QUIT_SUICIDE );
+#endif
     avatar &u = get_avatar();
     if( g->uquit == QUIT_DIED || g->uquit == QUIT_SUICIDE ) {
         // Put (non-hallucinations) into the overmap so they are not lost.
@@ -539,6 +545,9 @@ bool game::do_turn()
     if( is_game_over() ) {
         return turn_handler::cleanup_at_end();
     }
+#if defined(CDDA_AI_BRIDGE)
+    cdda_ai::pump_game_input_boundary();
+#endif
 
     drain_renderer_recovery();
 
