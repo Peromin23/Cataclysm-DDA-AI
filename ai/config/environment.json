@@ -1,0 +1,28 @@
+{
+    "executable": "cataclysm-tiles.exe",
+    "instance_count": 4,
+    "base_port": 15001,
+    "instances_directory": "instances",
+    "frame_source": "ascii",
+    "auto_episode": true,
+    "auto_restart_episode": true,
+    "restart_on_crash": true,
+    "keep_worlds": true,
+    "seed_mode": "sequence",
+    "seed": 12345,
+    "character_profile": "ai/config/character.json",
+    "startup_timeout_sec": 300,
+    "step_timeout_sec": 120,
+    "socket_timeout_ms": 1000,
+    "monitor_interval_sec": 1,
+    "heartbeat_interval_sec": 5,
+    "max_restart_attempts": 3,
+    "restart_delays_sec": [
+        2,
+        5,
+        15
+    ],
+    "restart_on_unresponsive": false,
+    "unresponsive_heartbeats": 3,
+    "stop_timeout_sec": 5
+}

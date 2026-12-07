@@ -14,6 +14,8 @@ class VectorError(RuntimeError):
 
 class VectorCDDAEnv:
     def __init__(self, endpoints, *, env_factory=CDDAEnv, **kwargs):
+        self._env_factory = env_factory
+        self._env_kwargs = kwargs
         endpoints = list(endpoints)
         if not endpoints or len({p for p, _ in endpoints}) != len(endpoints):
             raise ValueError("Provide unique (port, token) endpoints")
@@ -99,6 +101,24 @@ class VectorCDDAEnv:
             raise ValueError("Unsupported operator command")
         i = self._index(index)
         return self._batch(command, {i: ()})[i]
+
+    def mark_failed(self, index):
+        self._failed.add(self._index(index))
+
+    def replace_at(self, index, port, token):
+        """Replace only one connection, on its existing socket-owner thread."""
+        i = self._index(index)
+        self.mark_failed(i)
+        old = self._envs[i]
+
+        def replace():
+            if old is not None:
+                old.close()
+            return self._env_factory(port=port, token=token, **self._env_kwargs)
+
+        self._envs[i] = None
+        self._envs[i] = self._workers[i].submit(replace).result()
+        # Remains failed until a new initial observation is explicitly accepted.
 
     def close(self):
         if self._closed:

@@ -1,0 +1,475 @@
+"""Own CDDA subprocesses and supervise one independent vector slot per game."""
+from dataclasses import dataclass, field
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import subprocess
+import threading
+import time
+import uuid
+
+import zmq
+
+from .env import CDDAEnv
+from .protocol import BridgeError
+from .vector_env import VectorCDDAEnv, VectorError
+from .process_monitor import ProcessMonitor
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class InstanceLost(RuntimeError):
+    def __init__(self, index, generation_id, reason):
+        super().__init__(f"Instance {index} generation {generation_id}: {reason}")
+        self.index, self.generation_id, self.reason = index, generation_id, reason
+
+
+def load_config(config, root=ROOT):
+    defaults = json.loads((ROOT / "ai/config/environment.json").read_text(encoding="utf-8"))
+    data = dict(config) if isinstance(config, dict) else json.loads(Path(config).read_text(encoding="utf-8"))
+    unknown = set(data) - set(defaults)
+    if unknown:
+        raise ValueError(f"Unknown settings: {sorted(unknown)}")
+    c = {**defaults, **data}
+    for key in ("instance_count", "base_port", "max_restart_attempts", "socket_timeout_ms",
+                "unresponsive_heartbeats"):
+        if type(c[key]) is not int or c[key] < 1:
+            raise ValueError(f"Invalid {key}")
+    if c["base_port"] + c["instance_count"] - 1 > 65535:
+        raise ValueError("Port range exceeds 65535")
+    for key in ("auto_episode", "auto_restart_episode", "restart_on_crash",
+                "keep_worlds", "restart_on_unresponsive"):
+        if type(c[key]) is not bool:
+            raise ValueError(f"Invalid {key}")
+    if not c["auto_episode"]:
+        raise ValueError("InstanceManager requires managed episodes")
+    if c["frame_source"] not in ("ascii", "human"):
+        raise ValueError("Invalid frame source")
+    if c["seed_mode"] not in ("random", "fixed", "sequence"):
+        raise ValueError("Invalid seed mode")
+    if c["seed_mode"] != "random":
+        seed = c["seed"]
+        last = seed + (c["instance_count"] - 1 if c["seed_mode"] == "sequence" else 0) if type(seed) is int else -1
+        if type(seed) is not int or not 0 <= seed <= last <= 0xffffffff:
+            raise ValueError("Invalid seed range")
+    for key in ("startup_timeout_sec", "step_timeout_sec", "monitor_interval_sec",
+                "heartbeat_interval_sec", "stop_timeout_sec"):
+        if type(c[key]) not in (int, float) or not 0 < c[key] < float("inf"):
+            raise ValueError(f"Invalid {key}")
+    if c["heartbeat_interval_sec"] >= 30:
+        raise ValueError("Heartbeat must be shorter than bridge lease")
+    delays = c["restart_delays_sec"]
+    if not isinstance(delays, list) or not delays or any(type(d) not in (int, float) or not 0 <= d < float("inf") for d in delays):
+        raise ValueError("Invalid restart delays")
+    for key in ("executable", "character_profile", "instances_directory"):
+        p = Path(c[key]).expanduser()
+        c[key] = (root / p).resolve() if not p.is_absolute() else p.resolve()
+    for key in ("executable", "character_profile"):
+        if not c[key].is_file():
+            raise FileNotFoundError(c[key])
+    return c
+
+
+def check_port(port):
+    # Preflight only: another process can still bind between check and launch.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        if os.name == "nt":
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        sock.bind(("127.0.0.1", port))
+
+
+@dataclass
+class Slot:
+    index: int
+    port: int
+    seed: object
+    process: object = None
+    token: str = field(default="", repr=False)
+    generation_id: str = ""
+    directory: object = None
+    recovery_required: bool = False
+    attempts: int = 0
+    restarts: int = 0
+    next_retry: float = 0
+    failure: str = ""
+    heartbeat_errors: int = 0
+    telemetry: dict = field(default_factory=dict)
+
+
+class ManagedEnv(CDDAEnv):
+    def __init__(self, slot, config):
+        self.slot_index, self.generation_id = slot.index, slot.generation_id
+        self.process = slot.process
+        self.startup_timeout = config["startup_timeout_sec"]
+        super().__init__(slot.port, slot.token, timeout_ms=config["socket_timeout_ms"],
+                         step_timeout=config["step_timeout_sec"], reset_timeout=self.startup_timeout)
+        self.steps = self.episodes = 0
+        self.action_seconds = self.game_seconds = 0.0
+        self.character_seconds = 0.0
+        self.started = time.monotonic()
+        self.bridge_status = {}
+
+    def _alive(self):
+        if self.process.poll() is not None:
+            raise InstanceLost(self.slot_index, self.generation_id, "process exited")
+
+    def _drain_heartbeat(self):
+        if self._client.outstanding and self._client._request_fields["command"] == "heartbeat":
+            self.heartbeat()
+
+    def _info(self, header):
+        return dict(super()._info(header), generation_id=self.generation_id,
+                    instance_index=self.slot_index)
+
+    def reset(self, **kwargs):
+        self._alive()
+        self._drain_heartbeat()
+        deadline = time.monotonic() + self.startup_timeout
+        while True:
+            try:
+                result = super().reset(**kwargs)
+                self.episodes += 1
+                self.character_seconds = 0.0
+                return result
+            except zmq.Again:
+                self._alive()
+                if self.episode_id is not None or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.1)
+            except Exception:
+                self._alive()
+                raise
+
+    def step(self, action):
+        self._alive()
+        self._drain_heartbeat()
+        start = time.monotonic()
+        try:
+            result = super().step(action)
+        except Exception:
+            self._alive()
+            raise
+        self.steps += 1
+        self.action_seconds += time.monotonic() - start
+        elapsed = float(result[-1].get("game_elapsed_seconds", 0))
+        self.game_seconds += elapsed
+        self.character_seconds += elapsed
+        return result
+
+    def idle_heartbeat(self):
+        self._alive()
+        if self._hello is None:
+            return None
+        if self._client.outstanding and self._client._request_fields["command"] != "heartbeat":
+            return None
+        self.bridge_status = self.heartbeat()
+        return self.bridge_status
+
+    def metrics(self):
+        return dict(steps=self.steps, episodes=self.episodes,
+                    mean_action_sec=self.action_seconds / max(1, self.steps),
+                    steps_per_sec=self.steps / max(0.001, time.monotonic() - self.started),
+                    game_seconds=self.game_seconds, character_seconds=self.character_seconds,
+                    bridge_phase=self.bridge_status.get("phase"),
+                    bridge_mode=self.bridge_status.get("mode"))
+
+
+class ManagedVector:
+    """Serialize trainer/operator calls and the idle supervisor."""
+    def __init__(self, manager):
+        self.manager = manager
+
+    @property
+    def num_envs(self):
+        return len(self.manager.slots)
+
+    @property
+    def action_space(self):
+        return self.manager._vector.action_space
+
+    @property
+    def observation_space(self):
+        return self.manager._vector.observation_space
+
+    def _call(self, method, *args):
+        m = self.manager
+        with m._lock:
+            m._require_running()
+            m._scan()
+            indices = range(self.num_envs) if method in ("reset", "step", "heartbeat") else [m._index(args[0])]
+            lost = {i: m._lost(m.slots[i]) for i in indices if m.slots[i].recovery_required}
+            if lost:
+                raise VectorError({}, lost)
+            try:
+                return getattr(m._vector, method)(*args)
+            finally:
+                m._scan()
+
+    def reset(self):
+        return self._call("reset")
+
+    def step(self, actions):
+        return self._call("step", actions)
+
+    def reset_at(self, index):
+        return self._call("reset_at", index)
+
+    def step_at(self, index, action):
+        return self._call("step_at", index, action)
+
+    def call_at(self, index, command):
+        return self._call("call_at", index, command)
+
+    def heartbeat(self):
+        return self._call("heartbeat")
+
+    def close(self):
+        self.manager.close()
+
+
+class InstanceManager:
+    """One manager owns its processes, directories, sockets and supervisor.
+
+    A restarted process is quarantined until recover_at returns its new
+    observation. A process loss never produces a synthetic RL transition.
+    """
+    def __init__(self, config=None, *, root=ROOT, popen=subprocess.Popen,
+                 port_check=check_port, env_factory=ManagedEnv):
+        self.config = load_config(config if config is not None else {}, Path(root))
+        c = self.config
+        self.slots = [Slot(i, c["base_port"] + i,
+                           None if c["seed_mode"] == "random" else
+                           c["seed"] + (i if c["seed_mode"] == "sequence" else 0))
+                      for i in range(c["instance_count"])]
+        self._popen, self._port_check, self._env_factory = popen, port_check, env_factory
+        self._lock = threading.RLock()
+        self._stop = threading.Event()
+        self._thread = None
+        self._vector = None
+        self._monitor = ProcessMonitor()
+        self._running = False
+        self._closed = False
+        self.vector_env = ManagedVector(self)
+
+    def _index(self, index):
+        if type(index) is not int or not 0 <= index < len(self.slots):
+            raise IndexError(index)
+        return index
+
+    def _require_running(self):
+        if not self._running or self._closed:
+            raise RuntimeError("Instance manager is not running")
+
+    def _new_env(self, port, token):
+        slot = next(s for s in self.slots if s.port == port)
+        if slot.token != token:
+            raise RuntimeError("Stale endpoint")
+        return self._env_factory(slot, self.config)
+
+    def _spawn(self, slot):
+        c = self.config
+        self._port_check(slot.port)
+        generation = uuid.uuid4().hex
+        directory = c["instances_directory"] / str(slot.port) / generation
+        directory.mkdir(parents=True, exist_ok=False)
+        (directory / "logs").mkdir()
+        token = secrets.token_hex(32)
+        args = [str(c["executable"]), "--ai-port", str(slot.port),
+                "--userdir", str(directory), "--ai-frame-source", c["frame_source"],
+                "--ai-control", "--ai-auto-episode",
+                "--ai-character-profile", str(c["character_profile"])]
+        if not c["auto_restart_episode"]:
+            args.append("--ai-no-restart")
+        if c["keep_worlds"]:
+            args.append("--ai-keep-worlds")
+        if slot.seed is not None:
+            args += ["--ai-episode-seed", str(slot.seed)]
+        child_env = dict(os.environ, CDDA_AI_TOKEN=token)
+        with (directory / "logs" / "process.log").open("ab") as log:
+            process = self._popen(args, cwd=c["executable"].parent, env=child_env,
+                                  stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                  shell=False)
+        slot.process, slot.generation_id, slot.directory, slot.token = process, generation, directory, token
+        slot.heartbeat_errors = 0
+        slot.telemetry = {}
+
+    def start(self):
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("Closed manager cannot restart")
+            if self._running:
+                return self
+            try:
+                # Detect occupied ports before launching any child.
+                for slot in self.slots:
+                    self._port_check(slot.port)
+                for slot in self.slots:
+                    self._spawn(slot)
+                self._vector = VectorCDDAEnv([(s.port, s.token) for s in self.slots],
+                                             env_factory=self._new_env)
+                self._running = True
+                self._thread = threading.Thread(target=self._supervise, name="CDDA-supervisor", daemon=True)
+                self._thread.start()
+                return self
+            except BaseException:
+                self.close()
+                raise
+
+    def _lost(self, slot):
+        return InstanceLost(slot.index, slot.generation_id, slot.failure or "new initial observation required")
+
+    def _kill(self, slot):
+        p = slot.process
+        if p is None:
+            return
+        if p.poll() is None:
+            try:
+                p.terminate()
+            except ProcessLookupError:
+                pass
+            try:
+                p.wait(timeout=self.config["stop_timeout_sec"])
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait(timeout=self.config["stop_timeout_sec"])
+        else:
+            p.wait()
+
+    def _quarantine(self, slot, reason):
+        if not slot.recovery_required:
+            slot.attempts = 0
+        slot.recovery_required = True
+        slot.failure = reason
+        self._vector.mark_failed(slot.index)
+        delays = self.config["restart_delays_sec"]
+        slot.next_retry = time.monotonic() + delays[min(slot.attempts, len(delays)-1)]
+
+    def _scan(self):
+        for slot in self.slots:
+            if slot.process is not None and slot.process.poll() is not None:
+                if not slot.recovery_required or not slot.failure.startswith("process exited"):
+                    self._quarantine(slot, f"process exited ({slot.process.returncode})")
+            slot.telemetry = self._monitor.sample(slot)
+
+    def _restart(self, slot):
+        slot.attempts += 1
+        try:
+            self._kill(slot)
+            self._spawn(slot)
+            self._vector.replace_at(slot.index, slot.port, slot.token)
+            slot.restarts += 1
+            slot.failure = "process replaced; call recover_at"
+            return True
+        except Exception as exc:
+            self._kill(slot)
+            slot.failure = f"restart failed: {type(exc).__name__}: {exc}"
+            delays = self.config["restart_delays_sec"]
+            slot.next_retry = time.monotonic() + delays[min(slot.attempts, len(delays)-1)]
+            return False
+
+    def _supervise(self):
+        next_heartbeat = 0.0
+        while not self._stop.wait(self.config["monitor_interval_sec"]):
+            if not self._lock.acquire(blocking=False):
+                continue
+            try:
+                if not self._running:
+                    return
+                self._scan()
+                now = time.monotonic()
+                for s in self.slots:
+                    if (s.recovery_required and (s.process is None or s.process.poll() is not None)
+                            and self.config["restart_on_crash"] and s.attempts < self.config["max_restart_attempts"]
+                            and now >= s.next_retry):
+                        self._restart(s)
+                if now >= next_heartbeat:
+                    next_heartbeat = now + self.config["heartbeat_interval_sec"]
+                    indices = {s.index: () for s in self.slots if not s.recovery_required}
+                    try:
+                        self._vector._batch("idle_heartbeat", indices)
+                        failed = {}
+                    except VectorError as exc:
+                        failed = exc.errors
+                    for i in indices:
+                        s = self.slots[i]
+                        s.heartbeat_errors = s.heartbeat_errors + 1 if i in failed else 0
+                        if (self.config["restart_on_unresponsive"] and
+                                s.heartbeat_errors >= self.config["unresponsive_heartbeats"]):
+                            self._quarantine(s, "idle heartbeat failed")
+                            self._kill(s)
+            finally:
+                self._lock.release()
+
+    def recover_at(self, index, *, force=False):
+        """Accept a new process/initial state; trainer discards affected history."""
+        with self._lock:
+            self._require_running()
+            s = self.slots[self._index(index)]
+            self._scan()
+            if force:
+                self._quarantine(s, "operator requested restart")
+                s.attempts = 0
+                self._kill(s)
+            if not s.recovery_required:
+                raise ValueError("Instance is not quarantined; use reset_at for ordinary episodes")
+            if s.process is None or s.process.poll() is not None:
+                if not force and not self.config["restart_on_crash"]:
+                    raise self._lost(s)
+                if s.attempts >= self.config["max_restart_attempts"]:
+                    raise self._lost(s)
+                if not self._restart(s):
+                    raise self._lost(s)
+            # If startup fails while process remains alive, do not pretend it
+            # is ready; the operator may explicitly force a new process.
+            result = self._vector.reset_at(index)
+            s.recovery_required = False
+            s.failure = ""
+            s.attempts = 0
+            return result
+
+    def snapshot(self):
+        with self._lock:
+            self._require_running()
+            self._scan()
+            rows = []
+            for s, env in zip(self.slots, self._vector._envs):
+                state = ("recovery_required" if s.recovery_required else
+                         "starting" if env is None or not env.episodes else "running")
+                rows.append(dict(index=s.index, port=s.port, generation_id=s.generation_id,
+                                 pid=s.process.pid if s.process is not None else None,
+                                 state=state, failure=s.failure, restarts=s.restarts,
+                                 seed=s.seed, directory=str(s.directory), heartbeat_errors=s.heartbeat_errors,
+                                 **s.telemetry, **(env.metrics() if env is not None else {})))
+            return rows
+
+    def close(self):
+        self._stop.set()
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._running = False
+            errors = []
+            # Kill owned processes first so a stuck bridge cannot block cleanup.
+            for s in self.slots:
+                try:
+                    self._kill(s)
+                except Exception as exc:
+                    errors.append(exc)
+            if self._vector is not None:
+                try:
+                    self._vector.close()
+                except Exception as exc:
+                    errors.append(exc)
+        if self._thread is not None and self._thread is not threading.current_thread():
+            self._thread.join()
+        if errors:
+            raise RuntimeError(f"Instance cleanup failed: {errors}")
+
+    def __enter__(self):
+        return self.start()
+
+    def __exit__(self, *_):
+        self.close()
