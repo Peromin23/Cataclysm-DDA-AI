@@ -1,4 +1,44 @@
-# Cataclysm: Dark Days Ahead
+# Cataclysm-DDA-AI
+
+Экспериментальная среда обучения нейросети с подкреплением на базе [Cataclysm: Dark Days Ahead](https://github.com/CleverRaven/Cataclysm-DDA).
+
+**Статус:** проектирование среды. Игровая интеграция, API и расчёт наград ещё не реализованы. Каждый алгоритм обсуждается перед программированием.
+
+## Концепция
+
+Агент учится играть через обычный игровой интерфейс: получает 10 последних RGB-кадров и выбирает одну клавишу. Игра выполняет ввод внутренними средствами, обновляет состояние и возвращает новый кадр и награду. Внутренние характеристики персонажа доступны системе оценки и диагностике тренера, но не подаются в модель.
+
+Предусмотрены два независимых представления одного игрового состояния:
+
+| Человек | Нейросеть |
+| --- | --- |
+| Красивое окно CDDA с тайлами | ASCII-интерфейс в виде RGB-пикселей |
+| Собственное разрешение и масштаб | 640×480 по умолчанию |
+| Обычное ручное управление | Одна виртуальная клавиша на шаг |
+
+Поддерживаются проектом: ручной перехват управления и пауза, изоляция от ОС, несколько независимых игровых процессов, автоматическое создание дефолтного персонажа и нового мира после смерти, настраиваемая награда с расшифровкой по компонентам. Все эти возможности пока запланированы.
+
+Целевая модель — CNN + GRU + Actor-Critic, собственный PPO на PyTorch. Обмен планируется через локальный API (ZeroMQ/TCP); Python хранит историю кадров и управляет экземплярами. Начальная конфигурация: Windows 11, RTX 4060 Ti 8 GB, RAM 32 GB, четыре игровых экземпляра (проверяется замерами).
+
+## Документация проекта
+
+| Документ | Содержание |
+| --- | --- |
+| [ARCHITECTURE.md](ai/docs/ARCHITECTURE.md) | Архитектура, независимая отрисовка, изоляция, режимы, жизненный цикл и структура каталогов |
+| [API.md](ai/docs/API.md) | Проект протокола и Python API, формат кадров, команды и клавиши |
+| [REWARDS.md](ai/docs/REWARDS.md) | Прототип системы наград, события, расшифровка и тесты |
+| [TRAINING.md](ai/docs/TRAINING.md) | Контракт модели, PPO, оборудование и оптимизация памяти |
+| [ROADMAP.md](ai/docs/ROADMAP.md) | Этапы, порядок согласования и критерии приёмки |
+
+Разработка ведётся в ветке `feature/ai-environment`. Обычный режим CDDA сохраняется. Следующий этап — согласование алгоритма AI Bridge. Числовые значения, помеченные в спецификациях как предложения, не являются окончательными.
+
+---
+
+## Оригинальный проект CDDA
+
+Ниже сохранён оригинальный README с информацией об игре, сборке, лицензиях, авторах и сообществе.
+
+### Cataclysm: Dark Days Ahead
 
 Cataclysm: Dark Days Ahead is a turn-based survival game set in a post-apocalyptic world. While some have described it as a "zombie game", there is far more to Cataclysm than that. Struggle to survive in a harsh, persistent, procedurally generated world. Scavenge the remnants of a dead civilization for food, equipment, or, if you are lucky, a vehicle with a full tank of gas to get you the hell out of Dodge. Fight to defeat or escape from a wide variety of powerful monstrosities, from zombies to giant insects to killer robots and things far stranger and deadlier, and against the others like yourself, who want what you have...
 
