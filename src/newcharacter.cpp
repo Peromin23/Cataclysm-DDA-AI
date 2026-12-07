@@ -741,6 +741,58 @@ void Character::add_random_hobby( std::vector<profession_id> &choices )
     }
 }
 
+#if defined(CDDA_AI_BRIDGE)
+bool avatar::create_ai_character( const std::string &scenario_id,
+                                  const std::string &profession_id,
+                                  const std::string &character_name, int strength, int dexterity,
+                                  int intelligence, int perception, int age, int height, bool is_male )
+{
+    const string_id<scenario> sid( scenario_id );
+    const string_id<profession> pid( profession_id );
+    if( !sid.is_valid() || !pid.is_valid() || sid->scen_is_blacklisted() ||
+        !sid->can_pick().success() || !pid->can_pick().success() ||
+        age < pid->age_lower || age > pid->age_upper ) {
+        return false;
+    }
+    const auto allowed = sid->permitted_professions();
+    if( std::find( allowed.begin(), allowed.end(), pid ) == allowed.end() ) {
+        return false;
+    }
+    loading_ui::done();
+    set_wielded_item( item() );
+    set_scenario( &sid.obj() );
+    prof = &pid.obj();
+    portrait_filename = character_portrait_AVATAR;
+    name = character_name;
+    male = is_male;
+    outfit = is_male;
+    play_name_suffix = prof->gender_appropriate_name( male );
+    init_age = age;
+    init_height = height;
+    starting_city = std::nullopt;
+    world_origin = std::nullopt;
+    random_start_location = true;
+    set_str_base( strength );
+    set_dex_base( dexterity );
+    set_int_base( intelligence );
+    set_per_base( perception );
+    set_body();
+    empty_skills();
+    hobbies.clear();
+    if( !sid->has_flag( flag_SKIP_DEFAULT_BACKGROUND ) ) {
+        add_default_background();
+    }
+    add_traits();
+    randomize_blood();
+    randomize_cosmetics();
+    reset_cardio_acc();
+    // NOW affects only initialization (e.g. noninteractive martial arts
+    // choices); do NOT call randomize or create(NOW).
+    initialize( character_type::NOW );
+    return true;
+}
+#endif
+
 bool avatar::create( character_type type, const std::string &tempname )
 {
     loading_ui::done();
