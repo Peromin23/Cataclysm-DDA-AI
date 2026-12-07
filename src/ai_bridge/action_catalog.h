@@ -14,6 +14,7 @@ struct action_key {
     bool shift;
 };
 inline constexpr unsigned action_manifest_version = 1;
+inline constexpr std::string_view action_manifest_hash = "fnv1a32:6f2d43bb";
 inline constexpr std::array<action_key, 136> action_keys{{
     { "SPACE", 32, 32, " ", false },
     { "!", 49, 33, "!", true },
