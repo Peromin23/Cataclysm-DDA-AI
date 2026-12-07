@@ -32,6 +32,11 @@ def main():
                 if not hello["ready"]:
                     print("Providers not ready. No keyboard input was attempted.")
                     return 2
+                if hello.get("mode") == "paused":
+                    resumed, _ = client.request("resume")
+                    if resumed.get("status") != "ok":
+                        print(resumed)
+                        return 2
                 for offset in range(2):
                     result, frame = client.step(hello["episode_id"], hello["next_step_id"] + offset, args.action)
                     print(result, "frame bytes:", len(frame))
