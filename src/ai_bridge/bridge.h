@@ -1,4 +1,5 @@
 #pragma once
+#include "capture_profile.h"
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -15,9 +16,9 @@
 
 namespace cdda_ai
 {
-constexpr int frame_width = 640;
-constexpr int frame_height = 480;
-constexpr std::size_t frame_bytes = frame_width * frame_height * 3;
+constexpr int frame_width = capture_profile::width;
+constexpr int frame_height = capture_profile::height;
+constexpr std::size_t frame_bytes = capture_profile::bytes;
 
 enum class phase { wait_client, wait_action, executing, finalizing, terminated, stopping };
 enum class mode { ai, manual, paused };
@@ -42,6 +43,7 @@ struct observation {
     bool terminated = false;
     bool truncated = false;
     std::string reason;
+    std::string capture_profile_id;
 };
 
 struct result {
