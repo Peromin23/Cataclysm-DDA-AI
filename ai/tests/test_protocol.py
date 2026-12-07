@@ -43,6 +43,8 @@ def main():
                 time.sleep(0.02)
                 hello, _ = client.request("status")
             check(hello["ready"], "harness ready")
+            pixels = client.frame()
+            check(pixels == bytes([77]) * 921600, "live RGB without reward or step metadata")
             episode = hello["episode_id"]
             initial, frame = client.request("observe")
             check(initial["step_id"] == 0 and frame[0] == 0, "initial")
