@@ -68,6 +68,7 @@
 #if defined(CDDA_AI_BRIDGE)
 #include "ai_bridge/bridge.h"
 #include "ai_bridge/game_binding.h"
+#include "ai_bridge/input_controller.h"
 #include "ai_bridge/native_map_capture.h"
 #include "ai_bridge/ui_replay.h"
 #include "ai_bridge/transport.h"
@@ -295,6 +296,7 @@ struct cli_opts {
     std::string ai_dump_ui;
     bool ai_fixed_layout = false;
     std::string ai_frame_source = "ascii";
+    bool ai_control = false;
 };
 
 cli_opts parse_commandline( int argc, const char **argv )
@@ -364,6 +366,16 @@ cli_opts parse_commandline( int argc, const char **argv )
                         std::exit( EXIT_FAILURE );
                     }
                     return 1;
+                }
+            },
+            {
+                "--ai-control", "",
+                "Enable experimental AI keyboard control after loading a character",
+                section_default,
+                0,
+                [&result]( int, const char ** ) -> int {
+                    result.ai_control = true;
+                    return 0;
                 }
             },
             {
@@ -961,15 +973,13 @@ void run_game_loop( cli_opts &cli
         get_event_bus().send<event_type::game_begin>( getVersionString() );
 #if defined(CDDA_AI_BRIDGE)
         if( ai ) {
-            // Providers are not installed yet: expose lifecycle only, never
-            // accept AI input until a real initial ASCII observation is ready.
-            ai->world_loaded( true );
+            cdda_ai::game_input_session.begin_world( *ai );
         }
 #endif
         while( !g->do_turn() ) {}
 #if defined(CDDA_AI_BRIDGE)
         if( ai ) {
-            ai->world_loaded( false );
+            cdda_ai::game_input_session.end_world( *ai );
         }
 #endif
         cata_timer::print_stats();
@@ -1046,6 +1056,10 @@ int main( int argc, const char *argv[] )
 #if defined(CDDA_AI_BRIDGE)
     std::unique_ptr<cdda_ai::bridge> ai;
     std::unique_ptr<cdda_ai::transport> ai_transport;
+    if( cli.ai_control && cli.ai_port == 0 ) {
+        popup( "--ai-control requires --ai-port." );
+        return EXIT_FAILURE;
+    }
     if( cli.ai_port != 0 ) {
         try {
             ai = std::make_unique<cdda_ai::bridge>();
@@ -1062,13 +1076,14 @@ int main( int argc, const char *argv[] )
     cdda_ai::configure_frame_source( cli.ai_frame_source == "human" ?
                                      cdda_ai::frame_source::human : cdda_ai::frame_source::ascii );
     cdda_ai::game_binding ai_binding( ai.get() );
+    cdda_ai::game_input_session.configure( cli.ai_control );
     run_game_loop( cli, ai.get() );
     if( ai ) {
         ai->stop();
     }
     ai_transport.reset();
 #else
-    if( cli.ai_port != 0 || !cli.ai_dump_map.empty() || !cli.ai_dump_ui.empty() || cli.ai_fixed_layout ) {
+    if( cli.ai_port != 0 || !cli.ai_dump_map.empty() || !cli.ai_dump_ui.empty() || cli.ai_fixed_layout || cli.ai_control ) {
         popup( "AI Bridge is not built. Use CMake CDDA_AI_BRIDGE=ON." );
         return EXIT_FAILURE;
     }
