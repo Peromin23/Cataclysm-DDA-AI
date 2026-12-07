@@ -1,6 +1,7 @@
 #pragma once
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <limits>
 #include <map>
@@ -110,6 +111,7 @@ class bridge
             manual_requested_ = false;
             control_ = mode::ai;
             stage_ = connected_ ? phase::wait_action : phase::wait_client;
+            changed_.notify_all();
             return episode_;
         }
 
@@ -122,6 +124,7 @@ class bridge
             if( ready_ && stage_ == phase::wait_client ) {
                 stage_ = phase::wait_action;
             }
+            changed_.notify_all();
         }
 
         void disconnect() {
@@ -139,6 +142,7 @@ class bridge
             if( stage_ == phase::wait_action ) {
                 stage_ = phase::wait_client;
             }
+            changed_.notify_all();
         }
 
         reply submit( command cmd ) {
@@ -184,6 +188,7 @@ class bridge
                 return { outcome::invalid_action };
             }
             pending_ = cmd;
+            changed_.notify_all();
             return { outcome::accepted };
         }
 
@@ -199,6 +204,56 @@ class bridge
             pending_.reset();
             stage_ = phase::executing;
             return active_;
+        }
+
+        // Blocking decision boundary for the future SDL adapter. Pump is a
+        // main-thread callback (events/operator controls only); false means
+        // the caller wants to leave the wait. No game state is advanced here.
+        // Never call from service_poll or while a previous command is active.
+        template<typename Pump>
+        std::optional<command> wait_for_action( Pump pump ) {
+            for( ;; ) {
+                if( !pump() ) {
+                    return std::nullopt;
+                }
+                std::unique_lock<std::mutex> lock( mutex_ );
+                if( !ready_ || stage_ == phase::stopping || control_ == mode::manual ||
+                    manual_requested_ ) {
+                    return std::nullopt;
+                }
+                if( active_ ) {
+                    throw std::logic_error( "finish active step before waiting for a new one" );
+                }
+                if( stage_ == phase::wait_action && connected_ &&
+                    control_ == mode::ai && pending_ ) {
+                    active_ = pending_;
+                    pending_.reset();
+                    stage_ = phase::executing;
+                    return active_;
+                }
+                // Wake immediately on a submitted command; otherwise allow
+                // the game thread to pump its window even without a client.
+                changed_.wait_for( lock, std::chrono::milliseconds( 16 ) );
+            }
+        }
+
+        // Safe simulation boundary during a long-running action. The caller
+        // retains the unfinished command and decides how to handle shutdown.
+        template<typename Pump>
+        bool wait_while_paused( Pump pump ) {
+            for( ;; ) {
+                if( !pump() ) {
+                    return false;
+                }
+                std::unique_lock<std::mutex> lock( mutex_ );
+                if( stage_ == phase::stopping ) {
+                    return false;
+                }
+                if( control_ != mode::paused ) {
+                    return true;
+                }
+                changed_.wait_for( lock, std::chrono::milliseconds( 16 ) );
+            }
         }
 
         // True means the game adapter should stop advancing at the next safe
@@ -249,11 +304,13 @@ class bridge
             if( active_ ) {
                 manual_requested_ = true;
                 control_ = mode::ai; // allow the already-issued step to finish
+                changed_.notify_all();
                 return;
             }
             control_ = mode::manual;
             ready_ = false;
             stage_ = phase::terminated;
+            changed_.notify_all();
         }
 
         void pause() {
@@ -261,6 +318,7 @@ class bridge
             if( stage_ != phase::stopping && control_ != mode::paused ) {
                 previous_ = control_;
                 control_ = mode::paused;
+                changed_.notify_all();
             }
         }
 
@@ -271,6 +329,7 @@ class bridge
                 return false;
             }
             control_ = previous_;
+            changed_.notify_all();
             return true;
         }
 
@@ -290,6 +349,7 @@ class bridge
             stage_ = phase::stopping;
             ready_ = false;
             pending_.reset();
+            changed_.notify_all();
         }
 
     private:
@@ -307,6 +367,7 @@ class bridge
         }
 
         mutable std::mutex mutex_;
+        std::condition_variable changed_;
         phase stage_ = phase::wait_client;
         mode control_ = mode::ai;
         mode previous_ = mode::ai;
