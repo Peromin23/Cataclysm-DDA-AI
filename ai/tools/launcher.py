@@ -18,6 +18,12 @@ def main():
     userdir = tk.StringVar(value="")
     ai_enabled = tk.BooleanVar(value=True)
     ai_control = tk.BooleanVar(value=True)
+    auto_episode = tk.BooleanVar(value=True)
+    auto_restart = tk.BooleanVar(value=True)
+    fixed_seed = tk.BooleanVar(value=False)
+    episode_seed = tk.StringVar(value="12345")
+    keep_worlds = tk.BooleanVar(value=False)
+    profile_path = tk.StringVar(value=str(ROOT / "ai/config/character.json"))
     frame_source = tk.StringVar(value="ASCII (рекомендуется)")
     token = tk.StringVar()
     status = tk.StringVar(value="Выберите собранный SDL-клиент CDDA.")
@@ -55,6 +61,20 @@ def main():
                              "--ai-frame-source", source])
                 if ai_control.get():
                     args.append("--ai-control")
+                    if auto_episode.get():
+                        profile = Path(profile_path.get()).expanduser().resolve(strict=True)
+                        if not profile.is_file():
+                            raise ValueError("Укажите JSON-файл персонажа.")
+                        args.extend(["--ai-auto-episode", "--ai-character-profile", str(profile)])
+                        if not auto_restart.get():
+                            args.append("--ai-no-restart")
+                        if keep_worlds.get():
+                            args.append("--ai-keep-worlds")
+                        if fixed_seed.get():
+                            seed = int(episode_seed.get())
+                            if not 0 <= seed <= 4294967295:
+                                raise ValueError("Seed должен быть от 0 до 4294967295.")
+                            args.extend(["--ai-episode-seed", str(seed)])
                 process = subprocess.Popen(args, cwd=exe.parent, env=env)
                 processes[p] = (process, directory)
                 token.set(key)
@@ -81,18 +101,36 @@ def main():
                      row=3, column=1, sticky="w")
     ttk.Checkbutton(window, text="Управление ИИ после загрузки персонажа (тестовый режим)",
                     variable=ai_control).grid(row=4, column=1, sticky="w")
-    ttk.Label(window, text="Userdir (необязательно)").grid(row=5, column=0, padx=8, pady=8, sticky="w")
-    ttk.Entry(window, textvariable=userdir).grid(row=5, column=1, sticky="ew")
-    ttk.Label(window, text="По умолчанию: instances/<порт>").grid(row=6, column=1, sticky="w")
-    ttk.Button(window, text="Запустить игру", command=launch).grid(row=7, column=1, pady=8, sticky="w")
-    ttk.Label(window, text="Токен последнего запуска").grid(row=8, column=0, padx=8, sticky="w")
-    ttk.Entry(window, textvariable=token, state="readonly").grid(row=8, column=1, sticky="ew")
+    ttk.Checkbutton(window, text="Автоматически создавать мир и персонажа",
+                    variable=auto_episode).grid(row=5, column=1, sticky="w")
+    ttk.Checkbutton(window, text="Новый эпизод после смерти автоматически",
+                    variable=auto_restart).grid(row=6, column=1, sticky="w")
+    ttk.Checkbutton(window, text="Сохранять завершённые миры",
+                    variable=keep_worlds).grid(row=7, column=1, sticky="w")
+    ttk.Checkbutton(window, text="Фиксированный seed",
+                    variable=fixed_seed).grid(row=8, column=0, padx=8, sticky="w")
+    ttk.Entry(window, textvariable=episode_seed, width=15).grid(row=8, column=1, sticky="w")
+    ttk.Label(window, text="Профиль персонажа").grid(row=9, column=0, padx=8, sticky="w")
+    ttk.Entry(window, textvariable=profile_path).grid(row=9, column=1, sticky="ew")
+    def browse_profile():
+        selected = filedialog.askopenfilename(filetypes=[("JSON", "*.json")])
+        if selected:
+            profile_path.set(selected)
+    ttk.Button(window, text="Обзор", command=browse_profile).grid(row=9, column=2, padx=8)
+    ttk.Label(window, text="Миры обучения изолируются в отдельном каталоге сессии.").grid(
+        row=10, column=1, sticky="w")
+    ttk.Label(window, text="Userdir (необязательно)").grid(row=11, column=0, padx=8, pady=8, sticky="w")
+    ttk.Entry(window, textvariable=userdir).grid(row=11, column=1, sticky="ew")
+    ttk.Label(window, text="По умолчанию: instances/<порт>").grid(row=12, column=1, sticky="w")
+    ttk.Button(window, text="Запустить игру", command=launch).grid(row=13, column=1, pady=8, sticky="w")
+    ttk.Label(window, text="Токен последнего запуска").grid(row=14, column=0, padx=8, sticky="w")
+    ttk.Entry(window, textvariable=token, state="readonly").grid(row=14, column=1, sticky="ew")
     def copy_token():
         window.clipboard_clear()
         window.clipboard_append(token.get())
 
-    ttk.Button(window, text="Копировать", command=copy_token).grid(row=8, column=2, padx=8)
-    ttk.Label(window, textvariable=status, wraplength=560).grid(row=9, column=0, columnspan=3, padx=8, pady=12)
+    ttk.Button(window, text="Копировать", command=copy_token).grid(row=14, column=2, padx=8)
+    ttk.Label(window, textvariable=status, wraplength=560).grid(row=15, column=0, columnspan=3, padx=8, pady=12)
     window.mainloop()
 
 
