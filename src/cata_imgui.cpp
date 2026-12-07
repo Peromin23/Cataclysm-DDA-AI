@@ -1,6 +1,7 @@
 #include "cata_imgui.h"
 #if defined(CDDA_AI_BRIDGE)
 #include "ai_bridge/ui_replay.h"
+#include "ai_bridge/input_controller.h"
 #endif
 
 #include <cmath>
@@ -323,6 +324,28 @@ void cataimgui::client::init_platform_backend()
     }
     ImGui_ImplSDL3_InitForSDLRenderer( sdl_window.get(), sdl_renderer.get() );
     platform_backend_active_ = true;
+#if defined(CDDA_AI_BRIDGE)
+    // Keep ImGui's shell and clipboard callbacks behind the same policy.
+    // Reinstall after renderer recovery/platform backend initialization.
+    auto &platform = ImGui::GetPlatformIO();
+    static decltype( platform.Platform_OpenInShellFn ) open_original;
+    static decltype( platform.Platform_GetClipboardTextFn ) get_original;
+    static decltype( platform.Platform_SetClipboardTextFn ) set_original;
+    open_original = platform.Platform_OpenInShellFn;
+    get_original = platform.Platform_GetClipboardTextFn;
+    set_original = platform.Platform_SetClipboardTextFn;
+    platform.Platform_OpenInShellFn = []( ImGuiContext *ctx, const char *path ) -> bool {
+        return !cdda_ai::agent_controls_game() && open_original && open_original( ctx, path );
+    };
+    platform.Platform_GetClipboardTextFn = []( ImGuiContext *ctx ) -> const char * {
+        return !cdda_ai::agent_controls_game() && get_original ? get_original( ctx ) : nullptr;
+    };
+    platform.Platform_SetClipboardTextFn = []( ImGuiContext *ctx, const char *value ) {
+        if( !cdda_ai::agent_controls_game() && set_original ) {
+            set_original( ctx, value );
+        }
+    };
+#endif
 }
 
 void cataimgui::client::init_renderer_backend()
@@ -594,6 +617,31 @@ void cataimgui::client::new_frame( int display_buffer_w, int display_buffer_h )
     fonts_reloaded_this_frame_ = font_reload_.apply( ImGui::GetIO(),
                                  get_option<bool>( "IMGUI_LOAD_CHINESE" ) );
     ImGui_ImplSDLRenderer3_NewFrame();
+#if defined(CDDA_AI_BRIDGE)
+    // SDL backend also polls mouse/gamepad state, not just SDL events.
+    static bool filtered = false;
+    static ImGuiConfigFlags previous_flags = 0;
+    ImGuiIO &ai_io = ImGui::GetIO();
+    const auto *bridge = cdda_ai::current_game_bridge();
+    const bool agent = cdda_ai::agent_controls_game() ||
+                       ( bridge && cdda_ai::game_input_session.paused( *bridge ) );
+    constexpr ImGuiConfigFlags affected = ImGuiConfigFlags_NoMouse | ImGuiConfigFlags_NavEnableGamepad;
+    if( agent && !filtered ) {
+        previous_flags = ai_io.ConfigFlags & affected;
+        ai_io.ConfigFlags |= ImGuiConfigFlags_NoMouse;
+        ai_io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
+        ai_io.ClearEventsQueue();
+        ai_io.ClearInputKeys();
+        ai_io.ClearInputMouse();
+        filtered = true;
+    } else if( !agent && filtered ) {
+        ai_io.ConfigFlags = ( ai_io.ConfigFlags & ~affected ) | previous_flags;
+        ai_io.ClearEventsQueue();
+        ai_io.ClearInputKeys();
+        ai_io.ClearInputMouse();
+        filtered = false;
+    }
+#endif
     ImGui_ImplSDL3_NewFrame();
 
     // ImGui draws into display_buffer, whose size differs from the window under
@@ -779,6 +827,19 @@ void cataimgui::client::process_cata_input( const input_event &event )
         cata_input_trail.push_back( code );
     }
 }
+
+#if defined(CDDA_AI_BRIDGE)
+void cataimgui::client::clear_input_for_ai()
+{
+    if( ImGui::GetCurrentContext() ) {
+        ImGuiIO &io = ImGui::GetIO();
+        io.ClearEventsQueue();
+        io.ClearInputKeys();
+        io.ClearInputMouse();
+        cata_input_trail.clear();
+    }
+}
+#endif
 
 void cataimgui::point_to_imvec2( point *src, ImVec2 *dest )
 {
