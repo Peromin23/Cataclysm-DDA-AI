@@ -1,5 +1,6 @@
 // Standalone synthetic transport fixture. Never linked into the game.
 #include "../../src/ai_bridge/bridge.h"
+#include "../../src/ai_bridge/action_catalog.h"
 #include "../../src/ai_bridge/transport.h"
 #include <cstdlib>
 #include <iostream>
@@ -19,7 +20,7 @@ int main( int argc, char **argv ) {
     cdda_ai::observation initial;
     initial.rgb.resize( cdda_ai::frame_bytes );
     b.publish_frame( std::vector<std::uint8_t>( cdda_ai::frame_bytes, 77 ) );
-    b.begin_episode( 128, std::move( initial ) );
+    b.begin_episode( static_cast<std::uint32_t>( cdda_ai::action_keys.size() ), std::move( initial ) );
     std::cout << "Synthetic fixture ready; Ctrl+C to stop.\n";
     for( ;; ) {
         if( auto cmd = b.take() ) {
