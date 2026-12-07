@@ -1,5 +1,8 @@
 #include "cursesdef.h" // IWYU pragma: associated
 #include "sdltiles.h" // IWYU pragma: associated
+#if defined(CDDA_AI_BRIDGE)
+#include "ai_bridge/ui_replay.h"
+#endif
 
 #include "cata_shader.h"
 #include "cuboid_rectangle.h"
@@ -4235,6 +4238,34 @@ void cata_cursesport::curses_drawwindow( const catacurses::window &w )
     if( update ) {
         needupdate = true;
     }
+#if defined(CDDA_AI_BRIDGE)
+    // Snapshot only the native UI that was actually drawn. Tiled map pixels
+    // are never copied. The separate map builder produces native glyphs.
+    if( update && cdda_ai::ui_replay_enabled() && !renderer_should_abort_frame() ) {
+        const float x = static_cast<float>( win->pos.x * fontwidth );
+        const float y = static_cast<float>( win->pos.y * fontheight );
+        if( g && w == g->w_terrain && use_tiles ) {
+            cdda_ai::ui_replay_local_map( *g, get_map(), { x, y,
+                static_cast<float>( TERRAIN_WINDOW_TERM_WIDTH * fontwidth ),
+                static_cast<float>( TERRAIN_WINDOW_TERM_HEIGHT * fontheight ) } );
+        } else if( g && w == g->w_overmap && use_tiles && use_tiles_overmap ) {
+            cdda_ai::ui_replay_unsupported( { x, y,
+                static_cast<float>( OVERMAP_WINDOW_TERM_WIDTH * fontwidth ),
+                static_cast<float>( OVERMAP_WINDOW_TERM_HEIGHT * fontheight ) },
+                "tiled_overmap" );
+        } else if( g && w == g->w_pixel_minimap && pixel_minimap_option ) {
+            cdda_ai::ui_replay_unsupported( { x, y,
+                static_cast<float>( win->width * font->width ),
+                static_cast<float>( win->height * font->height ) }, "pixel_minimap" );
+        } else {
+            const auto &active_font = g && w == g->w_terrain && map_font ? map_font :
+                                      g && w == g->w_overmap && overmap_font ? overmap_font : font;
+            cdda_ai::ui_replay_window( w, { x, y,
+                static_cast<float>( win->width * active_font->width ),
+                static_cast<float>( win->height * active_font->height ) } );
+        }
+    }
+#endif
     // Single ack point at the common exit covers every draw branch. Leave the
     // window stale if the inbox embargoed the frame mid-draw so the next
     // foreground draw replays it in full instead of acking a partial paint.
@@ -7174,6 +7205,10 @@ input_event input_manager::get_input_event( const keyboard_mode preferred_keyboa
     } else if( ui_adaptor::has_imgui() ) {
         try_sdl_update();
     }
+
+#if defined(CDDA_AI_BRIDGE)
+    cdda_ai::ui_replay_dump_at_input();
+#endif
 
 #if defined(EMSCRIPTEN)
     // emscripten must yield to the browser through Asyncify, which SDL_Delay does
