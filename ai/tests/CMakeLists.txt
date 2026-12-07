@@ -32,3 +32,13 @@ add_test(NAME ascii_scene COMMAND test_ascii_scene)
 add_executable(test_ui_replay test_ui_replay.cpp)
 target_compile_features(test_ui_replay PRIVATE cxx_std_17)
 add_test(NAME ui_replay_layers COMMAND test_ui_replay)
+
+add_executable(test_input_controller test_input_controller.cpp)
+target_compile_features(test_input_controller PRIVATE cxx_std_17)
+target_link_libraries(test_input_controller PRIVATE Threads::Threads)
+add_test(NAME input_controller COMMAND test_input_controller)
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME action_catalog_sync COMMAND ${Python3_EXECUTABLE}
+             "${CMAKE_CURRENT_SOURCE_DIR}/../tools/generate_actions.py" --check)
+endif()
