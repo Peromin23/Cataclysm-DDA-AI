@@ -16,6 +16,7 @@
 #include <ctime>
 #include <exception>
 #include <functional>
+#include <filesystem>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -319,7 +320,7 @@ cli_opts parse_commandline( int argc, const char **argv )
             },
             {
                 "--ai-dump-map", "<bmp file>",
-                "Write operator-only native ASCII local map diagnostics (requires CDDA_AI_BRIDGE=ON)",
+                "Write operator-only native ASCII map and log diagnostics (requires CDDA_AI_BRIDGE=ON)",
                 section_default,
                 1,
                 [&result]( int, const char **params ) -> int {
