@@ -16,6 +16,7 @@
 #include "map.h"
 #include "map_helpers.h"
 #include "map_memory.h"
+#include "messages.h"
 #include "rng.h"
 
 TEST_CASE( "ai_native_ascii_map_does_not_memorize_or_consume_rng",
@@ -78,5 +79,20 @@ TEST_CASE( "ai_native_ascii_map_does_not_memorize_or_consume_rng",
         CHECK( a.at( cols / 2 + 1, rows / 2 ).text == " " );
     }
     player.clear_map_memory();
+}
+TEST_CASE( "ai_native_ascii_log_does_not_consume_messages",
+           "[tiles][ai][frame_capture]" )
+{
+    const auto window = catacurses::newwin( 6, 80, point::zero );
+    Messages::clear_messages();
+    Messages::add_msg( "AI capture log test" );
+    const auto before = Messages::recent_messages( 1 );
+    const bool unread = Messages::has_undisplayed_messages();
+    const auto rng_before = rng_get_engine();
+    Messages::draw_ascii_observation( window );
+    CHECK( Messages::recent_messages( 1 ) == before );
+    CHECK( Messages::has_undisplayed_messages() == unread );
+    CHECK( rng_get_engine() == rng_before );
+    Messages::clear_messages();
 }
 #endif
