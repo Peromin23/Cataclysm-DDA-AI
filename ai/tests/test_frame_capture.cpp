@@ -1,0 +1,61 @@
+// SDL-only fixture: two offscreen renderers, not CDDA game scenes.
+#include "../../src/ai_bridge/frame_capture.h"
+#include <SDL3/SDL.h>
+#include <filesystem>
+#include <iostream>
+#include <memory>
+#include <stdexcept>
+
+using namespace cdda_ai;
+
+void check( bool ok, const char *message )
+{
+    if( !ok ) {
+        throw std::runtime_error( message );
+    }
+}
+
+int main( int argc, char **argv )
+{
+    check( SDL_Init( 0 ), SDL_GetError() );
+    struct quit {
+        ~quit() { SDL_Quit(); }
+    } cleanup;
+
+    frame_capture first;
+    frame_capture second;
+    const auto draw = []( SDL_Renderer &renderer ) {
+        const SDL_FRect upper{ 0, 0, 640, 240 };
+        const SDL_FRect lower{ 0, 240, 640, 240 };
+        return SDL_SetRenderDrawColor( &renderer, 255, 0, 0, 255 ) &&
+               SDL_RenderFillRect( &renderer, &upper ) &&
+               SDL_SetRenderDrawColor( &renderer, 0, 0, 255, 255 ) &&
+               SDL_RenderFillRect( &renderer, &lower );
+    };
+    const auto a = first.capture( draw, "fixture-only" );
+    const auto b = second.capture( []( SDL_Renderer &r ) {
+        return SDL_SetRenderDrawColor( &r, 0, 255, 0, 255 ) && SDL_RenderClear( &r );
+    }, "fixture-only" );
+    const auto c = first.capture( draw, "fixture-only" );
+    check( a.rgb.size() == capture_profile::bytes && a.rgb == c.rgb, "size/determinism" );
+    check( a.rgb[0] == 255 && a.rgb[1] == 0 && a.rgb[2] == 0, "red first pixel" );
+    const auto last = a.rgb.size() - 3;
+    check( a.rgb[last] == 0 && a.rgb[last + 1] == 0 && a.rgb[last + 2] == 255,
+           "blue last pixel" );
+    check( b.rgb[0] == 0 && b.rgb[1] == 255 && b.rgb[2] == 0, "independent renderer" );
+    bool rejected = false;
+    try {
+        ( void )first.capture( []( SDL_Renderer & ) { return false; }, "fixture-only" );
+    } catch( const std::runtime_error & ) {
+        rejected = true;
+    }
+    check( rejected, "incomplete scene rejected" );
+    check( first.capture( draw, "fixture-only" ).rgb == a.rgb, "recover after failed callback" );
+    if( argc > 1 ) {
+        frame_capture::save_bmp( a, std::filesystem::path( argv[1] ) );
+        std::unique_ptr<SDL_Surface, decltype( &SDL_DestroySurface )> bmp(
+            SDL_LoadBMP( argv[1] ), &SDL_DestroySurface );
+        check( bmp && bmp->w == 640 && bmp->h == 480, "BMP round trip dimensions" );
+    }
+    std::cout << "SDL capture fixture tests passed\n";
+}
