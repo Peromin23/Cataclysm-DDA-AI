@@ -260,3 +260,5 @@ tests/objwin/tiles/pch/tests-pch.hpp.gch
 /ai/models/
 /ai/logs/
 /ai/checkpoints/
+
+/benchmarks/

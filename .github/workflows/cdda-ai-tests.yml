@@ -1,0 +1,39 @@
+name: CDDA AI quick tests
+on:
+  push:
+    branches: [feature/ai-environment]
+    paths: ['ai/**', 'src/ai_bridge/**', '.github/workflows/cdda-ai-tests.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cdda-ai-quick-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libzmq3-dev nlohmann-json3-dev
+          python -m pip install -r ai/requirements-environment.txt
+      - name: Compile independent C++ tests and wire fixture
+        run: |
+          cmake -S ai/tests -B build/ai-tests -DCMAKE_BUILD_TYPE=Debug -DBRIDGE_TRANSPORT_TEST=ON
+          cmake --build build/ai-tests --parallel 2
+      - name: C++ regression tests
+        run: ctest --test-dir build/ai-tests --output-on-failure --timeout 60
+      - name: Python tests
+        run: |
+          python -m compileall -q ai
+          python -m unittest discover -s ai/tests -p 'test_*.py' -v
+      - name: Real ZeroMQ synthetic fixture
+        run: python ai/tests/test_protocol.py build/ai-tests/bridge_harness

@@ -1,0 +1,47 @@
+name: CDDA AI Windows build (manual)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cdda-ai-windows
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.ref == 'refs/heads/feature/ai-environment'
+    runs-on: windows-2022
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Prepare pinned vcpkg manifest
+        shell: pwsh
+        run: |
+          $p = "msvc-full-features/vcpkg.json"
+          $j = Get-Content $p -Raw | ConvertFrom-Json
+          $j.dependencies += @("zeromq", "nlohmann-json")
+          $j | ConvertTo-Json -Depth 20 | Set-Content $p -Encoding utf8
+          git clone https://github.com/microsoft/vcpkg.git "$env:RUNNER_TEMP/vcpkg"
+          git -C "$env:RUNNER_TEMP/vcpkg" checkout f6672d8e480ccdecddfad3fd1b838ba369ffe6cd
+          & "$env:RUNNER_TEMP/vcpkg/bootstrap-vcpkg.bat" -disableMetrics
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "VCPKG_ROOT=$env:RUNNER_TEMP/vcpkg" >> $env:GITHUB_ENV
+          "VCPKG_INSTALLATION_ROOT=$env:RUNNER_TEMP/vcpkg" >> $env:GITHUB_ENV
+      - name: Configure
+        run: cmake --preset windows-tiles-sounds-x64-msvc -DCDDA_AI_BRIDGE=ON -DTESTS=OFF -DLOCALIZE=OFF -DCMAKE_INSTALL_PREFIX=${{ github.workspace }}/build/ai-install
+      - name: Build
+        run: cmake --build --preset windows-tiles-sounds-x64-msvc --config Release --target cataclysm-tiles --parallel 2
+      - name: Install
+        run: cmake --install out/build/windows-tiles-sounds-x64-msvc --config Release
+      - name: Verify executable
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem build/ai-install -Recurse -Filter cataclysm-tiles.exe
+          if (-not $exe) { throw "No installed executable" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cdda-ai-windows-${{ github.sha }}
+          path: build/ai-install/
+          if-no-files-found: error
+          retention-days: 3
