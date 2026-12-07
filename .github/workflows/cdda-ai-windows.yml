@@ -65,8 +65,9 @@ jobs:
           retention-days: 3
 
   game-smoke:
-    # Reuse the verified binary; explicit marker keeps expensive tests opt-in.
-    if: github.ref == 'refs/heads/feature/ai-environment' && contains(github.event.head_commit.message, '[ai-smoke]')
+    # For a combined request, test the new binary, never the older artifact.
+    needs: build
+    if: always() && github.ref == 'refs/heads/feature/ai-environment' && contains(github.event.head_commit.message, '[ai-smoke]') && (needs.build.result == 'success' || needs.build.result == 'skipped')
     runs-on: windows-2022
     timeout-minutes: 30
     permissions:
@@ -79,7 +80,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Download successful Windows build
+      - name: Download Windows build from this run
+        if: needs.build.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: cdda-ai-windows-${{ github.sha }}
+          path: build/ai-install
+      - name: Download previous successful Windows build
+        if: needs.build.result == 'skipped'
         uses: actions/download-artifact@v4
         with:
           name: cdda-ai-windows-abe40dd5b583630f7abb5c0567e5c7cf9162c335
@@ -93,7 +101,8 @@ jobs:
         run: |
           $exe = Get-ChildItem build/ai-install -Recurse -Filter cataclysm-tiles.exe | Select-Object -First 1
           if (-not $exe) { throw "Compiled executable not found" }
-          python -u ai/tools/ci_game_smoke.py --exe "$($exe.FullName)" --output build/ai-smoke-report --binary-commit abe40dd5b583630f7abb5c0567e5c7cf9162c335
+          $binaryCommit = if ('${{ needs.build.result }}' -eq 'success') { $env:GITHUB_SHA } else { 'abe40dd5b583630f7abb5c0567e5c7cf9162c335' }
+          python -u ai/tools/ci_game_smoke.py --exe "$($exe.FullName)" --output build/ai-smoke-report --binary-commit "$binaryCommit"
           exit $LASTEXITCODE
       - name: Publish integration summary
         if: always()

@@ -9,7 +9,16 @@ void check( bool ok, const char *why ) {
         throw std::runtime_error( why );
     }
 }
+struct grouped_numbers : std::numpunct<char> {
+    char do_thousands_sep() const override { return ','; }
+    std::string do_grouping() const override { return "\3"; }
+};
+
 int main() {
+    const auto old_locale = std::locale();
+    std::locale::global( std::locale( std::locale::classic(), new grouped_numbers ) );
+    check( format_session_nonce( { 0u, 0xabcdef01u, 0xffffffffu, 1u } ) ==
+           "00000000abcdef01ffffffff00000001", "nonce independent of locale" );
     const auto suffix = std::chrono::steady_clock::now().time_since_epoch().count();
     const auto parent = fs::temp_directory_path() / ( "cdda-ai-storage-" + std::to_string( suffix ) );
     check( fs::create_directory( parent ), "exclusive test root" );
@@ -30,6 +39,9 @@ int main() {
         collision = true;
     }
     check( collision, "existing session never adopted" );
+    one.reserve( 1234567 );
+    check( one.may_delete( 1234567 ), "ownership marker independent of locale" );
+    std::locale::global( old_locale );
     const auto owned = one.reserve( 1 );
     std::ofstream( owned / "map" ) << "test";
     check( one.may_delete( 1 ) && !two.may_delete( 1 ), "ownership checked" );

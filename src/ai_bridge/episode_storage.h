@@ -5,6 +5,8 @@
 #include <string>
 #include <cstdint>
 #include <iterator>
+#include <locale>
+#include <array>
 #include <utility>
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -16,6 +18,19 @@
 namespace cdda_ai
 {
 namespace fs = std::filesystem;
+
+// Locale-independent 128-bit identifier: exactly 32 lowercase hex digits.
+inline std::string format_session_nonce( const std::array<std::uint32_t, 4> &words ) {
+    constexpr char digits[] = "0123456789abcdef";
+    std::string result;
+    result.reserve( 32 );
+    for( const auto word : words ) {
+        for( int shift = 28; shift >= 0; shift -= 4 ) {
+            result += digits[( word >> shift ) & 0x0f];
+        }
+    }
+    return result;
+}
 
 // A per-process directory is created exclusively. No existing world is
 // adopted by this manager, even if its name looks like an AI world.
@@ -60,6 +75,7 @@ class episode_storage
                 throw std::runtime_error( "episode directory already exists" );
             }
             std::ofstream marker( p / ".cdda_ai_owner", std::ios::binary | std::ios::trunc );
+            marker.imbue( std::locale::classic() );
             marker << nonce_ << ":" << number;
             marker.close();
             if( !marker ) {

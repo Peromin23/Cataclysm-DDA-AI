@@ -199,6 +199,13 @@ def trial(args, cfg, directory, label, reference=None, stop=None):
                 require(all(s.generation_id == previous[i] for i,s in enumerate(manager.slots) if i), "Healthy slot replaced")
                 summary["checks"]["owned_process_recovery"] = "passed"
             rng = [np.random.default_rng(args.action_seed + i) for i in range(n)]
+            scripted = None
+            if getattr(args, "scripted", False):
+                manifest = json.loads((ROOT / "ai/config/actions.json").read_text(encoding="utf-8"))
+                ids = {action["name"]: action["id"] for action in manifest["actions"]}
+                names = [".", ".", "i", "ESCAPE", "UP", "ESCAPE", "DOWN", "ESCAPE", ".", "."]
+                scripted = [ids[name] for name in names]
+                summary["scripted_actions"] = names
             model = None
             if args.model:
                 from environment.model_adapter import ModelAdapter
@@ -219,7 +226,8 @@ def trial(args, cfg, directory, label, reference=None, stop=None):
                     model_ms = (time.perf_counter()-t)*1000
                     inference.append(model_ms)
                 else:
-                    actions = [int(g.integers(env.action_space.n)) for g in rng]
+                    actions = ([scripted[iteration % len(scripted)]] * n if scripted
+                               else [int(g.integers(env.action_space.n)) for g in rng])
                     values = log_probs = [None]*n
                     model_ms = 0.
                 t = time.perf_counter()
@@ -376,6 +384,8 @@ def main(argv=None):
     mode.add_argument("--visible", dest="offscreen", action="store_false")
     p.set_defaults(offscreen=None)
     p.add_argument("--action-seed", type=int, default=123)
+    p.add_argument("--scripted", action="store_true",
+                   help="Repeat a fixed test sequence by action names, no trained model")
     p.add_argument("--model", help="Trusted Python module:factory, factory(action_count)")
     p.add_argument("--checkpoint")
     p.add_argument("--device", default="auto")
@@ -387,6 +397,8 @@ def main(argv=None):
         p.error("--action-seed must be nonnegative")
     if args.profile == "model" and not args.model:
         p.error("--profile model requires --model module:factory")
+    if args.model and args.scripted:
+        p.error("--scripted cannot be combined with --model")
     if args.model and args.profile == "deterministic":
         p.error("Deterministic comparison uses fixed random actions, not a model")
     if args.steps is None and args.duration is None:

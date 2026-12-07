@@ -159,3 +159,5 @@ earlier readiness. It reports skipped and inconclusive checks explicitly.
 No frame files or world saves are uploaded. An ordinary visible window does
 not certify a working menu, and standard hosted runners cannot certify
 target GPU throughput or actual external model behavior.
+
+First real-game attempt reached the authenticated bridge but world initialization returned invalid session nonce. The nonce formatter is now locale-independent (explicit lowercase hexadecimal digits); ownership marker formatting is also locale-independent. Added a grouped-number locale regression test. Use --scripted to repeat a deterministic test key sequence without a trained model; CI smoke uses it. [ai-build] [ai-smoke] in one head commit requests a full build and tests its new artifact in the same workflow run. Runtime success is not yet confirmed.

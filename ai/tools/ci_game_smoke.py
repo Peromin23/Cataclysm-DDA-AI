@@ -89,7 +89,7 @@ def run_trial(exe, root, name, profile, source, hidden, count, steps):
                "--config", str(path), "--output", str(directory / "runs"),
                "--profile", profile, "--frame-source", source,
                "--offscreen" if hidden else "--visible", "--instances", str(count),
-               "--steps", str(steps)]
+               "--steps", str(steps), "--scripted"]
     print("TRIAL:", name, flush=True)
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
     # benchmark owns child game processes and its own timeouts.

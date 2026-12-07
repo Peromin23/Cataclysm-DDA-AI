@@ -77,12 +77,11 @@ character_profile load_profile( const fs::path &path )
 
 std::string session_nonce( std::random_device &random )
 {
-    std::ostringstream s;
-    s << std::hex << std::setfill( '0' );
-    for( int i = 0; i < 4; ++i ) {
-        s << std::setw( 8 ) << static_cast<std::uint32_t>( random() );
+    std::array<std::uint32_t, 4> words{};
+    for( auto &word : words ) {
+        word = static_cast<std::uint32_t>( random() );
     }
-    return s.str();
+    return format_session_nonce( words );
 }
 
 void append_record( const fs::path &log, const json &record )
