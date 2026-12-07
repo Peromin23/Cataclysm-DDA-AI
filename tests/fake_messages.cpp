@@ -61,6 +61,11 @@ bool Messages::has_undisplayed_messages()
 }
 void Messages::display_messages() {}
 void Messages::display_messages( const catacurses::window &, int, int, int, int ) {}
+#if defined(CDDA_AI_BRIDGE)
+// The unit-test executable replaces the real message implementation.
+// Do not use this stub as an end-to-end log rendering test.
+void Messages::draw_ascii_observation( const catacurses::window & ) {}
+#endif
 void Messages::serialize( JsonOut & ) {}
 void Messages::deserialize( const JsonObject & ) {}
 void add_msg( std::string m )
