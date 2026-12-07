@@ -71,6 +71,7 @@
 #include "ai_bridge/bridge.h"
 #include "ai_bridge/game_binding.h"
 #include "ai_bridge/input_controller.h"
+#include "ai_bridge/reward_config.h"
 #include "ai_bridge/episode_manager.h"
 #include "ai_bridge/native_map_capture.h"
 #include "ai_bridge/ui_replay.h"
@@ -1140,6 +1141,16 @@ int main( int argc, const char *argv[] )
                                      cdda_ai::frame_source::human : cdda_ai::frame_source::ascii );
     cdda_ai::game_binding ai_binding( ai.get() );
     cdda_ai::game_input_session.configure( cli.ai_control );
+    if( cli.ai_control ) {
+        try {
+            const char *path = std::getenv( "CDDA_AI_REWARDS" );
+            cdda_ai::game_rewards.configure( cdda_ai::read_reward_config(
+                path ? std::filesystem::u8path( path ) : std::filesystem::path{} ) );
+        } catch( const std::exception &err ) {
+            popup( "AI reward configuration failed: %s", err.what() );
+            return EXIT_FAILURE;
+        }
+    }
     if( cli.ai_auto_episode ) {
         cdda_ai::episode_options options;
         options.profile = std::filesystem::u8path( cli.ai_character_profile );

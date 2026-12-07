@@ -56,6 +56,7 @@ def main():
                 directory.mkdir(parents=True, exist_ok=True)
                 key = secrets.token_hex(32)
                 env["CDDA_AI_TOKEN"] = key
+                env["CDDA_AI_REWARDS"] = str(ROOT / "ai/config/rewards.json")
                 source = "human" if frame_source.get() == "Обычная графика" else "ascii"
                 args.extend(["--ai-port", str(p), "--userdir", str(directory),
                              "--ai-frame-source", source])

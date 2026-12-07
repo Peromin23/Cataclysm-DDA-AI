@@ -63,7 +63,7 @@ def load_config(config, root=ROOT):
     delays = c["restart_delays_sec"]
     if not isinstance(delays, list) or not delays or any(type(d) not in (int, float) or not 0 <= d < float("inf") for d in delays):
         raise ValueError("Invalid restart delays")
-    for key in ("executable", "character_profile", "instances_directory"):
+    for key in ("executable", "character_profile", "instances_directory", "reward_config"):
         p = Path(c[key]).expanduser()
         c[key] = (root / p).resolve() if not p.is_absolute() else p.resolve()
     for key in ("executable", "character_profile"):
@@ -288,7 +288,7 @@ class InstanceManager:
             args.append("--ai-keep-worlds")
         if slot.seed is not None:
             args += ["--ai-episode-seed", str(slot.seed)]
-        child_env = dict(os.environ, CDDA_AI_TOKEN=token)
+        child_env = dict(os.environ, CDDA_AI_TOKEN=token, CDDA_AI_REWARDS=str(c["reward_config"]))
         with (directory / "logs" / "process.log").open("ab") as log:
             process = self._popen(args, cwd=c["executable"].parent, env=child_env,
                                   stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,

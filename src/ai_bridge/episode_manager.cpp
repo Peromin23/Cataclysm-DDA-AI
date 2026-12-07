@@ -269,12 +269,18 @@ void run_managed_episodes( bridge &b, const episode_options &options )
             const auto stats = b.get_status();
             const auto steps = game_input_session.world_steps();
             game_input_session.end_world( b );
+            const auto &reward_totals = game_rewards.totals();
+            double total_reward = 0;
+            for( const auto &v : reward_totals ) {
+                total_reward += v.second;
+            }
             append_record( journal, { { "session", storage.root().filename().u8string() },
                 { "event", "end" }, { "world", number }, { "episode_id", stats.episode }, { "seed", seed },
                 { "scenario", profile.scenario }, { "profession", profile.profession },
                 { "version", getVersionString() }, { "steps", steps },
                 { "game_elapsed_seconds", std::max( 0.0, to_turn<double>( calendar::turn ) - start_time ) },
-                { "reason", reason }, { "reward", 0.0 } } );
+                { "reason", reason }, { "reward", total_reward },
+                { "reward_version", game_rewards.config().version }, { "reward_breakdown", reward_totals } } );
             active_world = false;
             detach_world();
             // The terminal image remains available in Bridge while this

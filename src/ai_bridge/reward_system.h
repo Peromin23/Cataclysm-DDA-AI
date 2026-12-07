@@ -118,6 +118,7 @@ class reward_system
                 begin( now, s );
             }
             step_ = reward_result{};
+            blocked_step_ = false;
             for( const char *key : { "state", "change", "event", "survival" } ) {
                 step_.breakdown[key] = 0;
             }
@@ -184,11 +185,13 @@ class reward_system
                 event( "event", "event.healing", after - before, config_.healing, now );
             }
         }
-        void blocked( double now ) {
-            if( active_ ) {
-                event( "event", "event.blocked", 1, config_.blocked, now );
+        void blocked() {
+            if( active_ && !blocked_step_ ) {
+                blocked_step_ = true;
+                event( "event", "event.blocked", 1, config_.blocked, last_ );
             }
         }
+        void cancel() { active_ = false; }
         reward_result finish( double now, const reward_snapshot &s, bool died ) {
             if( !active_ ) {
                 return {};
@@ -227,7 +230,7 @@ class reward_system
         std::map<std::string, double> totals_;
         std::map<std::string, std::pair<int, int>> peaks_;
         need_values previous_ = {};
-        bool active_ = false, initialized_ = false, dead_ = false;
+        bool active_ = false, initialized_ = false, dead_ = false, blocked_step_ = false;
         double last_ = 0, age_ = 0;
 };
 inline thread_local reward_system game_rewards;

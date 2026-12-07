@@ -24,5 +24,6 @@
     ],
     "restart_on_unresponsive": false,
     "unresponsive_heartbeats": 3,
-    "stop_timeout_sec": 5
+    "stop_timeout_sec": 5,
+    "reward_config": "ai/config/rewards.json"
 }

@@ -26,6 +26,7 @@ class input_session
             b.world_loaded( true );
         }
         void end_world( bridge &b ) {
+            game_rewards.cancel();
             world_ = false;
             start_requested_ = false;
             active_.reset();
@@ -131,6 +132,9 @@ class input_session
                 obs.terminated = died;
                 obs.truncated = !died;
                 obs.reason = died ? "death" : b.reset_requested() ? "reset" : "world_exit";
+                if( state ) {
+                    assign_initial( obs, *state );
+                }
                 b.terminal_without_action( std::move( obs ) );
             }
             end_world( b );

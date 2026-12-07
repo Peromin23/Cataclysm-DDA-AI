@@ -3,6 +3,7 @@
 #if defined(CDDA_AI_BRIDGE)
 #include "ai_bridge/ui_replay.h"
 #include "ai_bridge/input_controller.h"
+#include "ai_bridge/character_state.h"
 #include "ai_bridge/episode_manager.h"
 #include "calendar.h"
 #endif
@@ -7400,8 +7401,9 @@ void cdda_ai::pump_game_input_boundary()
         ui_manager::invalidate_all_ui_adaptors();
         ui_manager::redraw_invalidated();
         capture_selected_ai_frame();
+        const auto reward_state = read_character_state();
         game_input_session.boundary( ai, ai.latest_frame(), to_turn<double>( calendar::turn ),
-                                      selected_ai_profile() );
+                                      selected_ai_profile(), &reward_state );
     }
 }
 
@@ -7416,8 +7418,9 @@ void cdda_ai::finish_game_input( bool died )
     ui_manager::invalidate_all_ui_adaptors();
     ui_manager::redraw_invalidated();
     capture_selected_ai_frame();
+    const auto reward_state = read_character_state();
     game_input_session.terminal( ai, ai.latest_frame(), to_turn<double>( calendar::turn ),
-                                 selected_ai_profile(), died );
+                                 selected_ai_profile(), died, &reward_state );
 }
 #endif
 
@@ -7500,8 +7503,9 @@ input_event input_manager::get_input_event( const keyboard_mode preferred_keyboa
                         pixels = ai->latest_frame();
                     }
                     if( pixels && pixels != previous_frame ) {
+                        const auto reward_state = cdda_ai::read_character_state();
                         session.boundary( *ai, pixels, to_turn<double>( calendar::turn ),
-                                          selected_ai_profile() );
+                                          selected_ai_profile(), &reward_state );
                         previous_frame = pixels;
                         boundary_done = true;
                     }
@@ -7509,7 +7513,10 @@ input_event input_manager::get_input_event( const keyboard_mode preferred_keyboa
                 if( session.owns_input( *ai ) || session.paused( *ai ) ||
                     session.needs_boundary( *ai ) ) {
                     if( boundary_done && !session.paused( *ai ) ) {
+                        // Only sample the avatar when a command was actually taken.
                         if( const auto cmd = session.take( *ai, to_turn<double>( calendar::turn ) ) ) {
+                            cdda_ai::game_rewards.start( to_turn<double>( calendar::turn ),
+                                                        cdda_ai::read_character_state() );
                             last_input = dispatch_ai_key( cmd->action, preferred_keyboard_mode );
                             ai_handled = true;
                             break;

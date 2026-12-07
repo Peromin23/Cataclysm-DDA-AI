@@ -497,6 +497,7 @@ const std::string &input_context::handle_input( const int timeout )
         const std::string &action = input_to_action( next_action );
 #if defined(CDDA_AI_BRIDGE)
         if( cdda_ai::agent_controls_game() && cdda_ai::administrative_action( action ) ) {
+            cdda_ai::game_rewards.blocked();
             // Complete this input at the next decision boundary, without
             // opening any settings/editor UI or executing an operation.
             continue;

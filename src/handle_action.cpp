@@ -2298,6 +2298,7 @@ bool game::do_regular_action( action_id &act, avatar &player_character,
 {
 #if defined(CDDA_AI_BRIDGE)
     if( forbidden_agent_action( act ) ) {
+        cdda_ai::game_rewards.blocked();
         return false;
     }
 #endif
@@ -3362,6 +3363,7 @@ bool game::handle_action()
         // act can have been selected by Enter in a nested menu. Never rely
         // on the literal key or the input-context filter alone.
         if( forbidden_agent_action( act ) ) {
+            cdda_ai::game_rewards.blocked();
             return false;
         }
 #endif
@@ -3443,6 +3445,7 @@ bool game::handle_action()
 
 #if defined(CDDA_AI_BRIDGE)
     if( forbidden_agent_action( act ) ) {
+        cdda_ai::game_rewards.blocked();
         return false;
     }
 #endif

@@ -1,4 +1,7 @@
 #include "character.h"
+#if defined(CDDA_AI_BRIDGE)
+#include "ai_bridge/reward_system.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -2604,6 +2607,12 @@ bool Character::practice( const skill_id &id, int amount, int cap, bool suppress
                                             allow_multilevel );
         int new_practical_level = static_cast<int>( get_skill_level( id ) );
         int new_theoretical_level = get_knowledge_level( id );
+#if defined(CDDA_AI_BRIDGE)
+        if( is_avatar() && cdda_ai::game_rewards.active() ) {
+            cdda_ai::game_rewards.skill( id.str(), new_practical_level, new_theoretical_level,
+                                          to_turn<double>( calendar::turn ) );
+        }
+#endif
         std::string skill_name = skill.name();
         if( new_practical_level > old_practical_level ) {
             get_event_bus().send<event_type::gains_skill_level>( getID(), id, new_practical_level );

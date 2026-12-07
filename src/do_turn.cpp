@@ -1,6 +1,7 @@
 #include "do_turn.h"
 #if defined(CDDA_AI_BRIDGE)
 #include "ai_bridge/input_controller.h"
+#include "ai_bridge/character_state.h"
 #include "ai_bridge/episode_manager.h"
 #endif
 
@@ -569,6 +570,7 @@ bool game::do_turn()
         return turn_handler::cleanup_at_end();
     }
 #if defined(CDDA_AI_BRIDGE)
+    cdda_ai::sample_game_reward();
     cdda_ai::pump_game_input_boundary();
 #endif
 
@@ -912,5 +914,8 @@ bool game::do_turn()
 #endif
 
     debug_menu::debug_capture::tick_if_active();
+#if defined(CDDA_AI_BRIDGE)
+    cdda_ai::sample_game_reward();
+#endif
     return false;
 }

@@ -1,4 +1,7 @@
 #include "character.h"
+#if defined(CDDA_AI_BRIDGE)
+#include "ai_bridge/reward_system.h"
+#endif
 
 #include <algorithm>
 #include <climits>
@@ -334,7 +337,17 @@ bool Character::is_dead_state() const
 void Character::set_part_hp_cur( const bodypart_id &id, int set )
 {
     bool is_broken_before = get_part_hp_cur( id ) <= 0;
+#if defined(CDDA_AI_BRIDGE)
+    const bool reward_hp = is_avatar() && cdda_ai::game_rewards.active();
+    const int hp_before = reward_hp ? std::max( 0, get_part_hp_cur( id ) ) : 0;
+#endif
     Creature::set_part_hp_cur( id, set );
+#if defined(CDDA_AI_BRIDGE)
+    if( reward_hp ) {
+        cdda_ai::game_rewards.hp( hp_before, std::max( 0, get_part_hp_cur( id ) ),
+                                   to_turn<double>( calendar::turn ) );
+    }
+#endif
     bool is_broken_after = get_part_hp_cur( id ) <= 0;
     // detect unbroken->broken (possible death) as well as broken->unbroken (possible revival)
     if( is_broken_before != is_broken_after ) {
@@ -345,7 +358,17 @@ void Character::set_part_hp_cur( const bodypart_id &id, int set )
 void Character::mod_part_hp_cur( const bodypart_id &id, int set )
 {
     bool is_broken_before = get_part_hp_cur( id ) <= 0;
+#if defined(CDDA_AI_BRIDGE)
+    const bool reward_hp = is_avatar() && cdda_ai::game_rewards.active();
+    const int hp_before = reward_hp ? std::max( 0, get_part_hp_cur( id ) ) : 0;
+#endif
     Creature::mod_part_hp_cur( id, set );
+#if defined(CDDA_AI_BRIDGE)
+    if( reward_hp ) {
+        cdda_ai::game_rewards.hp( hp_before, std::max( 0, get_part_hp_cur( id ) ),
+                                   to_turn<double>( calendar::turn ) );
+    }
+#endif
     bool is_broken_after = get_part_hp_cur( id ) <= 0;
     // detect unbroken->broken (possible death) as well as broken->unbroken (possible revival)
     if( is_broken_before != is_broken_after ) {
