@@ -1,5 +1,6 @@
 #include "transport.h"
 #include "bridge.h"
+#include "action_catalog.h"
 
 #include <nlohmann/json.hpp>
 #include <zmq.h>
@@ -60,7 +61,8 @@ json snapshot( bridge &b ) {
         { "mode", name( s.control ) }, { "connected", s.connected },
         { "world_loaded", s.world_loaded }, { "ready", s.ready },
         { "episode_id", s.episode }, { "next_step_id", s.next_step },
-        { "action_count", s.action_count }, { "in_flight", s.in_flight },
+        { "action_count", s.action_count }, { "action_manifest_version", action_manifest_version },
+        { "in_flight", s.in_flight },
         { "frame_width", frame_width }, { "frame_height", frame_height },
         { "frame_format", "RGB24" }, { "lease_seconds", lease.count() } };
 }
