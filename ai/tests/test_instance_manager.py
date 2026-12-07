@@ -1,0 +1,212 @@
+"""Process ownership, per-slot recovery and configuration regression tests."""
+import json
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from environment import InstanceManager, VectorError
+from environment.env import Discrete, ObservationSpace
+from environment.frame_buffer import SHAPE
+from environment.instance_manager import check_port, load_config
+
+
+class FakeProcess:
+    next_pid = 200000000
+    def __init__(self):
+        FakeProcess.next_pid += 1
+        self.pid = FakeProcess.next_pid
+        self.returncode = None
+        self.terminated = False
+
+    def poll(self):
+        return self.returncode
+
+    def terminate(self):
+        self.terminated = True
+        self.returncode = -15
+
+    def kill(self):
+        self.returncode = -9
+
+    def wait(self, timeout=None):
+        if self.returncode is None:
+            raise subprocess.TimeoutExpired("fake", timeout)
+        return self.returncode
+
+
+class FakeEnv:
+    def __init__(self, slot, config):
+        self.owner = threading.get_ident()
+        self.index, self.generation_id = slot.index, slot.generation_id
+        self.process = slot.process
+        self.action_space = Discrete(136)
+        self.observation_space = ObservationSpace()
+        self.episodes = self.steps = self.pulses = 0
+        self.closed = False
+
+    def reset(self):
+        assert self.owner == threading.get_ident()
+        self.episodes += 1
+        self.steps = 0
+        return np.full(SHAPE, self.index, np.uint8), {"generation_id": self.generation_id,
+                                                      "episode_id": self.episodes}
+
+    def step(self, action):
+        assert self.owner == threading.get_ident()
+        if self.process.poll() is not None:
+            raise RuntimeError("exited")
+        self.steps += 1
+        return np.full(SHAPE, self.index, np.uint8), 0.0, False, False, {
+            "generation_id": self.generation_id, "step_id": self.steps}
+
+    def idle_heartbeat(self):
+        assert self.owner == threading.get_ident()
+        self.pulses += 1
+
+    def metrics(self):
+        return {"episodes": self.episodes, "steps": self.steps}
+
+    def close(self):
+        assert self.owner == threading.get_ident()
+        self.closed = True
+
+
+class ManagerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        (self.root / "game").touch()
+        (self.root / "profile.json").write_text("{}")
+        self.config = dict(executable="game", character_profile="profile.json",
+                           instances_directory="instances", instance_count=2,
+                           monitor_interval_sec=.01, heartbeat_interval_sec=.05,
+                           restart_delays_sec=[.01,.02,.03])
+        self.processes = []
+        self.calls = []
+
+    def popen(self, args, **kwargs):
+        self.calls.append((args, kwargs))
+        proc = FakeProcess()
+        self.processes.append(proc)
+        return proc
+
+    def manager(self, **overrides):
+        return InstanceManager({**self.config, **overrides}, root=self.root,
+                               popen=self.popen, port_check=lambda port: None, env_factory=FakeEnv)
+
+    def test_isolated_launch_recovery_and_cleanup(self):
+        with self.manager() as m:
+            vec = m.vector_env
+            batch, infos = vec.reset()
+            self.assertEqual(batch.shape, (2,)+SHAPE)
+            self.assertNotEqual(m.slots[0].directory,m.slots[1].directory)
+            self.assertNotEqual(m.slots[0].token,m.slots[1].token)
+            self.assertEqual([s.seed for s in m.slots],[12345,12346])
+            for i, (args, kwargs) in enumerate(self.calls):
+                self.assertIn(str(12345+i),args)
+                self.assertIn("--ai-keep-worlds",args)
+                self.assertFalse(kwargs["shell"])
+                self.assertNotIn(kwargs["env"]["CDDA_AI_TOKEN"],args)
+            _,_,_,_, old = vec.step([1,2])
+            old_dir = m.slots[0].directory
+            old_token = m.slots[0].token
+            old_process = m.slots[0].process
+            healthy = m.slots[1].process
+            old_process.returncode = 9
+            with self.assertRaises(VectorError):
+                vec.step([1,2])
+            # Healthy index can continue while the broken one is quarantined.
+            self.assertEqual(vec.step_at(1,2)[-1]["step_id"],2)
+            deadline = time.monotonic()+2
+            while m.slots[0].process is old_process and time.monotonic()<deadline:
+                time.sleep(.01)
+            _, new = m.recover_at(0)
+            self.assertNotEqual(new["generation_id"],old[0]["generation_id"])
+            self.assertNotEqual(m.slots[0].token,old_token)
+            self.assertIs(m.slots[1].process,healthy)
+            self.assertTrue(old_dir.exists())
+            _,_,_,_, now = vec.step([1,2])
+            self.assertEqual(now[0]["step_id"],1)
+            self.assertEqual(now[1]["step_id"],3)
+            self.assertEqual(len(m.snapshot()),2)
+        self.assertTrue(all(p.poll() is not None for p in self.processes))
+
+    def test_disabled_restart_and_forced_recovery(self):
+        with self.manager(restart_on_crash=False) as m:
+            m.vector_env.reset()
+            m.slots[0].process.returncode = 2
+            with self.assertRaises(RuntimeError):
+                m.recover_at(0)
+            self.assertEqual(len(self.processes),2)
+            m.recover_at(0,force=True)
+            self.assertEqual(len(self.processes),3)
+
+    def test_occupied_port_detected_before_launch(self):
+        def reject(port):
+            if port == 15002:
+                raise OSError("occupied")
+        m = InstanceManager(self.config, root=self.root, popen=self.popen,
+                            port_check=reject, env_factory=FakeEnv)
+        with self.assertRaises(OSError):
+            m.start()
+        self.assertEqual(self.processes,[])
+
+    def test_partial_launch_cleanup(self):
+        def fail_second(args, **kw):
+            if self.processes:
+                raise OSError("spawn failed")
+            return self.popen(args,**kw)
+        m = InstanceManager(self.config, root=self.root, popen=fail_second,
+                            port_check=lambda p:None, env_factory=FakeEnv)
+        with self.assertRaises(OSError):
+            m.start()
+        self.assertEqual(len(self.processes),1)
+        self.assertTrue(self.processes[0].terminated)
+
+    def test_restart_budget(self):
+        with self.manager(max_restart_attempts=2, restart_delays_sec=[0]) as m:
+            m.vector_env.reset()
+            m._popen = lambda *a,**k: (_ for _ in ()).throw(OSError("failed"))
+            m.slots[0].process.returncode = 1
+            deadline=time.monotonic()+2
+            while m.slots[0].attempts<2 and time.monotonic()<deadline:
+                time.sleep(.01)
+            self.assertEqual(m.slots[0].attempts,2)
+            with self.assertRaises(RuntimeError):
+                m.recover_at(0)
+
+    def test_config_and_port(self):
+        for change in ({"base_port":65535},{"seed":0xffffffff},
+                       {"frame_source":"bad"},{"heartbeat_interval_sec":30}):
+            with self.assertRaises(ValueError):
+                load_config({**self.config,**change},self.root)
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1",0))
+            sock.listen()
+            with self.assertRaises(OSError):
+                check_port(sock.getsockname()[1])
+
+    def test_real_owned_subprocesses_are_stopped(self):
+        # A harmless sleeping Python child substitutes for the game executable.
+        def real_popen(args,**kwargs):
+            p = subprocess.Popen([sys.executable,"-c","import time; time.sleep(60)"],**kwargs)
+            self.processes.append(p)
+            return p
+        with InstanceManager(self.config,root=self.root,popen=real_popen,
+                             port_check=lambda p:None,env_factory=FakeEnv) as m:
+            m.vector_env.reset()
+            self.assertTrue(all(p.poll() is None for p in self.processes))
+        self.assertTrue(all(p.poll() is not None for p in self.processes))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -129,6 +129,7 @@ class ManagedEnv(CDDAEnv):
         deadline = time.monotonic() + self.startup_timeout
         while True:
             try:
+                self._reset_timeout = max(0.001, deadline - time.monotonic())
                 result = super().reset(**kwargs)
                 self.episodes += 1
                 self.character_seconds = 0.0
@@ -307,8 +308,9 @@ class InstanceManager:
                     self._port_check(slot.port)
                 for slot in self.slots:
                     self._spawn(slot)
-                self._vector = VectorCDDAEnv([(s.port, s.token) for s in self.slots],
-                                             env_factory=self._new_env)
+                self._vector = VectorCDDAEnv(
+                    [(s.port, s.token) for s in self.slots], env_factory=self._new_env,
+                    idle_keepalive_sec=self.config["heartbeat_interval_sec"])
                 self._running = True
                 self._thread = threading.Thread(target=self._supervise, name="CDDA-supervisor", daemon=True)
                 self._thread.start()
@@ -349,7 +351,7 @@ class InstanceManager:
     def _scan(self):
         for slot in self.slots:
             if slot.process is not None and slot.process.poll() is not None:
-                if not slot.recovery_required or not slot.failure.startswith("process exited"):
+                if not slot.recovery_required or slot.failure == "process replaced; call recover_at":
                     self._quarantine(slot, f"process exited ({slot.process.returncode})")
             slot.telemetry = self._monitor.sample(slot)
 
@@ -361,6 +363,7 @@ class InstanceManager:
             self._vector.replace_at(slot.index, slot.port, slot.token)
             slot.restarts += 1
             slot.failure = "process replaced; call recover_at"
+            slot.next_retry = 0
             return True
         except Exception as exc:
             self._kill(slot)
@@ -423,7 +426,11 @@ class InstanceManager:
                     raise self._lost(s)
             # If startup fails while process remains alive, do not pretend it
             # is ready; the operator may explicitly force a new process.
-            result = self._vector.reset_at(index)
+            try:
+                result = self._vector.reset_at(index)
+            except Exception:
+                self._scan()
+                raise
             s.recovery_required = False
             s.failure = ""
             s.attempts = 0
@@ -464,7 +471,8 @@ class InstanceManager:
                 except Exception as exc:
                     errors.append(exc)
         if self._thread is not None and self._thread is not threading.current_thread():
-            self._thread.join()
+            if self._thread.ident is not None:
+                self._thread.join()
         if errors:
             raise RuntimeError(f"Instance cleanup failed: {errors}")
 

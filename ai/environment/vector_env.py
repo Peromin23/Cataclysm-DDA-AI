@@ -1,5 +1,5 @@
 """Parallel independent CDDA environments, each socket owned by one worker."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 import numpy as np
 
 from .env import CDDAEnv
@@ -13,7 +13,8 @@ class VectorError(RuntimeError):
 
 
 class VectorCDDAEnv:
-    def __init__(self, endpoints, *, env_factory=CDDAEnv, **kwargs):
+    def __init__(self, endpoints, *, env_factory=CDDAEnv, idle_keepalive_sec=None, **kwargs):
+        self._idle_keepalive_sec = idle_keepalive_sec
         self._env_factory = env_factory
         self._env_kwargs = kwargs
         endpoints = list(endpoints)
@@ -43,6 +44,23 @@ class VectorCDDAEnv:
             raise RuntimeError("Vector environment is closed")
         futures = {i: self._workers[i].submit(getattr(self._envs[i], method), *a)
                    for i, a in args.items()}
+        # While a long action is running in one instance, renew the lease
+        # of completed peers on their own workers. Never touch an active socket.
+        if self._idle_keepalive_sec is not None and method in ("step", "reset") and futures:
+            while True:
+                _, pending = wait(futures.values(), timeout=self._idle_keepalive_sec)
+                if not pending:
+                    break
+                pulses = [self._workers[i].submit(self._envs[i].idle_heartbeat)
+                          for i, f in futures.items()
+                          if f.done() and f.exception() is None]
+                for pulse in pulses:
+                    try:
+                        pulse.result()
+                    except Exception:
+                        # The manager will diagnose heartbeat errors. Never
+                        # replace a valid completed RL transition with a pulse error.
+                        pass
         results, errors = {}, {}
         for i, future in futures.items():
             try:
