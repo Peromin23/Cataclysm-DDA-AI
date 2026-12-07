@@ -34,6 +34,7 @@ namespace
 using json = nlohmann::json;
 thread_local bool active_world = false;
 thread_local bool retain_world = false;
+thread_local bool reset_unwinding = false;
 
 character_profile load_profile( const fs::path &path )
 {
@@ -166,7 +167,8 @@ bool managed_keep_worlds() noexcept
 void check_managed_reset()
 {
     const auto *b = current_game_bridge();
-    if( active_world && game_input_session.world() && b && b->reset_requested() ) {
+    if( active_world && !reset_unwinding && game_input_session.world() && b && b->reset_requested() ) {
+        reset_unwinding = true;
         // Unwind nested decision UIs without executing a fake cancel/save key.
         // The only handler is the outer managed-world game loop.
         throw reset_world_signal{};
@@ -233,6 +235,7 @@ void run_managed_episodes( bridge &b, const episode_options &options )
             {
                 auto ui = g->create_or_get_main_ui_adaptor();
                 get_event_bus().send<event_type::game_begin>( getVersionString() );
+                reset_unwinding = false;
                 game_input_session.begin_world( b );
                 try {
                     while( !g->do_turn() ) {}
@@ -244,13 +247,18 @@ void run_managed_episodes( bridge &b, const episode_options &options )
                     // All nested input/UI scopes have unwound. Finalize before
                     // clearing the map. No death reward for a requested reset.
                     reason = "reset";
+                    const bool died = get_avatar().is_dead_state();
+                    finish_game_input( died );
+                    if( died ) {
+                        reason = "death";
+                    }
                     if( options.keep_worlds && !get_avatar().is_dead_state() ) {
                         if( !g->save() ) {
                             // Fail safe: do not discard the requested retained world.
                             reason = "reset_save_failed";
                         }
                     }
-                    g->uquit = get_avatar().is_dead_state() ? QUIT_DIED : QUIT_SAVED;
+                    g->uquit = died ? QUIT_DIED : QUIT_SAVED;
                     turn_handler::cleanup_at_end();
                 }
             }
