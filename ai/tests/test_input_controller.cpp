@@ -78,7 +78,9 @@ int main() {
     session.toggle_pause( b );
     check( session.take( b, 13 )->same( twice ), "repeat emitted after resume" );
     session.toggle_manual( b );
+    check( b.manual_pending(), "active manual handoff requested" );
     session.boundary( b, pixels( 3 ), 15, "test" );
+    check( !b.manual_pending(), "manual handoff finalized" );
     check( b.observe()->data.truncated && !session.owns_input( b ), "manual truncation" );
     session.toggle_manual( b );
     session.boundary( b, pixels( 4 ), 20, "test" );
