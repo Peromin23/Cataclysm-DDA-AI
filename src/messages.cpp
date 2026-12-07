@@ -1004,6 +1004,39 @@ void Messages::display_messages( const catacurses::window &ipk_target, const int
     player_messages.curmes = calendar::turn;
 }
 
+#if defined(CDDA_AI_BRIDGE)
+void Messages::draw_ascii_observation( const catacurses::window &target )
+{
+    const int width = getmaxx( target );
+    int line = getmaxy( target ) - 1;
+    if( width < 2 || line < 0 ) {
+        return;
+    }
+    // Fixed newest-at-bottom ordering, independent of the human sidebar.
+    // The full message history is available to normal players. The agent
+    // sees only the lines fitting its own log, with no debug messages.
+    for( auto it = player_messages.messages.rbegin();
+         it != player_messages.messages.rend() && line >= 0; ++it ) {
+        const game_message &m = *it;
+        if( m.type == m_debug || m.is_in_cooldown() ) {
+            continue;
+        }
+        const nc_color col = m.get_color( calendar::turn );
+        std::string message_text = m.get_with_count();
+        if( !m.is_recent( calendar::turn ) ) {
+            message_text = remove_color_tags( message_text );
+        }
+        const auto folded = foldstring( message_text, width - 1 );
+        for( auto row = folded.rbegin(); row != folded.rend() && line >= 0;
+             ++row, --line ) {
+            nc_color current = col;
+            print_colored_text( target, point( 0, line ), current, col, *row );
+        }
+    }
+    // Deliberately do not assign player_messages.curmes or refresh target.
+}
+#endif
+
 void add_msg( std::string msg )
 {
     Messages::add_msg( std::move( msg ) );
