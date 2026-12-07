@@ -220,7 +220,7 @@ void run_managed_episodes( bridge &b, const episode_options &options )
                     discard( storage, number );
                 }
                 append_record( journal, { { "session", storage.root().filename().u8string() },
-                    { "world", number }, { "seed", seed }, { "reason", "generation_error" },
+                    { "event", "generation_error" }, { "world", number }, { "seed", seed }, { "reason", "generation_error" },
                     { "error", failure } } );
             }
             if( !generated ) {
@@ -230,6 +230,10 @@ void run_managed_episodes( bridge &b, const episode_options &options )
             }
 
             b.set_episode_seed( seed );
+            append_record( journal, { { "session", storage.root().filename().u8string() },
+                { "event", "start" }, { "world", number }, { "seed", seed },
+                { "scenario", profile.scenario }, { "profession", profile.profession },
+                { "version", getVersionString() } } );
             const double start_time = to_turn<double>( calendar::turn );
             std::string reason = "world_exit";
             {
@@ -266,7 +270,7 @@ void run_managed_episodes( bridge &b, const episode_options &options )
             const auto steps = game_input_session.world_steps();
             game_input_session.end_world( b );
             append_record( journal, { { "session", storage.root().filename().u8string() },
-                { "world", number }, { "episode_id", stats.episode }, { "seed", seed },
+                { "event", "end" }, { "world", number }, { "episode_id", stats.episode }, { "seed", seed },
                 { "scenario", profile.scenario }, { "profession", profile.profession },
                 { "version", getVersionString() }, { "steps", steps },
                 { "game_elapsed_seconds", std::max( 0.0, to_turn<double>( calendar::turn ) - start_time ) },
