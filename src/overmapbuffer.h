@@ -267,6 +267,12 @@ class overmapbuffer
         bool distance_limit_line( int distance, const tripoint_abs_omt &origin_pos,
                                   const tripoint_abs_omt &picked_pos );
         om_vision_level seen( const tripoint_abs_omt &p );
+#if defined(CDDA_AI_BRIDGE)
+        // Diagnostic rendering: inspect only already-loaded, known OMTs.
+        // Never load/create an overmap or update its caches/vision.
+        std::optional<std::pair<oter_id, om_vision_level>> peek_seen_terrain(
+                    const tripoint_abs_omt &p ) const;
+#endif
         bool seen_more_than( const tripoint_abs_omt &p, om_vision_level test );
         void set_seen( const tripoint_abs_omt &p, om_vision_level seen );
         bool has_camp( const tripoint_abs_omt &p );
