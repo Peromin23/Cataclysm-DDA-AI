@@ -1,5 +1,7 @@
 """Display exactly the received RGB pixels; use instead of a trainer, not alongside it."""
 import argparse
+import os
+import getpass
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import sys
@@ -19,7 +21,8 @@ def main():
     root = tk.Tk()
     root.title("CDDA AI — received frame")
     worker = ThreadPoolExecutor(max_workers=1)
-    env = worker.submit(CDDAEnv, port=args.port).result()
+    token = os.environ.get("CDDA_AI_TOKEN") or getpass.getpass("CDDA AI token: ")
+    env = worker.submit(CDDAEnv, port=args.port, token=token).result()
     image_label = ttk.Label(root)
     image_label.pack()
     controls = ttk.Frame(root)
@@ -33,6 +36,8 @@ def main():
     pending = None
     kind = None
     closing = False
+    live = tk.BooleanVar(value=True)
+    ttk.Checkbutton(controls, text="Live", variable=live).pack(side="left")
 
     def submit(name, fn, *args):
         nonlocal pending, kind
@@ -61,8 +66,15 @@ def main():
                     status.set(str(value))
             except Exception as exc:
                 status.set(str(exc))
+                live.set(False)
             pending = None
         root.after(100, tick)
+
+    def refresh():
+        if not closing:
+            if live.get():
+                submit("frame", env.render)
+            root.after(500, refresh)
 
     for label, fn in [
         ("Reset", lambda: submit("reset", env.reset)),
@@ -83,6 +95,7 @@ def main():
 
     root.protocol("WM_DELETE_WINDOW", shutdown)
     tick()
+    root.after(500, refresh)
     root.mainloop()
 
 

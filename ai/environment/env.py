@@ -107,6 +107,13 @@ class CDDAEnv:
     def heartbeat(self):
         return self._command("heartbeat")
 
+    def reconnect(self):
+        """Reauthorize the same socket after lease expiry; resume explicitly."""
+        if self._client.outstanding:
+            raise BridgeError("Retry the outstanding request first")
+        self._hello = None
+        return self._connect()
+
     def pause(self):
         return self._command("pause")
 
@@ -149,7 +156,7 @@ class CDDAEnv:
             if self.episode_id is None or not hello.get("managed_episodes"):
                 header, pixels = self._client.wait_initial(timeout=self._reset_timeout)
             else:
-                header, pixels = self._client.reset(episode_id=self.episode_id, timeout=self._reset_timeout)
+                header, pixels = self._client.reset(timeout=self._reset_timeout)
             self._check(header, pixels)
             if (header["step_id"] != 0 or header["terminated"] or header["truncated"]
                     or header["episode_id"] == self.episode_id):

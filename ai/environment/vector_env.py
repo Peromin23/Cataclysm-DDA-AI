@@ -21,6 +21,7 @@ class VectorCDDAEnv:
         self._workers = [ThreadPoolExecutor(max_workers=1) for _ in endpoints]
         self._envs = [None] * self.num_envs
         self._closed = False
+        self._failed = set()
         futures = [w.submit(env_factory, port=p, token=t, **kwargs)
                    for w, (p, t) in zip(self._workers, endpoints)]
         errors = {}
@@ -46,12 +47,20 @@ class VectorCDDAEnv:
                 results[i] = future.result()
             except Exception as exc:
                 errors[i] = exc
+        if method in ("reset", "step"):
+            self._failed.difference_update(results)
+            self._failed.update(errors)
         if errors:
             # Successful transitions remain available; never replay whole batch.
             raise VectorError(results, errors)
         return results
 
+    def _check_batch(self):
+        if self._failed:
+            raise RuntimeError("Recover failed indices individually: " + str(sorted(self._failed)))
+
     def reset(self):
+        self._check_batch()
         rows = self._batch("reset", {i: () for i in range(self.num_envs)})
         return np.stack([r[0] for r in rows.values()]), [r[1] for r in rows.values()]
 
@@ -69,6 +78,7 @@ class VectorCDDAEnv:
         return self._batch("step", {i: (action,)})[i]
 
     def step(self, actions):
+        self._check_batch()
         actions = list(actions)
         if len(actions) != self.num_envs:
             raise ValueError("One action per environment required")
@@ -83,6 +93,12 @@ class VectorCDDAEnv:
 
     def heartbeat(self):
         return self._batch("heartbeat", {i: () for i in range(self.num_envs)})
+
+    def call_at(self, index, command):
+        if command not in ("heartbeat", "status", "reconnect", "pause", "resume", "render"):
+            raise ValueError("Unsupported operator command")
+        i = self._index(index)
+        return self._batch(command, {i: ()})[i]
 
     def close(self):
         if self._closed:

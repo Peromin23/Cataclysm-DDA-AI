@@ -133,7 +133,8 @@ class BridgeClient:
         fields = dict(episode_id=episode, request_id=secrets.token_hex(16))
         self._pending_reset = fields
         result, _ = self.request("reset", **fields)
-        if result.get("status") not in ("accepted", "in_progress", "completed"):
+        if (result.get("request_id") != fields["request_id"] or
+                result.get("status") not in ("accepted", "in_progress", "completed")):
             self._pending_reset = None
             raise BridgeError(str(result))
         self._auto_ack_episode = episode
