@@ -42,3 +42,11 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME action_catalog_sync COMMAND ${Python3_EXECUTABLE}
              "${CMAKE_CURRENT_SOURCE_DIR}/../tools/generate_actions.py" --check)
 endif()
+
+add_executable(test_episode_manager test_episode_manager.cpp)
+target_compile_features(test_episode_manager PRIVATE cxx_std_17)
+target_link_libraries(test_episode_manager PRIVATE Threads::Threads)
+add_test(NAME episode_manager COMMAND test_episode_manager)
+add_executable(test_episode_storage test_episode_storage.cpp)
+target_compile_features(test_episode_storage PRIVATE cxx_std_17)
+add_test(NAME episode_storage COMMAND test_episode_storage)
