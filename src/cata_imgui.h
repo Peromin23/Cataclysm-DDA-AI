@@ -91,6 +91,10 @@ class font_reload
 class client
 {
         std::vector<int> cata_input_trail;
+#if defined(CDDA_AI_BRIDGE)
+        bool ai_key_pending_ = false;
+        bool ai_key_in_frame_ = false;
+#endif
 #ifndef TUI
         // Backend-active latches for the platform and renderer ImGui
         // backends. Guard the wrappers so partial teardown + retry is
@@ -126,6 +130,7 @@ class client
         void process_cata_input( const input_event &event );
 #if defined(CDDA_AI_BRIDGE)
         void clear_input_for_ai();
+        void mark_ai_key_for_release() { ai_key_pending_ = true; }
 #endif
 #ifdef TUI
         void upload_color_pair( int p, int f, int b );
