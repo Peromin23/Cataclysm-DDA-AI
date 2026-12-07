@@ -82,7 +82,7 @@ json describe( const result &r ) {
         { "capture_profile_id", r.data.capture_profile_id },
         { "info", { { "game_elapsed_seconds", r.data.elapsed_seconds },
                     { "reward_breakdown", r.data.breakdown }, { "reason", r.data.reason },
-                    { "input_source", r.request.step == 0 ? "initial" : "ai" } } } };
+                    { "input_source", r.request.step == 0 ? ( r.data.terminated || r.data.truncated ? "none" : "initial" ) : "ai" } } } };
     if( r.data.seed ) {
         header["info"]["seed"] = *r.data.seed;
     }
