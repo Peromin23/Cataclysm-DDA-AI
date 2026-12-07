@@ -37,6 +37,7 @@ class capture_provider
             }
             auto frame = capture();
             metadata.rgb = std::move( frame.rgb );
+            metadata.capture_profile_id = std::move( frame.profile_id );
             return metadata;
         }
 
