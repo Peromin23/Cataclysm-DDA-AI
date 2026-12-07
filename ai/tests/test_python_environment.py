@@ -209,6 +209,73 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(client.socket.send_json.call_args_list[0],
                          client.socket.send_json.call_args_list[1])
 
+    def test_initial_observe_timeout(self):
+        import json
+        client = BridgeClient.__new__(BridgeClient)
+        client.socket = Mock()
+        client.token = "test"
+        client.outstanding = False
+        client._request_fields = None
+        h = dict(header(1, 1, 0), frame_format="RGB24", frame_width=640, frame_height=480)
+        client.socket.recv_multipart.side_effect = [
+            [b'{"status":"ok","ready":true}'], zmq.Again(),
+            [json.dumps(h).encode(), pixels(0)]]
+        with self.assertRaises(zmq.Again):
+            client.wait_initial()
+        self.assertEqual(client.wait_initial()[0], h)
+        self.assertEqual(client.socket.send_json.call_count, 2)
+
+    def test_reset_retry_preserves_request_id(self):
+        import json
+        client = BridgeClient.__new__(BridgeClient)
+        client.socket = Mock()
+        client.token = "test"
+        client.outstanding = False
+        client._request_fields = None
+        client._pending_reset = None
+        h = dict(header(1, 2, 0), frame_format="RGB24", frame_width=640, frame_height=480,
+                 request_id="fixed")
+        client.socket.recv_multipart.side_effect = [
+            zmq.Again(), [b'{"status":"ok","episode_id":1}'],
+            [b'{"status":"accepted","request_id":"fixed"}'], zmq.Again(),
+            [json.dumps(h).encode(), pixels(0)]]
+        with self.assertRaises(zmq.Again):
+            client.reset(request_id="fixed")
+        with self.assertRaises(zmq.Again):
+            client.reset(request_id="fixed")
+        self.assertEqual(client.reset()[0], h)
+        sent = client.socket.send_json.call_args_list
+        self.assertEqual(len(sent), 3)
+        self.assertEqual(sent[1], sent[2])
+        self.assertIsNone(client._pending_reset)
+
+    def test_terminal_ack_timeout_keeps_terminal(self):
+        import json
+        from unittest.mock import patch
+        client = BridgeClient.__new__(BridgeClient)
+        client.socket = Mock()
+        client.token = "test"
+        client.outstanding = False
+        client._request_fields = None
+        client._pending_reset = None
+        client._auto_ack_episode = None
+        h = dict(header(1, 1, 1, 7, terminal=True), frame_format="RGB24",
+                 frame_width=640, frame_height=480, auto_restart=True)
+        initial = dict(header(1, 2, 0), frame_format="RGB24",
+                       frame_width=640, frame_height=480, request_id="fixed")
+        client.socket.recv_multipart.side_effect = [
+            [json.dumps(h).encode(), pixels(1)], zmq.Again(),
+            [b'{"status":"accepted","request_id":"fixed"}'],
+            [json.dumps(initial).encode(), pixels(0)]]
+        with patch("environment.protocol.secrets.token_hex", return_value="fixed"):
+            with self.assertWarns(RuntimeWarning):
+                terminal, frame = client.step(1, 1, 7)
+        self.assertTrue(terminal["terminated"])
+        self.assertEqual(frame, pixels(1))
+        self.assertEqual(client.reset()[0], initial)
+        self.assertEqual(client.socket.send_json.call_args_list[1],
+                         client.socket.send_json.call_args_list[2])
+
 
 if __name__ == "__main__":
     unittest.main()

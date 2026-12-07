@@ -44,7 +44,12 @@ class BridgeClient:
         self._request_fields = None
         if not 1 <= len(parts) <= 2:
             raise BridgeError("Invalid multipart reply")
-        header = json.loads(parts[0])
+        try:
+            header = json.loads(parts[0])
+        except (ValueError, UnicodeError) as exc:
+            raise BridgeError("Invalid JSON response") from exc
+        if not isinstance(header, dict):
+            raise BridgeError("Invalid JSON response object")
         frame = parts[1] if len(parts) == 2 else None
         if frame is not None and (len(frame) != 921600 or
                                   header.get("frame_format") != "RGB24" or
@@ -97,6 +102,8 @@ class BridgeClient:
         else:
             if episode_id is None:
                 status, _ = self.request("status")
+                if status.get("status") != "ok" or type(status.get("episode_id")) is not int:
+                    raise BridgeError(str(status))
                 episode_id = status["episode_id"]
             fields = dict(episode_id=episode_id, request_id=request_id or secrets.token_hex(16))
             self._pending_reset = fields
