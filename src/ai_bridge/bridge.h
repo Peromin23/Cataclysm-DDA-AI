@@ -41,7 +41,7 @@ struct observation {
     std::vector<std::uint8_t> rgb;
     double reward = 0;
     std::map<std::string, double> breakdown;
-    std::map<std::string, double> reward_details, needs;
+    std::map<std::string, double> reward_details, needs, timing;
     std::vector<reward_event> reward_events;
     std::string reward_version;
     std::uint64_t omitted_reward_events = 0;

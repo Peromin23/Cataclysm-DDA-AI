@@ -7353,6 +7353,7 @@ static int input_wait_ms( const std::optional<uint32_t> &input_ms )
 #if defined(CDDA_AI_BRIDGE)
 static void capture_selected_ai_frame()
 {
+    cdda_ai::scoped_step_timing timer( cdda_ai::scoped_step_timing::kind::capture );
     if( cdda_ai::human_frame_enabled() ) {
         display_buffer_draw_scope capture_scope;
         if( capture_scope.should_draw() && unbind_sprite_shader() ) {

@@ -3,14 +3,12 @@ import argparse
 import csv
 from datetime import datetime, timezone
 import hashlib
-import html
 import json
 import math
 import os
 from pathlib import Path
 import platform
 import shutil
-import statistics
 import subprocess
 import sys
 import time
@@ -22,7 +20,6 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "ai"))
 from environment import InstanceManager, VectorError
-from environment.env import load_manifest
 from environment.instance_manager import load_config
 
 SHAPE = (10, 3, 480, 640)
@@ -143,7 +140,7 @@ def trial(args, cfg, directory, label, reference=None, stop=None):
     for k in ("character_profile", "reward_config"):
         shutil.copyfile(cfg[k], directory / (k + ".json"))
     fields = ["batch", "slot", "generation_id", "episode_id", "step_id", "action", "reward",
-              "terminated", "truncated", "game_seconds", "batch_ms", "model_ms", "engine_ms", "capture_ms",
+              "terminated", "truncated", "game_seconds", "batch_ms", "model_ms", "engine_ms", "ui_ms", "capture_ms",
               "client_ms", "fifo_ms", "value", "log_prob", "frame_sha256"]
     epfields = ["slot", "generation_id", "episode_id", "steps", "reward", "game_seconds", "reason"]
     f, rows = csv_writer(directory / "performance.csv", fields)
@@ -151,7 +148,7 @@ def trial(args, cfg, directory, label, reference=None, stop=None):
     summary = dict(label=label, instances=cfg["instance_count"], frame_source=cfg["frame_source"],
                    offscreen=cfg["offscreen"], status="failed", checks={}, steps=0, episodes=0, resets=0)
     timings, inference, startup, resets = [], [], [], []
-    engine, capture, client, fifo = [], [], [], []
+    engine, ui, capture, client, fifo = [], [], [], [], []
     fingerprints = []
     per_slot = []
     errors = directory / "errors.jsonl"
@@ -233,7 +230,7 @@ def trial(args, cfg, directory, label, reference=None, stop=None):
                     if args.profile == "deterministic":
                         fingerprints.append((i, int(actions[i]), frame_hash, float(reward[i]),
                                              float(info["game_elapsed_seconds"]), bool(terminated[i]), bool(truncated[i])))
-                    for dest, key in ((engine, "engine_ms"), (capture, "capture_ms"),
+                    for dest, key in ((engine, "engine_ms"), (ui, "ui_ms"), (capture, "capture_ms"),
                                       (client, "client_ms"), (fifo, "fifo_ms")):
                         if key in metrics:
                             dest.append(float(metrics[key]))
@@ -242,7 +239,7 @@ def trial(args, cfg, directory, label, reference=None, stop=None):
                                        truncated=bool(truncated[i]), game_seconds=info["game_elapsed_seconds"],
                                        batch_ms=batch_ms, model_ms=model_ms, value=None if values[i] is None else float(values[i]),
                                        log_prob=None if log_probs[i] is None else float(log_probs[i]),
-                                       frame_sha256=frame_hash, **{k:metrics[k] for k in ("engine_ms","capture_ms","client_ms","fifo_ms") if k in metrics}))
+                                       frame_sha256=frame_hash, **{k:metrics[k] for k in ("engine_ms","ui_ms","capture_ms","client_ms","fifo_ms") if k in metrics}))
                     a = accum[i]
                     a["steps"] += 1
                     a["reward"] += float(reward[i])
@@ -296,7 +293,7 @@ def trial(args, cfg, directory, label, reference=None, stop=None):
     summary["inference_ms"] = stats(inference)
     summary["startup_ms"] = stats(startup)
     summary["reset_ms"] = stats(resets)
-    for name, data in (("engine_ms", engine),("capture_ms",capture),("client_ms",client),("fifo_ms",fifo)):
+    for name, data in (("engine_ms", engine),("ui_ms",ui),("capture_ms",capture),("client_ms",client),("fifo_ms",fifo)):
         summary[name] = stats(data)
     dump(directory / "summary.json", summary)
     return summary, fingerprints
@@ -339,6 +336,8 @@ def main(argv=None):
     p.add_argument("--stop-file", type=Path)
     p.add_argument("--no-timing", action="store_true")
     args = p.parse_args(argv)
+    if args.action_seed < 0:
+        p.error("--action-seed must be nonnegative")
     if args.profile == "model" and not args.model:
         p.error("--profile model requires --model module:factory")
     if args.model and args.profile == "deterministic":
@@ -354,7 +353,7 @@ def main(argv=None):
         (args.duration is not None and (not math.isfinite(args.duration) or args.duration <= 0))):
         p.error("Positive finite limits required")
     base = json.loads(Path(args.config).read_text(encoding="utf-8"))
-    counts = args.counts if args.profile == "scaling" else [args.instances or (1 if args.profile in ("smoke","deterministic") else base.get("instance_count",4))]
+    counts = args.counts if args.profile == "scaling" else [args.instances if args.instances is not None else (1 if args.profile in ("smoke","deterministic") else base.get("instance_count",4))]
     if any(n < 1 or n > 16 for n in counts):
         p.error("Choose 1–16 instances")
     if args.profile == "deterministic":
@@ -362,6 +361,7 @@ def main(argv=None):
     path = Path(args.output).resolve()/(datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")+"-"+uuid.uuid4().hex[:8])
     path.mkdir(parents=True)
     dump(path/"hardware.json", hardware())
+    shutil.copyfile(ROOT/"ai/config/actions.json", path/"actions.json")
     dump(path/"configuration.json", vars(args))
     old_timing = os.environ.get("CDDA_AI_TIMING")
     os.environ["CDDA_AI_TIMING"] = "0" if args.no_timing else "1"

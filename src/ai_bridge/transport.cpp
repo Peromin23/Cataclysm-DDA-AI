@@ -86,6 +86,9 @@ json describe( const result &r ) {
         { "info", { { "game_elapsed_seconds", r.data.elapsed_seconds },
                     { "reward_breakdown", r.data.breakdown }, { "reason", r.data.reason },
                     { "input_source", r.request.step == 0 ? ( r.data.terminated || r.data.truncated ? "none" : "initial" ) : "ai" } } } };
+    if( !r.data.timing.empty() ) {
+        header["info"]["timing"] = r.data.timing;
+    }
     if( !r.data.reward_version.empty() ) {
         auto &info = header["info"];
         info["reward_version"] = r.data.reward_version;

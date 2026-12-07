@@ -1,6 +1,7 @@
 #include "ui_manager.h"
 #if defined(CDDA_AI_BRIDGE)
 #include "ai_bridge/ui_replay.h"
+#include "ai_bridge/input_controller.h"
 #endif
 
 #include <functional>
@@ -383,6 +384,9 @@ void ui_adaptor::redraw()
 
 void ui_adaptor::redraw_invalidated( )
 {
+#if defined(CDDA_AI_BRIDGE)
+    cdda_ai::scoped_step_timing timer( cdda_ai::scoped_step_timing::kind::ui );
+#endif
     if( test_mode || ui_stack.empty() ) {
         return;
     }

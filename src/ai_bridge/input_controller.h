@@ -3,6 +3,8 @@
 #include "game_binding.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdlib>
 #include <iterator>
 #include <optional>
 #include <string_view>
@@ -13,7 +15,22 @@ namespace cdda_ai
 class input_session
 {
     public:
-        void configure( bool enabled ) { enabled_ = enabled; }
+        void configure( bool enabled ) {
+            enabled_ = enabled;
+            const char *timing = std::getenv( "CDDA_AI_TIMING" );
+            timing_ = enabled && timing && std::string_view( timing ) == "1";
+        }
+        bool measure() const { return timing_ && active_.has_value(); }
+        void add_capture_ms( double ms ) {
+            if( measure() ) {
+                capture_ms_ += ms;
+            }
+        }
+        void add_ui_ms( double ms ) {
+            if( measure() ) {
+                ui_ms_ += ms;
+            }
+        }
         bool enabled() const { return enabled_; }
         bool world() const { return world_; }
         std::uint64_t world_steps() const { return world_steps_; }
@@ -85,6 +102,7 @@ class input_session
                 if( state ) {
                     assign_reward( obs, game_rewards.finish( now, *state, false ) );
                 }
+                assign_timing( obs );
                 b.finish( *active_, std::move( obs ) );
                 active_.reset();
             } else if( start_requested_ ) {
@@ -105,6 +123,10 @@ class input_session
                 active_ = cmd;
                 ++world_steps_;
                 started_ = now;
+                if( timing_ ) {
+                    wall_started_ = std::chrono::steady_clock::now();
+                    capture_ms_ = ui_ms_ = 0;
+                }
                 if( state ) {
                     game_rewards.start( now, *state );
                 }
@@ -124,6 +146,7 @@ class input_session
                 if( state ) {
                     assign_reward( obs, game_rewards.finish( now, *state, died ) );
                 }
+                assign_timing( obs );
                 b.finish( *active_, std::move( obs ) );
             } else if( pixels && b.managed_episodes() ) {
                 observation obs;
@@ -140,6 +163,14 @@ class input_session
             end_world( b );
         }
     private:
+        void assign_timing( observation &obs ) const {
+            if( timing_ ) {
+                obs.timing["engine_ms"] = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - wall_started_ ).count();
+                obs.timing["capture_ms"] = capture_ms_;
+                obs.timing["ui_ms"] = ui_ms_;
+            }
+        }
         static void assign_initial( observation &obs, const reward_snapshot &s ) {
             obs.reward_version = game_rewards.config().version;
             for( std::size_t i = 0; i < need_names.size(); ++i ) {
@@ -156,6 +187,9 @@ class input_session
             s.needs = result.needs;
             assign_initial( obs, s );
         }
+        bool timing_ = false;
+        std::chrono::steady_clock::time_point wall_started_;
+        double capture_ms_ = 0, ui_ms_ = 0;
         bool enabled_ = false;
         bool world_ = false;
         bool start_requested_ = false;
@@ -165,6 +199,41 @@ class input_session
 };
 
 inline thread_local input_session game_input_session;
+
+// Counts only outermost UI redraw (nested calls otherwise overlap).
+// Timings are inclusive wall time, not an additive engine decomposition.
+class scoped_step_timing
+{
+    public:
+        enum class kind { ui, capture };
+        explicit scoped_step_timing( kind k ) : kind_( k ) {
+            auto &depth = kind_ == kind::ui ? ui_depth_ : capture_depth_;
+            measured_ = depth++ == 0 && game_input_session.measure();
+            if( measured_ ) {
+                start_ = std::chrono::steady_clock::now();
+            }
+        }
+        ~scoped_step_timing() {
+            auto &depth = kind_ == kind::ui ? ui_depth_ : capture_depth_;
+            --depth;
+            if( measured_ ) {
+                const double ms = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - start_ ).count();
+                if( kind_ == kind::ui ) {
+                    game_input_session.add_ui_ms( ms );
+                } else {
+                    game_input_session.add_capture_ms( ms );
+                }
+            }
+        }
+        scoped_step_timing( const scoped_step_timing & ) = delete;
+        scoped_step_timing &operator=( const scoped_step_timing & ) = delete;
+    private:
+        kind kind_;
+        bool measured_ = false;
+        std::chrono::steady_clock::time_point start_;
+        inline static thread_local unsigned ui_depth_ = 0, capture_depth_ = 0;
+};
 
 // SDL adapter: capture/finalize before world cleanup, and pump pause at
 // simulation boundaries. Only called on the game thread.
