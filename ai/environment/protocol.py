@@ -20,6 +20,8 @@ class BridgeClient:
         self.socket.connect(f"tcp://127.0.0.1:{port}")
         self.token = token
         self.outstanding = False
+        self._pending_reset = None
+        self._auto_ack_episode = None
 
     def request(self, command, **fields):
         # A timed-out receive still owns its outstanding request. Drain it
@@ -54,6 +56,76 @@ class BridgeClient:
         if header.get("status") != "ok" or pixels is None:
             raise BridgeError(str(header))
         return pixels
+
+    def wait_initial(self, timeout=300):
+        """First managed world starts automatically; obtain observation 0."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            status, _ = self.request("status")
+            if status.get("generation_error"):
+                raise BridgeError(status["generation_error"])
+            if status.get("ready"):
+                header, frame = self.request("observe")
+                if frame is not None and header.get("step_id") == 0:
+                    return header, frame
+                raise BridgeError("Initial observation already consumed; use reset()")
+            time.sleep(0.1)
+        raise TimeoutError("Initial observation not ready")
+
+    def reset(self, episode_id=None, request_id=None, timeout=300):
+        """Explicitly reset a managed world, or await its auto-restart.
+        After a timeout retry with the same request ID, not a new request.
+        """
+        if self._pending_reset is not None:
+            if episode_id is not None and episode_id != self._pending_reset["episode_id"]:
+                raise BridgeError("Another reset is already pending")
+            if request_id is not None and request_id != self._pending_reset["request_id"]:
+                raise BridgeError("Another reset is already pending")
+            fields = self._pending_reset
+        else:
+            if episode_id is None:
+                status, _ = self.request("status")
+                episode_id = status["episode_id"]
+            fields = dict(episode_id=episode_id, request_id=request_id or secrets.token_hex(16))
+            self._pending_reset = fields
+        deadline = time.monotonic() + timeout
+        while True:
+            header, frame = self.request("reset", **fields)
+            state = header.get("status")
+            if header.get("request_id") != fields["request_id"]:
+                raise BridgeError(f"Unmatched reset response: {header}")
+            if state == "completed":
+                if frame is None or header.get("step_id") != 0 or header.get("terminated") or header.get("truncated"):
+                    raise BridgeError("Invalid initial observation")
+                self._pending_reset = None
+                return header, frame
+            if state not in ("accepted", "in_progress"):
+                self._pending_reset = None
+                raise BridgeError(str(header))
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Reset still running; call reset() again with the same request")
+            time.sleep(0.1)
+
+    def acknowledge_terminal(self, header):
+        """Start the next world after receiving a terminal transition.
+        Call once the trainer has recorded the transition. reset() then
+        retrieves the next initial frame using the same request.
+        """
+        if not header.get("terminated") or not header.get("auto_restart"):
+            return False
+        episode = header["episode_id"]
+        if self._auto_ack_episode == episode:
+            return True
+        if self._pending_reset is not None:
+            raise BridgeError("Another reset is already pending")
+        fields = dict(episode_id=episode, request_id=secrets.token_hex(16))
+        self._pending_reset = fields
+        result, _ = self.request("reset", **fields)
+        if result.get("status") not in ("accepted", "in_progress", "completed"):
+            self._pending_reset = None
+            raise BridgeError(str(result))
+        self._auto_ack_episode = episode
+        return True
 
     def step(self, episode_id, step_id, action_id, timeout=120):
         # Retransmit the exact numbered request while it is executing.
