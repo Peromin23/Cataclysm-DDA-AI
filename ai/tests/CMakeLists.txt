@@ -28,3 +28,7 @@ endif()
 add_executable(test_ascii_scene test_ascii_scene.cpp)
 target_compile_features(test_ascii_scene PRIVATE cxx_std_17)
 add_test(NAME ascii_scene COMMAND test_ascii_scene)
+
+add_executable(test_ui_replay test_ui_replay.cpp)
+target_compile_features(test_ui_replay PRIVATE cxx_std_17)
+add_test(NAME ui_replay_layers COMMAND test_ui_replay)
