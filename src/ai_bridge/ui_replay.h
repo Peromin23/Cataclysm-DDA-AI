@@ -2,6 +2,7 @@
 
 #include "ui_replay_types.h"
 #include <filesystem>
+#include "../coords_fwd.h"
 #include <vector>
 
 namespace catacurses { class window; }
@@ -15,6 +16,11 @@ namespace cdda_ai
 // geometry, never window pixels. No bridge publication.
 void configure_ui_replay( std::filesystem::path path );
 bool ui_replay_enabled() noexcept;
+void configure_fixed_ui_layout( bool enabled ) noexcept;
+bool fixed_ui_layout_enabled() noexcept;
+inline constexpr int fixed_source_cell_width = 16;
+inline constexpr int fixed_source_cell_height = 24;
+void ui_replay_overmap( const tripoint_abs_omt &center, ui_rect rect ) noexcept;
 void ui_replay_begin( const std::vector<ui_layer_cache::owner> &owners, int width, int height ) noexcept;
 void ui_replay_begin_owner( const void *owner ) noexcept;
 void ui_replay_end_owner() noexcept;
