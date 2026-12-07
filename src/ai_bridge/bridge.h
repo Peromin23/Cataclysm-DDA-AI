@@ -44,6 +44,7 @@ struct observation {
     bool truncated = false;
     std::string reason;
     std::string capture_profile_id;
+    std::optional<std::uint32_t> seed;
 };
 
 struct result {
@@ -80,6 +81,10 @@ struct status {
 class bridge
 {
     public:
+        void set_episode_seed( std::uint32_t seed ) {
+            std::lock_guard<std::mutex> lock( mutex_ );
+            world_seed_ = seed;
+        }
         void configure_episodes( bool enabled, bool automatic ) {
             std::lock_guard<std::mutex> lock( mutex_ );
             managed_ = enabled;
@@ -183,6 +188,7 @@ class bridge
                 episode_ == std::numeric_limits<std::uint64_t>::max() ) {
                 throw std::logic_error( "episode cannot be reset now" );
             }
+            initial.seed = world_seed_;
             const auto next_episode = episode_ + 1;
             auto next = std::make_shared<const result>( result{
                 { next_episode, 0, 0 }, std::move( initial )
@@ -376,6 +382,7 @@ class bridge
                 obs.truncated = true;
                 obs.reason = "manual_override";
             }
+            obs.seed = world_seed_;
             auto completed = std::make_shared<const result>( result{ cmd, std::move( obs ) } );
             stage_ = phase::finalizing;
             latest_ = std::move( completed );
@@ -498,6 +505,7 @@ class bridge
         bool world_ = false;
         bool ready_ = false;
         bool manual_requested_ = false;
+        std::optional<std::uint32_t> world_seed_;
         bool managed_ = false;
         bool automatic_ = false;
         bool reset_pending_ = false;
