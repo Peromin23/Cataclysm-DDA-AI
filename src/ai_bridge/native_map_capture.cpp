@@ -46,6 +46,39 @@ void configure_native_map_dump( std::filesystem::path path )
     dump_path = std::move( path );
 }
 
+catacurses::window build_native_local_map( game &session, const map &here,
+        const tripoint_bub_ms &center, int cols, int rows )
+{
+    preserve_rng rng_guard;
+    // Explicit sizes, origin zero: this private curses cell window is
+    // never registered with ui_manager or refreshed into the human renderer.
+    const auto cells = catacurses::newwin( rows, cols, point::zero );
+    werase( cells );
+    avatar &player = get_avatar();
+    here.draw_ascii_observation( cells, center );
+    for( const Creature &critter : session.all_creatures() ) {
+        const tripoint_bub_ms pos = critter.pos_bub( here );
+        if( pos.z() != center.z() ) {
+            continue;
+        }
+        const point at( cols / 2 + pos.x() - center.x(), map_rows / 2 + pos.y() - center.y() );
+        if( at.x < 0 || at.x >= cols || at.y < 0 || at.y >= map_rows ) {
+            continue;
+        }
+        // No debug visibility, no hidden creature position. The regular
+        // ASCII renderer also allows the player's own symbol.
+        if( &critter != &player && !player.sees( here, critter ) ) {
+            continue;
+        }
+        if( critter.is_symbol_highlighted() ) {
+            mvwputch_hi( cells, at, critter.basic_symbol_color(), critter.symbol() );
+        } else {
+            mvwputch( cells, at, critter.symbol_color(), critter.symbol() );
+        }
+    }
+    return cells;
+}
+
 void maybe_dump_native_map( game &session, const map &here )
 {
     if( dump_path.empty() ) {
@@ -57,33 +90,8 @@ void maybe_dump_native_map( game &session, const map &here )
         constexpr int rows = capture_profile::height / capture_profile::cell_height;
         constexpr int log_rows = 6;
         constexpr int map_rows = rows - log_rows;
-        // Explicit sizes, origin zero: this private curses cell window is
-        // never registered with ui_manager or refreshed into the human renderer.
-        const auto cells = catacurses::newwin( map_rows, cols, point::zero );
-        werase( cells );
-        avatar &player = get_avatar();
-        const tripoint_bub_ms center = player.pos_bub( here );
-        here.draw_ascii_observation( cells, center );
-        for( const Creature &critter : session.all_creatures() ) {
-            const tripoint_bub_ms pos = critter.pos_bub( here );
-            if( pos.z() != center.z() ) {
-                continue;
-            }
-            const point at( cols / 2 + pos.x() - center.x(), map_rows / 2 + pos.y() - center.y() );
-            if( at.x < 0 || at.x >= cols || at.y < 0 || at.y >= map_rows ) {
-                continue;
-            }
-            // No debug visibility, no hidden creature position. The regular
-            // ASCII renderer also allows the player's own symbol.
-            if( &critter != &player && !player.sees( here, critter ) ) {
-                continue;
-            }
-            if( critter.is_symbol_highlighted() ) {
-                mvwputch_hi( cells, at, critter.basic_symbol_color(), critter.symbol() );
-            } else {
-                mvwputch( cells, at, critter.symbol_color(), critter.symbol() );
-            }
-        }
+        const auto cells = build_native_local_map( session, here,
+                           get_avatar().pos_bub( here ), cols, map_rows );
         ascii_scene scene;
         place_native_ascii_window( scene, cells, 0, 0 );
         const auto log = catacurses::newwin( log_rows, cols, point::zero );
