@@ -9,12 +9,17 @@ namespace catacurses { class window; }
 class game;
 class map;
 struct ImDrawData;
+struct SDL_Renderer;
 
 namespace cdda_ai
 {
 // Experimental operator diagnostic. Offscreen native glyphs and ImGui
-// geometry, never window pixels. No bridge publication.
+// geometry. Publishes to the bridge independently of episode readiness.
 void configure_ui_replay( std::filesystem::path path );
+enum class frame_source { ascii, human };
+void configure_frame_source( frame_source source ) noexcept;
+bool human_frame_enabled() noexcept;
+void publish_human_frame( SDL_Renderer *renderer, int width, int height ) noexcept;
 bool ui_replay_enabled() noexcept;
 void configure_fixed_ui_layout( bool enabled ) noexcept;
 bool fixed_ui_layout_enabled() noexcept;
