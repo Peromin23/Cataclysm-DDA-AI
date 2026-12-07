@@ -67,6 +67,7 @@
 #if defined(CDDA_AI_BRIDGE)
 #include "ai_bridge/bridge.h"
 #include "ai_bridge/game_binding.h"
+#include "ai_bridge/native_map_capture.h"
 #include "ai_bridge/transport.h"
 #endif
 #if defined(MACOSX) || defined(__CYGWIN__)
@@ -288,6 +289,7 @@ struct cli_opts {
     std::string world; /** if set try to load first save in this world on startup */
     bool disable_ascii_art = false;
     int ai_port = 0;
+    std::string ai_dump_map;
 };
 
 cli_opts parse_commandline( int argc, const char **argv )
@@ -312,6 +314,16 @@ cli_opts parse_commandline( int argc, const char **argv )
                         std::exit( EXIT_FAILURE );
                     }
                     result.ai_port = static_cast<int>( port );
+                    return 1;
+                }
+            },
+            {
+                "--ai-dump-map", "<bmp file>",
+                "Write operator-only native ASCII local map diagnostics (requires CDDA_AI_BRIDGE=ON)",
+                section_default,
+                1,
+                [&result]( int, const char **params ) -> int {
+                    result.ai_dump_map = params[0];
                     return 1;
                 }
             },
@@ -1003,6 +1015,7 @@ int main( int argc, const char *argv[] )
             return EXIT_FAILURE;
         }
     }
+    cdda_ai::configure_native_map_dump( std::filesystem::u8path( cli.ai_dump_map ) );
     cdda_ai::game_binding ai_binding( ai.get() );
     run_game_loop( cli, ai.get() );
     if( ai ) {
@@ -1010,7 +1023,7 @@ int main( int argc, const char *argv[] )
     }
     ai_transport.reset();
 #else
-    if( cli.ai_port != 0 ) {
+    if( cli.ai_port != 0 || !cli.ai_dump_map.empty() ) {
         popup( "AI Bridge is not built. Use CMake CDDA_AI_BRIDGE=ON." );
         return EXIT_FAILURE;
     }
