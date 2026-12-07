@@ -180,6 +180,14 @@ class ManagedEnv(CDDAEnv):
         self.bridge_status = super().hide_window()
         return self.bridge_status
 
+    def verify_last_step(self):
+        self._drain_heartbeat()
+        return super().verify_last_step()
+
+    def verify_disconnect(self):
+        self._drain_heartbeat()
+        return super().verify_disconnect()
+
     def metrics(self):
         return dict(steps=self.steps, episodes=self.episodes,
                     mean_action_sec=self.action_seconds / max(1, self.steps),

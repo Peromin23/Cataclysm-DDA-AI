@@ -151,6 +151,7 @@ def trial(args, cfg, directory, label, reference=None, stop=None):
     engine, ui, capture, client, fifo = [], [], [], [], []
     fingerprints = []
     per_slot = []
+    resource_points = []
     errors = directory / "errors.jsonl"
     samples = directory / "resources.jsonl"
     start = None
@@ -164,12 +165,16 @@ def trial(args, cfg, directory, label, reference=None, stop=None):
             require(batch.shape == (n,)+SHAPE, "Vector observation shape")
             require(len({i["generation_id"] for i in infos}) == n, "Duplicate generation")
             require(len({i["instance_id"] for i in infos}) == n, "Duplicate instance")
-            for o, info in zip(batch, infos):
+            for i, (o, info) in enumerate(zip(batch, infos)):
                 initial_check(o, info)
+                if args.profile == "deterministic":
+                    fingerprints.append(("initial", i, digest(o[-1]), info.get("seed")))
             summary["checks"]["initial_fifo_isolation"] = "passed"
             if args.profile in ("smoke", "recovery"):
                 idle_check(env, 0)
                 summary["checks"]["idle_identity_pause"] = "passed"
+                require(env.call_at(0, "verify_disconnect"), "Disconnect test")
+                summary["checks"]["disconnect_reconnect"] = "passed"
                 summary["checks"]["visibility"] = visibility_check(env, 0)
                 old_id = infos[0]["episode_id"]
                 batch[0], infos[0] = env.reset_at(0)
@@ -240,6 +245,11 @@ def trial(args, cfg, directory, label, reference=None, stop=None):
                                        batch_ms=batch_ms, model_ms=model_ms, value=None if values[i] is None else float(values[i]),
                                        log_prob=None if log_probs[i] is None else float(log_probs[i]),
                                        frame_sha256=frame_hash, **{k:metrics[k] for k in ("engine_ms","ui_ms","capture_ms","client_ms","fifo_ms") if k in metrics}))
+                    if (args.profile in ("smoke", "recovery") and
+                        not terminated[i] and not truncated[i] and
+                        "duplicate_step" not in summary["checks"]):
+                        require(env.call_at(i, "verify_last_step"), "Duplicate step")
+                        summary["checks"]["duplicate_step"] = "passed"
                     a = accum[i]
                     a["steps"] += 1
                     a["reward"] += float(reward[i])
@@ -254,6 +264,8 @@ def trial(args, cfg, directory, label, reference=None, stop=None):
                         new[i], nxt[i] = env.reset_at(i)
                         resets.append((time.perf_counter()-t)*1000)
                         initial_check(new[i], nxt[i])
+                        if args.profile == "deterministic":
+                            fingerprints.append(("reset", i, digest(new[i,-1]), nxt[i].get("seed")))
                         require(nxt[i]["episode_id"] != info["episode_id"], "Terminal reset identity")
                         accum[i] = dict(steps=0,reward=0.,game_seconds=0.)
                         summary["resets"] += 1
@@ -263,12 +275,21 @@ def trial(args, cfg, directory, label, reference=None, stop=None):
                 if elapsed-last_sample >= 2:
                     telemetry = manager.snapshot()
                     gpu = gpu_sample()
+                    rss = [r.get("rss_bytes") for r in telemetry]
+                    cpu = [r.get("cpu_percent") for r in telemetry]
+                    resource_points.append(dict(seconds=elapsed, steps=summary["steps"],
+                        rss_mib=sum(rss)/1048576 if all(v is not None for v in rss) else None,
+                        cpu_percent=sum(cpu) if all(v is not None for v in cpu) else None,
+                        gpu_mib=sum(g["used_mib"] for g in gpu) if gpu else None,
+                        gpu_percent=max(g["util_percent"] for g in gpu) if gpu else None))
                     with samples.open("a", encoding="utf-8") as sf:
                         sf.write(json.dumps(dict(seconds=elapsed, steps=summary["steps"], slots=telemetry, gpu=gpu), default=str)+"\n")
                     f.flush()
                     ef.flush()
                     last_sample = elapsed
                     print(label, "steps", summary["steps"], "rate", round(summary["steps"]/max(.001,elapsed),2), flush=True)
+            if args.profile in ("smoke", "recovery") and "duplicate_step" not in summary["checks"]:
+                summary["checks"]["duplicate_step"] = "not exercised"
             summary["checks"]["fifo_reward_step_sequence"] = "passed" if summary["steps"] else "not exercised"
             summary["checks"]["natural_death_or_truncation"] = "observed" if summary["episodes"] else "not exercised"
             if reference is not None:
@@ -289,6 +310,14 @@ def trial(args, cfg, directory, label, reference=None, stop=None):
     summary["measured_seconds"] = summary.get("measured_seconds", 0 if start is None else time.perf_counter()-start)
     summary["steps_per_sec"] = summary["steps"]/max(.001, summary["measured_seconds"])
     summary["per_slot_steps"] = per_slot
+    summary["per_slot_steps_per_sec"] = [s/max(.001, summary["measured_seconds"]) for s in per_slot]
+    summary["resources"] = resource_points
+    summary["resource_peaks"] = {key: max((p[key] for p in resource_points if p[key] is not None), default=None)
+                                for key in ("rss_mib", "cpu_percent", "gpu_mib", "gpu_percent")}
+    # An observed trend, not proof of a memory leak or its absence.
+    rss_points = [(p["seconds"],p["rss_mib"]) for p in resource_points if p["rss_mib"] is not None]
+    summary["rss_slope_mib_per_min"] = (float(np.polyfit(*zip(*rss_points),1)[0])*60
+                                       if len(rss_points) >= 3 else None)
     summary["batch_ms"] = stats(timings)
     summary["inference_ms"] = stats(inference)
     summary["startup_ms"] = stats(startup)
@@ -307,10 +336,19 @@ def report(path, summaries):
 <h1>CDDA AI Benchmark</h1><p>Actual completed transitions; rates include validation, reporting, inference and episode resets.</p>
 <table id="table"><thead><tr><th>Trial</th><th>Status</th><th>Steps</th><th>Steps/s</th><th>P95 batch ms</th></tr></thead><tbody></tbody></table>
 <h2>Throughput</h2><canvas id="chart" width="1000" height="230"></canvas>
-<h2>Details</h2><select id="trial"></select><pre id="details"></pre>
+<h2>Details</h2><select id="trial"></select>
+<select id="metric"><option value="rate">Steps/s (interval)</option><option value="rss_mib">Game RSS MiB</option><option value="cpu_percent">Game CPU % (sum)</option><option value="gpu_mib">Global GPU MiB</option><option value="gpu_percent">Global GPU utilization %</option></select>
+<canvas id="timeline" width="1000" height="230"></canvas><pre id="details"></pre>
 <script>const data=DATA;const tbody=document.querySelector('tbody'),sel=document.querySelector('select');
 data.forEach((s,i)=>{let r=tbody.insertRow();[s.label,s.status,s.steps,s.steps_per_sec.toFixed(2),s.batch_ms?.p95.toFixed(2)??'—'].forEach(v=>r.insertCell().textContent=v);sel.add(new Option(s.label,i));});
-const show=()=>document.querySelector('pre').textContent=JSON.stringify(data[+sel.value],null,2);sel.onchange=show;show();
+const metric=document.querySelector('#metric');
+const show=()=>{const s=data[+sel.value];document.querySelector('pre').textContent=JSON.stringify({...s,resources:undefined},null,2);
+const c=document.querySelector('#timeline'),ctx=c.getContext('2d');ctx.clearRect(0,0,c.width,c.height);
+const p=s.resources.map((r,i)=>[r.seconds,metric.value==='rate'?(i?(r.steps-s.resources[i-1].steps)/Math.max(.001,r.seconds-s.resources[i-1].seconds):r.steps/Math.max(.001,r.seconds)):r[metric.value]]).filter(r=>r[1]!==null);
+if(!p.length){ctx.fillText('No data',30,30);return}
+let maxX=Math.max(1,...p.map(r=>r[0])),maxY=Math.max(1,...p.map(r=>r[1]));ctx.strokeStyle='#24736d';ctx.beginPath();
+p.forEach((r,i)=>{const a=40+r[0]/maxX*920,b=190-r[1]/maxY*160;i?ctx.lineTo(a,b):ctx.moveTo(a,b)});ctx.stroke();ctx.fillText(maxY.toFixed(1),5,30);ctx.fillText(maxX.toFixed(1)+' s',920,215);
+};sel.onchange=show;metric.onchange=show;show();
 const c=document.querySelector('canvas'),x=c.getContext('2d'),m=Math.max(1,...data.map(s=>s.steps_per_sec));data.forEach((s,i)=>{const w=900/Math.max(1,data.length),h=s.steps_per_sec/m*175;x.fillStyle=s.status==='passed'?'#24736d':'#b45309';x.fillRect(50+i*w,190-h,w*.7,h);x.fillStyle='#24313b';x.fillText(s.steps_per_sec.toFixed(1),50+i*w,185-h);x.fillText(String(i+1),50+i*w,210);});</script>"""
     path.write_text(html_text.replace("DATA", data), encoding="utf-8")
 

@@ -79,6 +79,7 @@ class CDDAEnv:
         self.episode_id = None
         self.next_step_id = 1
         self.capture_profile_id = None
+        self._last_step_header = None
 
     def _connect(self):
         if self._closed:
@@ -183,6 +184,7 @@ class CDDAEnv:
                     or header["episode_id"] == self.episode_id):
                 raise BridgeError("Reset did not produce a new initial observation")
             self._fifo.reset(pixels)
+            self._last_step_header = None
             self.episode_id = header["episode_id"]
             self.next_step_id = 1
             self.capture_profile_id = header.get("capture_profile_id", "")
@@ -223,6 +225,7 @@ class CDDAEnv:
             self._pending = None
             self._needs_reset = header["terminated"] or header["truncated"]
             observation = self._fifo.observation()
+            self._last_step_header = header
             info = self._info(header)
             if timing:
                 info["timing"] = dict(info.get("timing", {}),
@@ -236,6 +239,34 @@ class CDDAEnv:
             self._pending = None
             self._needs_reset = True
             raise
+
+    def verify_last_step(self):
+        """Diagnostic duplicate: do not append another FIFO frame or advance IDs."""
+        h = self._last_step_header
+        if self._needs_reset or self._pending is not None or not h:
+            raise BridgeError("Nonterminal completed step required")
+        replay, pixels = self._client.request("step", episode_id=h["episode_id"],
+                                              step_id=h["step_id"], action_id=h["action_id"])
+        self._check(replay, pixels)
+        expected = self._fifo.observation()[-1]
+        if replay != h or not np.array_equal(rgb_array(pixels).transpose(2, 0, 1), expected):
+            raise BridgeError("Cached transition differs")
+        return True
+
+    def verify_disconnect(self):
+        """Diagnostic explicit disconnect/reconnect; never execute another key."""
+        if self._needs_reset or self._pending is not None:
+            raise BridgeError("Idle active episode required")
+        before = self.status()
+        self._command("disconnect")
+        self._hello = None
+        after = self._connect()
+        if after.get("mode") != "paused":
+            raise BridgeError("Disconnect did not pause")
+        if (before["episode_id"], before["next_step_id"]) != (after["episode_id"], after["next_step_id"]):
+            raise BridgeError("Reconnect changed episode/step identity")
+        self.resume()
+        return True
 
     def render(self):
         self._connect()
