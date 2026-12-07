@@ -16,8 +16,10 @@ class input_session
         void configure( bool enabled ) { enabled_ = enabled; }
         bool enabled() const { return enabled_; }
         bool world() const { return world_; }
+        std::uint64_t world_steps() const { return world_steps_; }
         void begin_world( bridge &b ) {
             world_ = true;
+            world_steps_ = 0;
             start_requested_ = enabled_;
             active_.reset();
             b.world_loaded( true );
@@ -92,6 +94,7 @@ class input_session
             auto cmd = b.take();
             if( cmd ) {
                 active_ = cmd;
+                ++world_steps_;
                 started_ = now;
             }
             return cmd;
@@ -116,6 +119,7 @@ class input_session
         bool start_requested_ = false;
         std::optional<command> active_;
         double started_ = 0;
+        std::uint64_t world_steps_ = 0;
 };
 
 inline thread_local input_session game_input_session;
