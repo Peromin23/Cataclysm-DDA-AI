@@ -93,4 +93,6 @@ with BridgeClient(port=15001, token=token) as client:
 
 ## Реализованный Python API
 
-См. [PYTHON_ENVIRONMENT.md](PYTHON_ENVIRONMENT.md): CDDAEnv, FrameBuffer, VectorCDDAEnv, опциональный GymCDDAEnv, GUI приёма кадров и регрессионные тесты. Первый reset присоединяется к начальному наблюдению, следующие reset создают новые managed worlds. Seed задаётся CLI (wire v0 не принимает seed в reset). Векторный API без autoreset, reset_at для отдельных экземпляров. Форма FIFO (10,3,480,640), независимый uint8 snapshot. Reward System, автоматическое управление процессами и реальные SDL испытания остаются открытыми.
+См. [PYTHON_ENVIRONMENT.md](PYTHON_ENVIRONMENT.md): CDDAEnv, FrameBuffer, VectorCDDAEnv, опциональный GymCDDAEnv, GUI приёма кадров и регрессионные тесты. Первый reset присоединяется к начальному наблюдению, следующие reset создают новые managed worlds. Seed задаётся CLI (wire v0 не принимает seed в reset). Векторный API без autoreset, reset_at для отдельных экземпляров. Форма FIFO (10,3,480,640), независимый uint8 snapshot. Reward System и Instance Manager реализованы в коде; реальные SDL испытания остаются открытыми.
+
+Reward v1: info.reward_version, info.needs, info.reward_details, info.reward_events, info.omitted_reward_events. reward_breakdown — суммы state/change/event/survival. См. [REWARDS.md](REWARDS.md). Диагностика не передаётся в Actor/Critic.

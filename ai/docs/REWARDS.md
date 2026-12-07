@@ -64,3 +64,12 @@ skill/reading behavior, config loading with real build and end-to-end wire
 tests require integration verification. Reward weights are initial values,
 not empirically tuned. No additional reward for killing, exploration or
 inventory collection.
+
+Verification: standalone reward core regression executable passed using g++
+with C++17, -Wall -Wextra -Werror -pedantic. Local source and test Git
+blob hashes matched the committed files (864b52c68bfaaca3f8ac54ec502d5c473697b59c,
+2f8f0b6cb4d8694dc3a1f6c6aa58bdb9d0d3e3d1). The full repository could not
+be cloned in the execution environment (DNS blocked); the real game hooks,
+config parser, SDL build and transport integration were not compiled or run.
+State penalties are independent from Survival and Event; the negative State
+rate of a single zero need can still be offset by other reward categories.
