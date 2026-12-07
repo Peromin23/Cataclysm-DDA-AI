@@ -1,0 +1,21 @@
+# Optional bridge; the default CDDA build has no new dependencies.
+find_package(Threads REQUIRED)
+find_package(nlohmann_json CONFIG REQUIRED)
+find_package(ZeroMQ CONFIG QUIET)
+if(TARGET libzmq)
+    set(CDDA_AI_ZMQ_TARGET libzmq)
+elseif(TARGET libzmq-static)
+    set(CDDA_AI_ZMQ_TARGET libzmq-static)
+elseif(TARGET ZeroMQ::ZeroMQ)
+    set(CDDA_AI_ZMQ_TARGET ZeroMQ::ZeroMQ)
+else()
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(CDDA_AI_ZMQ REQUIRED IMPORTED_TARGET libzmq)
+    set(CDDA_AI_ZMQ_TARGET PkgConfig::CDDA_AI_ZMQ)
+endif()
+
+add_library(cdda_ai_bridge STATIC transport.cpp)
+target_compile_features(cdda_ai_bridge PUBLIC cxx_std_17)
+target_link_libraries(cdda_ai_bridge PUBLIC
+    Threads::Threads nlohmann_json::nlohmann_json ${CDDA_AI_ZMQ_TARGET})
+target_include_directories(cdda_ai_bridge PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
