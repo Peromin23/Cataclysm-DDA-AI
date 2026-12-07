@@ -159,6 +159,8 @@ class bridge
             fatal_generation_ = fatal;
             reset_pending_ = false;
             ready_ = world_ = false;
+            pending_.reset();
+            active_.reset();
             changed_.notify_all();
         }
         std::string generation_error() const {
@@ -169,6 +171,9 @@ class bridge
         void world_loaded( bool loaded ) {
             std::lock_guard<std::mutex> lock( mutex_ );
             world_ = loaded;
+            if( loaded && managed_ ) {
+                live_frame_.reset();
+            }
             if( !loaded ) {
                 ready_ = false;
                 pending_.reset();
@@ -198,6 +203,7 @@ class bridge
             auto next = std::make_shared<const result>( result{
                 { next_episode, 0, 0 }, std::move( initial )
             } );
+            previous_terminal_.reset();
             if( latest_ && ( latest_->data.terminated || latest_->data.truncated ) ) {
                 previous_terminal_ = latest_;
             }
