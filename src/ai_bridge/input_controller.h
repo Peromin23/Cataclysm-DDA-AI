@@ -110,6 +110,14 @@ class input_session
                 obs.truncated = !died;
                 obs.reason = died ? "death" : "world_exit";
                 b.finish( *active_, std::move( obs ) );
+            } else if( pixels && b.managed_episodes() ) {
+                observation obs;
+                obs.rgb = *pixels;
+                obs.capture_profile_id = std::string( profile );
+                obs.terminated = died;
+                obs.truncated = !died;
+                obs.reason = died ? "death" : b.reset_requested() ? "reset" : "world_exit";
+                b.terminal_without_action( std::move( obs ) );
             }
             end_world( b );
         }
