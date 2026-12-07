@@ -201,6 +201,7 @@ class bridge
             if( latest_ && ( latest_->data.terminated || latest_->data.truncated ) ) {
                 previous_terminal_ = latest_;
             }
+            terminal_notice_.reset();
             episode_ = next_episode;
             next_step_ = 1;
             actions_ = actions;
@@ -456,9 +457,26 @@ class bridge
                      actions_, active_.has_value() || pending_.has_value() };
         }
 
+        // Death during manual control, or reset between steps, has no
+        // new agent action. Keep the last actual step cache unchanged.
+        void terminal_without_action( observation obs ) {
+            validate( obs );
+            std::lock_guard<std::mutex> lock( mutex_ );
+            if( active_ || stage_ == phase::stopping ) {
+                throw std::logic_error( "cannot publish actionless terminal" );
+            }
+            obs.seed = world_seed_;
+            terminal_notice_ = std::make_shared<const result>( result{
+                { episode_, 0, 0 }, std::move( obs )
+            } );
+            pending_.reset();
+            ready_ = false;
+            stage_ = phase::terminated;
+        }
+
         std::shared_ptr<const result> observe() const {
             std::lock_guard<std::mutex> lock( mutex_ );
-            return latest_;
+            return terminal_notice_ ? terminal_notice_ : latest_;
         }
 
         // Latest actual rendered image, independent of the RL step cache.
@@ -521,6 +539,7 @@ class bridge
         std::string reset_error_;
         std::shared_ptr<const result> reset_result_;
         std::shared_ptr<const result> previous_terminal_;
+        std::shared_ptr<const result> terminal_notice_;
         std::uint64_t episode_ = 0;
         std::uint64_t next_step_ = 1;
         std::uint32_t actions_ = 0;
