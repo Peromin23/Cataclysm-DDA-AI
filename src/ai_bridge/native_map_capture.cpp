@@ -61,8 +61,8 @@ catacurses::window build_native_local_map( game &session, const map &here,
         if( pos.z() != center.z() ) {
             continue;
         }
-        const point at( cols / 2 + pos.x() - center.x(), map_rows / 2 + pos.y() - center.y() );
-        if( at.x < 0 || at.x >= cols || at.y < 0 || at.y >= map_rows ) {
+        const point at( cols / 2 + pos.x() - center.x(), rows / 2 + pos.y() - center.y() );
+        if( at.x < 0 || at.x >= cols || at.y < 0 || at.y >= rows ) {
             continue;
         }
         // No debug visibility, no hidden creature position. The regular
