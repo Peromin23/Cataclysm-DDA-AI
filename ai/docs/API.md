@@ -96,3 +96,15 @@ with BridgeClient(port=15001, token=token) as client:
 См. [PYTHON_ENVIRONMENT.md](PYTHON_ENVIRONMENT.md): CDDAEnv, FrameBuffer, VectorCDDAEnv, опциональный GymCDDAEnv, GUI приёма кадров и регрессионные тесты. Первый reset присоединяется к начальному наблюдению, следующие reset создают новые managed worlds. Seed задаётся CLI (wire v0 не принимает seed в reset). Векторный API без autoreset, reset_at для отдельных экземпляров. Форма FIFO (10,3,480,640), независимый uint8 snapshot. Reward System и Instance Manager реализованы в коде; реальные SDL испытания остаются открытыми.
 
 Reward v1: info.reward_version, info.needs, info.reward_details, info.reward_events, info.omitted_reward_events. reward_breakdown — суммы state/change/event/survival. См. [REWARDS.md](REWARDS.md). Диагностика не передаётся в Actor/Critic.
+
+### Optional window control (desktop, fixed-layout managed AI)
+
+Authenticated operator commands `show_window` and `hide_window` use the
+existing connection. The response is the status snapshot, with
+`window_control` (supported), `window_visible` (last confirmed shown state),
+`window_pending` and `window_error`. An accepted command may still be pending;
+poll status until the game thread confirms it. Concurrent requests return
+busy. Hidden games cannot enter manual mode through the operator command;
+show the window first. Neither command consumes an action or produces a
+transition. No change to wire protocol version, manifest or frame shape.
+See [OFFSCREEN.md](OFFSCREEN.md).

@@ -16,7 +16,9 @@ ASCII frames, auto managed episodes/restart, keep worlds, fixed per-slot seeds
 12345–12348. Sequence mode assigns a different fixed seed to each slot;
 subsequent episode resets and process restarts reuse that slot's seed.
 Use random for new random seeds each world. Fixed mode uses the same fixed
-seed for all slots. No offscreen window mode is introduced in this stage.
+seed for all slots. Defaults now include offscreen=true, fixed_layout=true,
+sound=false; see [OFFSCREEN.md](OFFSCREEN.md). Set offscreen=false to start
+with visible windows. Fixed layout is required for runtime show/hide.
 
 The manager exclusively owns its subprocesses, not all CDDA processes on the
 computer. Each generation gets a fresh UUID directory:
@@ -111,6 +113,7 @@ smoke test, pause/resume, recover/restart the selected slot, stop all, and
 preview actual frames through the existing worker. The graph samples actual
 completed step counters. This is not a GUI for a separate concurrently
 connected PPO trainer; trainers can integrate snapshot and call_at themselves.
+Show/Hide selected window commands wait for actual SDL acknowledgement.
 
 ## Shutdown and checks
 

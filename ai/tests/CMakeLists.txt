@@ -50,3 +50,12 @@ add_test(NAME episode_manager COMMAND test_episode_manager)
 add_executable(test_episode_storage test_episode_storage.cpp)
 target_compile_features(test_episode_storage PRIVATE cxx_std_17)
 add_test(NAME episode_storage COMMAND test_episode_storage)
+
+add_executable(test_window_control test_window_control.cpp)
+target_compile_features(test_window_control PRIVATE cxx_std_17)
+target_link_libraries(test_window_control PRIVATE Threads::Threads)
+add_test(NAME window_control COMMAND test_window_control)
+
+add_executable(test_reward_system test_reward_system.cpp)
+target_compile_features(test_reward_system PRIVATE cxx_std_17)
+add_test(NAME reward_system COMMAND test_reward_system)

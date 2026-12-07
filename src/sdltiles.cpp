@@ -1231,7 +1231,7 @@ void refresh_display()
     // Keep the normal target unbind/flush and recovery above; skip only
     // window blit/present. Capture still reads the actual display buffer.
     if( cdda_ai::ai_unthrottled_present && ::window &&
-        ( SDL_GetWindowFlags( ::window.get() ) & SDL_WINDOW_HIDDEN ) ) {
+        ( SDL_GetWindowFlags( ::window.get() ) & ( SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED ) ) ) {
         return;
     }
 #endif
@@ -5900,11 +5900,9 @@ static void apply_ai_window_request()
         return;
     }
     const bool ok = show ? SDL_ShowWindow( ::window.get() ) : SDL_HideWindow( ::window.get() );
-    if( ok ) {
-        SDL_SyncWindow( ::window.get() );
-    }
+    const bool synced = ok && SDL_SyncWindow( ::window.get() );
     const bool actual = !( SDL_GetWindowFlags( ::window.get() ) & SDL_WINDOW_HIDDEN );
-    ai->window.complete( actual, ok && actual == show ? "" : "SDL visibility change failed" );
+    ai->window.complete( actual, synced && actual == show ? "" : "SDL visibility change failed" );
     needupdate = true;
 }
 #endif

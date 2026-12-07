@@ -1115,8 +1115,10 @@ int main( int argc, const char *argv[] )
 #endif
     cdda_ai::offscreen_start = cli.ai_offscreen;
     cdda_ai::ai_no_sound = cli.ai_no_sound;
+#if !defined(__ANDROID__) && !defined(EMSCRIPTEN)
     cdda_ai::ai_unthrottled_present = cli.ai_control && cli.ai_auto_episode &&
                                      ( cli.ai_fixed_layout || cli.ai_offscreen );
+#endif
     cdda_ai::configure_fixed_ui_layout( cli.ai_fixed_layout || cli.ai_offscreen );
 #endif
 
