@@ -1,6 +1,7 @@
 #include "game.h" // IWYU pragma: associated
 #if defined(CDDA_AI_BRIDGE)
 #include "ai_bridge/native_map_capture.h"
+#include "ai_bridge/input_controller.h"
 #endif
 
 #include <algorithm>
@@ -192,6 +193,31 @@ static bool has_vehicle_control( avatar &player_character );
 
 namespace
 {
+#if defined(CDDA_AI_BRIDGE)
+bool forbidden_agent_action( action_id act )
+{
+    if( !cdda_ai::agent_controls_game() ) {
+        return false;
+    }
+    switch( act ) {
+        case ACTION_EXPORT_BUG_REPORT_ARCHIVE:
+        case ACTION_DISPLAY_SCENT:
+        case ACTION_DISPLAY_SCENT_TYPE:
+        case ACTION_DISPLAY_TEMPERATURE:
+        case ACTION_DISPLAY_SNOW_DEPTH:
+        case ACTION_DISPLAY_VEHICLE_AI:
+        case ACTION_DISPLAY_VISIBILITY:
+        case ACTION_DISPLAY_LIGHTING:
+        case ACTION_DISPLAY_RADIATION:
+        case ACTION_DISPLAY_TRANSPARENCY:
+        case ACTION_DISPLAY_NPC_ATTACK_POTENTIAL:
+            return true;
+        default:
+            return cdda_ai::administrative_action( action_ident( act ) );
+    }
+}
+#endif
+
 class user_turn
 {
 
@@ -207,6 +233,11 @@ class user_turn
         }
 
         int moves_elapsed() {
+#if defined(CDDA_AI_BRIDGE)
+            if( cdda_ai::agent_controls_game() ) {
+                return 0;
+            }
+#endif
             const float turn_duration = get_option<float>( "TURN_DURATION" );
             // Magic number 0.005 chosen due to option menu's 2 digit precision and
             // the option menu UI rounding <= 0.005 down to "0.00" in the display.
@@ -2263,6 +2294,11 @@ static std::vector<action_id> get_actions_move_mode()
 bool game::do_regular_action( action_id &act, avatar &player_character,
                               const std::optional<tripoint_bub_ms> &mouse_target )
 {
+#if defined(CDDA_AI_BRIDGE)
+    if( forbidden_agent_action( act ) ) {
+        return false;
+    }
+#endif
     map &here = get_map();
 
     item_location weapon = player_character.get_wielded_item();
@@ -3320,6 +3356,13 @@ bool game::handle_action()
             }
         }
 
+#if defined(CDDA_AI_BRIDGE)
+        // act can have been selected by Enter in a nested menu. Never rely
+        // on the literal key or the input-context filter alone.
+        if( forbidden_agent_action( act ) ) {
+            return false;
+        }
+#endif
         if( can_action_change_worldstate( act ) ) {
             user_action_counter += 1;
         }
@@ -3396,6 +3439,11 @@ bool game::handle_action()
         return false;
     }
 
+#if defined(CDDA_AI_BRIDGE)
+    if( forbidden_agent_action( act ) ) {
+        return false;
+    }
+#endif
     // This has no action unless we're in a special game mode.
     gamemode->pre_action( act );
 
