@@ -315,6 +315,11 @@ class bridge
             changed_.notify_all();
         }
 
+        bool manual_pending() const {
+            std::lock_guard<std::mutex> lock( mutex_ );
+            return manual_requested_;
+        }
+
         void pause() {
             std::lock_guard<std::mutex> lock( mutex_ );
             if( stage_ != phase::stopping && control_ != mode::paused ) {
