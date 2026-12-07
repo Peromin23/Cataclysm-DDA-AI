@@ -645,6 +645,12 @@ void cataimgui::client::new_frame( int display_buffer_w, int display_buffer_h )
     }
 #endif
     ImGui_ImplSDL3_NewFrame();
+#if defined(CDDA_AI_BRIDGE)
+    if( agent ) {
+        // Virtual key input does not require OS keyboard focus.
+        ai_io.AddFocusEvent( true );
+    }
+#endif
 
     // ImGui draws into display_buffer, whose size differs from the window under
     // SCALING_FACTOR or android letterboxing. Prefer the caller's dims; fall

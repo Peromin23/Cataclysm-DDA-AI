@@ -57,6 +57,7 @@ const char *name( outcome o ) {
 
 json snapshot( bridge &b ) {
     const auto s = b.get_status();
+    const auto w = b.window.status();
     return { { "status", "ok" }, { "protocol_version", 0 }, { "phase", name( s.stage ) },
         { "mode", name( s.control ) }, { "connected", s.connected },
         { "world_loaded", s.world_loaded }, { "ready", s.ready },
@@ -65,6 +66,8 @@ json snapshot( bridge &b ) {
         { "generation_error", b.generation_error() }, { "action_count", s.action_count }, { "action_manifest_version", action_manifest_version },
         { "action_manifest_hash", std::string( action_manifest_hash ) },
         { "in_flight", s.in_flight },
+        { "window_control", w.supported }, { "window_visible", w.visible },
+        { "window_pending", w.pending }, { "window_error", w.error },
         { "frame_width", frame_width }, { "frame_height", frame_height },
         { "frame_format", "RGB24" }, { "lease_seconds", lease.count() } };
 }
@@ -236,6 +239,16 @@ void transport::run( std::uint16_t port, const std::string &token,
                         last_seen = clock_type::now();
                         if( op == "status" || op == "heartbeat" ) {
                             header = snapshot( mailbox_ );
+                        } else if( op == "show_window" || op == "hide_window" ) {
+                            const bool show = op == "show_window";
+                            const auto w = mailbox_.window.status();
+                            if( !w.supported ) {
+                                header = error( "not_available" );
+                            } else if( !show && mailbox_.get_status().control == mode::manual ) {
+                                header = error( "manual" );
+                            } else {
+                                header = mailbox_.window.request( show ) ? snapshot( mailbox_ ) : error( "busy" );
+                            }
                         } else if( op == "step" ) {
                             if( !request.contains( "episode_id" ) ||
                                 !request["episode_id"].is_number_unsigned() ||
@@ -282,8 +295,13 @@ void transport::run( std::uint16_t port, const std::string &token,
                         } else if( op == "resume" ) {
                             header = mailbox_.resume() ? snapshot( mailbox_ ) : error( "cannot_resume" );
                         } else if( op == "set_mode" && request.value( "mode", "" ) == "manual" ) {
-                            mailbox_.manual();
-                            header = snapshot( mailbox_ );
+                            const auto w = mailbox_.window.status();
+                            if( w.supported && ( !w.visible || w.pending ) ) {
+                                header = error( "show_window_first" );
+                            } else {
+                                mailbox_.manual();
+                                header = snapshot( mailbox_ );
+                            }
                         } else if( op == "disconnect" ) {
                             mailbox_.disconnect();
                             client.clear();

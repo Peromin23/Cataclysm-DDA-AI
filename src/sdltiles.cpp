@@ -209,6 +209,11 @@ bool clear_sdl_window()
 
 static void InitSDL()
 {
+#if defined(CDDA_AI_BRIDGE)
+    if( cdda_ai::ai_no_sound ) {
+        SDL_SetHintWithPriority( SDL_HINT_AUDIO_DRIVER, "dummy", SDL_HINT_OVERRIDE );
+    }
+#endif
     int init_flags = SDL_INIT_VIDEO;
 #if defined(SDL_SOUND)
     init_flags |= SDL_INIT_AUDIO;
@@ -473,7 +478,11 @@ static SDL_Renderer_Ptr create_game_renderer( const std::string &renderer_name, 
     if( software ) {
         return CreateRenderer( ::window, nullptr, true, false );
     }
+#if defined(CDDA_AI_BRIDGE)
+    return CreateRenderer( ::window, renderer_name.c_str(), false, !cdda_ai::ai_unthrottled_present );
+#else
     return CreateRenderer( ::window, renderer_name.c_str(), false, true );
+#endif
 }
 
 // Derive renderer-dependent backend state from the live renderer. Re-run
@@ -693,6 +702,17 @@ static void WinCreate()
 #endif
 #endif
 
+#if defined(CDDA_AI_BRIDGE)
+    if( cdda_ai::ai_unthrottled_present ) {
+        // Both training modes have the same fixed logical window, never fullscreen.
+        desired_fullscreen = FullscreenMode::windowed;
+        fullscreen = false;
+        window_flags &= ~( CATA_WINDOW_MAXIMIZED | CATA_WINDOW_HIGH_DPI );
+        if( cdda_ai::offscreen_start ) {
+            window_flags |= CATA_WINDOW_HIDDEN;
+        }
+    }
+#endif
     ::window = CreateGameWindow( "", display, WindowWidth, WindowHeight, window_flags );
     throwErrorIf( !::window, "CreateWindow failed" );
 
@@ -1207,6 +1227,14 @@ void refresh_display()
             return;
         }
     }
+#if defined(CDDA_AI_BRIDGE)
+    // Keep the normal target unbind/flush and recovery above; skip only
+    // window blit/present. Capture still reads the actual display buffer.
+    if( cdda_ai::ai_unthrottled_present && ::window &&
+        ( SDL_GetWindowFlags( ::window.get() ) & SDL_WINDOW_HIDDEN ) ) {
+        return;
+    }
+#endif
     ClearScreen();
 #if defined(__ANDROID__)
     SDL_Rect dstrect = get_android_render_rect( TERMINAL_WIDTH * fontwidth,
@@ -5852,6 +5880,35 @@ static void focus_aware_stop_text_input()
 #endif
 }
 
+#if defined(CDDA_AI_BRIDGE)
+static void apply_ai_window_request()
+{
+    auto *ai = cdda_ai::current_game_bridge();
+    if( !ai || !::window ) {
+        return;
+    }
+    const auto request = ai->window.take();
+    if( !request ) {
+        return;
+    }
+    const bool show = *request;
+    const auto status = ai->get_status();
+    if( !show && ( status.control == cdda_ai::mode::manual || ai->manual_pending() ||
+                   !cdda_ai::game_input_session.owns_input( *ai ) ) ) {
+        ai->window.complete( !( SDL_GetWindowFlags( ::window.get() ) & SDL_WINDOW_HIDDEN ),
+                             "AI control required before hiding window" );
+        return;
+    }
+    const bool ok = show ? SDL_ShowWindow( ::window.get() ) : SDL_HideWindow( ::window.get() );
+    if( ok ) {
+        SDL_SyncWindow( ::window.get() );
+    }
+    const bool actual = !( SDL_GetWindowFlags( ::window.get() ) & SDL_WINDOW_HIDDEN );
+    ai->window.complete( actual, ok && actual == show ? "" : "SDL visibility change failed" );
+    needupdate = true;
+}
+#endif
+
 //Check for any window messages (keypress, paint, mousemove, etc)
 static void CheckMessages()
 {
@@ -5860,6 +5917,9 @@ static void CheckMessages()
     bool text_refresh = false;
     bool is_repeat = false;
 
+#if defined(CDDA_AI_BRIDGE)
+    apply_ai_window_request();
+#endif
     drain_renderer_recovery();
     // drain blanked the buffer; nothing else draws while input waits
     if( renderer_coordinator.take_repaint_request() ) {
@@ -6227,7 +6287,9 @@ static void CheckMessages()
                         if( !*held && !ev.key.repeat && ( key.mod & KMOD_CTRL ) &&
                             !( key.mod & ( KMOD_SHIFT | KMOD_ALT ) ) ) {
                             if( key.sym == SDLK_F10 ) {
-                                session.toggle_manual( ai );
+                                if( !( SDL_GetWindowFlags( ::window.get() ) & SDL_WINDOW_HIDDEN ) ) {
+                                    session.toggle_manual( ai );
+                                }
                             } else {
                                 session.toggle_pause( ai );
                             }
@@ -6259,7 +6321,14 @@ static void CheckMessages()
         // shortcut and joystick hit-tests see the same domain SDL emitted.
         SDL_Event ev_display = ev;
         convert_event_to_display_buffer_coords( &ev_display );
+#if defined(CDDA_AI_BRIDGE)
+        if( !( suppress_physical && ( ev.type == CATA_WINDOWEVENT_FOCUS_LOST ||
+                                      ev.type == CATA_WINDOWEVENT_FOCUS_GAINED ) ) ) {
+            imclient->process_input( &ev_display, imgui_buf_w, imgui_buf_h, scaling_factor );
+        }
+#else
         imclient->process_input( &ev_display, imgui_buf_w, imgui_buf_h, scaling_factor );
+#endif
 
         // Window events are delivered as top-level event types.
         // IsWindowEvent/GetWindowEventID normalize across versions.
@@ -6285,6 +6354,16 @@ static void CheckMessages()
 #else
                 case CATA_WINDOWEVENT_FOCUS_LOST:
                     window_focus = false;
+#if defined(CDDA_AI_BRIDGE)
+                    if( suppress_physical ) {
+                        operator_f10_down = operator_f11_down = false;
+                        if( IsTextInputActive( ::window.get() ) ) {
+                            StopTextInput( ::window.get() );
+                        }
+                        text_input_active_when_regaining_focus = false;
+                        break;
+                    }
+#endif
                     if( IsTextInputActive( ::window.get() ) ) {
                         text_input_active_when_regaining_focus = true;
                         // Stop text input to not interfere with other programs

@@ -1,6 +1,7 @@
 #pragma once
 #include "capture_profile.h"
 #include "reward_system.h"
+#include "window_control.h"
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -86,6 +87,7 @@ struct status {
 class bridge
 {
     public:
+        window_control window;
         void set_episode_seed( std::uint32_t seed ) {
             std::lock_guard<std::mutex> lock( mutex_ );
             world_seed_ = seed;

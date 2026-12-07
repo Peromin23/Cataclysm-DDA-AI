@@ -299,6 +299,8 @@ struct cli_opts {
     std::string ai_dump_map;
     std::string ai_dump_ui;
     bool ai_fixed_layout = false;
+    bool ai_offscreen = false;
+    bool ai_no_sound = false;
     std::string ai_frame_source = "ascii";
     bool ai_control = false;
     bool ai_auto_episode = false;
@@ -360,6 +362,24 @@ cli_opts parse_commandline( int argc, const char **argv )
                 0,
                 [&result]( int, const char ** ) -> int {
                     result.ai_fixed_layout = true;
+                    return 0;
+                }
+            },
+            {
+                "--ai-offscreen", "",
+                "Start managed AI game with a hidden SDL window and fixed layout",
+                section_default, 0,
+                [&result]( int, const char ** ) -> int {
+                    result.ai_offscreen = true;
+                    return 0;
+                }
+            },
+            {
+                "--ai-no-sound", "",
+                "Use SDL dummy audio driver for AI training",
+                section_default, 0,
+                [&result]( int, const char ** ) -> int {
+                    result.ai_no_sound = true;
                     return 0;
                 }
             },
@@ -1079,7 +1099,25 @@ int main( int argc, const char *argv[] )
 
     cli_opts cli = parse_commandline( argc, const_cast<const char **>( argv ) );
 #if defined(CDDA_AI_BRIDGE)
-    cdda_ai::configure_fixed_ui_layout( cli.ai_fixed_layout );
+    if( cli.ai_offscreen && ( !cli.ai_control || !cli.ai_auto_episode || !cli.ai_port ) ) {
+        std::cerr << "--ai-offscreen requires --ai-port, --ai-control and --ai-auto-episode\n";
+        return EXIT_FAILURE;
+    }
+    if( cli.ai_no_sound && ( !cli.ai_control || !cli.ai_port ) ) {
+        std::cerr << "--ai-no-sound requires AI control and port\n";
+        return EXIT_FAILURE;
+    }
+#if defined(__ANDROID__) || defined(EMSCRIPTEN)
+    if( cli.ai_offscreen ) {
+        std::cerr << "Offscreen AI is desktop only\n";
+        return EXIT_FAILURE;
+    }
+#endif
+    cdda_ai::offscreen_start = cli.ai_offscreen;
+    cdda_ai::ai_no_sound = cli.ai_no_sound;
+    cdda_ai::ai_unthrottled_present = cli.ai_control && cli.ai_auto_episode &&
+                                     ( cli.ai_fixed_layout || cli.ai_offscreen );
+    cdda_ai::configure_fixed_ui_layout( cli.ai_fixed_layout || cli.ai_offscreen );
 #endif
 
     validate_directories();
@@ -1127,6 +1165,9 @@ int main( int argc, const char *argv[] )
     if( cli.ai_port != 0 ) {
         try {
             ai = std::make_unique<cdda_ai::bridge>();
+#if !defined(__ANDROID__) && !defined(EMSCRIPTEN)
+            ai->window.configure( cdda_ai::ai_unthrottled_present, !cli.ai_offscreen );
+#endif
             const char *token = std::getenv( "CDDA_AI_TOKEN" );
             ai_transport = std::make_unique<cdda_ai::transport>(
                                *ai, static_cast<std::uint16_t>( cli.ai_port ), token ? token : "" );
@@ -1166,7 +1207,7 @@ int main( int argc, const char *argv[] )
     }
     ai_transport.reset();
 #else
-    if( cli.ai_port != 0 || !cli.ai_dump_map.empty() || !cli.ai_dump_ui.empty() || cli.ai_fixed_layout || cli.ai_control || cli.ai_auto_episode || cli.ai_episode_seed ||
+    if( cli.ai_port != 0 || !cli.ai_dump_map.empty() || !cli.ai_dump_ui.empty() || cli.ai_fixed_layout || cli.ai_offscreen || cli.ai_no_sound || cli.ai_control || cli.ai_auto_episode || cli.ai_episode_seed ||
         !cli.ai_character_profile.empty() || cli.ai_keep_worlds || !cli.ai_auto_restart ) {
         popup( "AI Bridge is not built. Use CMake CDDA_AI_BRIDGE=ON." );
         return EXIT_FAILURE;
