@@ -7,6 +7,10 @@
 #include "../debug.h"
 #include "../game.h"
 #include "../map.h"
+#include "../avatar.h"
+#include "../omdata.h"
+#include "../overmapbuffer.h"
+#include "../output.h"
 #include "../path_info.h"
 
 #include <SDL3/SDL.h>
@@ -41,6 +45,7 @@ struct replay_state {
     std::uint64_t dumped = 0;
 };
 thread_local replay_state state;
+thread_local bool fixed_layout = false;
 
 void require( bool ok, const char *what )
 {
@@ -201,6 +206,14 @@ void configure_ui_replay( std::filesystem::path path )
     state.path = std::move( path );
 }
 
+void configure_fixed_ui_layout( bool enabled ) noexcept
+{
+    fixed_layout = enabled;
+}
+bool fixed_ui_layout_enabled() noexcept
+{
+    return fixed_layout;
+}
 bool ui_replay_enabled() noexcept
 {
     return !state.path.empty();
@@ -291,6 +304,42 @@ void ui_replay_local_map( game &session, const map &here, ui_rect rect ) noexcep
         ++state.generation;
     } );
 }
+void ui_replay_overmap( const tripoint_abs_omt &center, ui_rect rect ) noexcept
+{
+    guarded( [&] {
+        if( state.width <= 0 || state.height <= 0 || state.failed ) {
+            return;
+        }
+        const ui_rect projected = ui_projection( static_cast<float>( state.width ),
+                                  static_cast<float>( state.height ) ).project( rect );
+        const int cols = std::clamp( static_cast<int>( std::lround( projected.w /
+                                     capture_profile::cell_width ) ), 1, ascii_scene::cols );
+        const int rows = std::clamp( static_cast<int>( std::lround( projected.h /
+                                     capture_profile::cell_height ) ), 1, ascii_scene::rows );
+        const auto cells = catacurses::newwin( rows, cols, point::zero );
+        werase( cells );
+        const tripoint_abs_omt player = get_avatar().pos_abs_omt();
+        for( int y = 0; y < rows; ++y ) {
+            for( int x = 0; x < cols; ++x ) {
+                const tripoint_abs_omt p = center + point( x - cols / 2, y - rows / 2 );
+                const auto known = overmap_buffer.peek_seen_terrain( p );
+                if( p == player ) {
+                    mvwputch( cells, point( x, y ), c_white, '@' );
+                } else if( known ) {
+                    const auto &[id, vision] = *known;
+                    mvwputch( cells, point( x, y ), id->get_color( vision ),
+                              id->get_symbol( vision ) );
+                } else {
+                    mvwputch( cells, point( x, y ), c_dark_gray, '#' );
+                }
+            }
+        }
+        // Mark selection without modifying the map or revealing unseen terrain.
+        mvwputch( cells, point( cols / 2, rows / 2 ), c_yellow, '+' );
+        state.layers.add( snapshot_native_ascii_window( cells, rect ) );
+        ++state.generation;
+    } );
+}
 void ui_replay_unsupported( ui_rect rect, const char *reason ) noexcept
 {
     guarded( [&] {
@@ -320,6 +369,7 @@ void ui_replay_dump_at_input() noexcept
         // are not all represented. Never claim training compatibility.
         issues.insert( "shared_logical_ui_layout" );
         issues.insert( "map_overlays_not_verified" );
+        issues.insert( "overmap_markers_and_minimap_are_approximate" );
         if( data->DisplaySize.x != state.width || data->DisplaySize.y != state.height ) {
             issues.insert( "imgui_viewport_differs" );
         }
@@ -347,6 +397,7 @@ void ui_replay_dump_at_input() noexcept
         metadata += ".txt";
         std::ofstream out( metadata, std::ios::trunc );
         out << "profile=" << frame.profile_id << "\ntraining_ready=false\n"
+            << "fixed_layout=" << ( fixed_layout ? "true" : "false" ) << "\\n"
             << "generation=" << state.generation << "\nsource_width=" << state.width
             << "\nsource_height=" << state.height << "\nnative_layers=" << layers.size() << "\n";
         for( const auto &issue : issues ) {
