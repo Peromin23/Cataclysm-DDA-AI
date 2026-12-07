@@ -1,4 +1,5 @@
 #include "native_map_capture.h"
+#include "ascii_scene.h"
 #include "capture_profile.h"
 #include "frame_capture.h"
 #include "native_ascii_cells.h"
@@ -15,6 +16,7 @@
 
 #include <exception>
 #include <filesystem>
+#include <ostream>
 #include <utility>
 
 namespace cdda_ai
@@ -79,16 +81,18 @@ void maybe_dump_native_map( game &session, const map &here )
                 mvwputch( cells, at, critter.symbol_color(), critter.symbol() );
             }
         }
+        ascii_scene scene;
+        place_native_ascii_window( scene, cells, 0, 0 );
         frame_capture backend;
         const auto result = backend.capture( [&]( SDL_Renderer &r ) {
-            render_native_ascii_cells( r, cells, PATH_INFO::fontdir() + "unifont.ttf" );
+            render_native_ascii_scene( r, scene, PATH_INFO::fontdir() + "unifont.ttf" );
             return true;
         }, "diagnostic-native-local-map-v0" );
         // Diagnostic only. Do not call bridge.begin_episode/finish with
         // these pixels: menus, panels, overmap and special vision are absent.
         frame_capture::save_bmp( result, dump_path );
     } catch( const std::exception &err ) {
-        dbg( D_ERROR ) << "AI native map diagnostic disabled: " << err.what();
+        DebugLog( D_ERROR, D_MAIN ) << "AI native map diagnostic disabled: " << err.what();
         dump_path.clear();
     }
 }
