@@ -1,4 +1,7 @@
 #include "game.h"
+#if defined(CDDA_AI_BRIDGE)
+#include "ai_bridge/input_controller.h"
+#endif
 #include "map_memory.h"
 
 #include <algorithm>
@@ -2902,12 +2905,25 @@ bool game::is_game_over()
         if( !u.is_dead_state() ) {
             return false;
         }
+#if defined(CDDA_AI_BRIDGE)
+        if( !cdda_ai::agent_controls_game() ) {
+            bury_screen();
+        }
+#else
         bury_screen();
+#endif
         effect_on_conditions::avatar_death();
         if( !u.is_dead_state() ) {
             return false;
         }
         Messages::deactivate();
+#if defined(CDDA_AI_BRIDGE)
+        if( cdda_ai::agent_controls_game() ) {
+            // Do not trap a terminal step in a death-camera prompt.
+            // cleanup_at_end publishes the final frame before manual UI.
+            uquit = QUIT_DIED;
+        } else
+#endif
         if( get_option<std::string>( "DEATHCAM" ) == "always" ) {
             uquit = QUIT_WATCH;
         } else if( get_option<std::string>( "DEATHCAM" ) == "ask" ) {
