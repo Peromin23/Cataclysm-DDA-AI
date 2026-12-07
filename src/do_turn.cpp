@@ -1,6 +1,7 @@
 #include "do_turn.h"
 #if defined(CDDA_AI_BRIDGE)
 #include "ai_bridge/input_controller.h"
+#include "ai_bridge/episode_manager.h"
 #endif
 
 #if defined(EMSCRIPTEN)
@@ -119,7 +120,11 @@ bool cleanup_at_end()
     cdda_ai::finish_game_input( g->uquit == QUIT_DIED || g->uquit == QUIT_SUICIDE );
 #endif
     avatar &u = get_avatar();
-    if( g->uquit == QUIT_DIED || g->uquit == QUIT_SUICIDE ) {
+    if( ( g->uquit == QUIT_DIED || g->uquit == QUIT_SUICIDE )
+#if defined(CDDA_AI_BRIDGE)
+        && !cdda_ai::managed_world_active()
+#endif
+      ) {
         // Put (non-hallucinations) into the overmap so they are not lost.
         for( monster &critter : g->all_monsters() ) {
             g->despawn_monster( critter );
