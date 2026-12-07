@@ -2,6 +2,8 @@
 #include "sdltiles.h" // IWYU pragma: associated
 #if defined(CDDA_AI_BRIDGE)
 #include "ai_bridge/ui_replay.h"
+#include "ai_bridge/input_controller.h"
+#include "calendar.h"
 #endif
 
 #include "cata_shader.h"
@@ -6201,7 +6203,55 @@ static void CheckMessages()
     int imgui_buf_w = 0;
     int imgui_buf_h = 0;
     get_display_buffer_dims( &imgui_buf_w, &imgui_buf_h );
+#if defined(CDDA_AI_BRIDGE)
+    bool suppress_physical = cdda_ai::agent_controls_game();
+    if( auto *ai = cdda_ai::current_game_bridge() ) {
+        suppress_physical = suppress_physical || cdda_ai::game_input_session.paused( *ai );
+    }
+    static bool operator_f10_down = false;
+    static bool operator_f11_down = false;
+#endif
     while( SDL_PollEvent( &ev ) ) {
+#if defined(CDDA_AI_BRIDGE)
+        if( cdda_ai::experimental_input_enabled() ) {
+            auto &session = cdda_ai::game_input_session;
+            auto &ai = *cdda_ai::current_game_bridge();
+            if( ev.type == CATA_KEYDOWN || ev.type == CATA_KEYUP ) {
+                const auto key = GetKeysym( ev );
+                bool *held = key.sym == SDLK_F10 ? &operator_f10_down :
+                             key.sym == SDLK_F11 ? &operator_f11_down : nullptr;
+                if( held && ( *held || ( key.mod & KMOD_CTRL ) ) ) {
+                    if( ev.type == CATA_KEYDOWN ) {
+                        if( !*held && !ev.key.repeat && ( key.mod & KMOD_CTRL ) &&
+                            !( key.mod & ( KMOD_SHIFT | KMOD_ALT ) ) ) {
+                            if( key.sym == SDLK_F10 ) {
+                                session.toggle_manual( ai );
+                            } else {
+                                session.toggle_pause( ai );
+                            }
+                            imclient->clear_input_for_ai();
+                            suppress_physical = true;
+                        }
+                        *held = true;
+                    } else {
+                        *held = false;
+                    }
+                    continue;
+                }
+            }
+            // Drop physical input before it reaches either the game or ImGui.
+            // Still handle system/window events, including operator close.
+            if( suppress_physical || session.owns_input( ai ) || session.paused( ai ) ) {
+                if( ev.type == CATA_KEYDOWN || ev.type == CATA_KEYUP ||
+                    ev.type == CATA_TEXTINPUT || ev.type == CATA_TEXTEDITING ||
+                    ev.type == CATA_MOUSEMOTION || ev.type == CATA_MOUSEWHEEL ||
+                    ev.type == CATA_MOUSEBUTTONDOWN || ev.type == CATA_MOUSEBUTTONUP ||
+                    gamepad::is_gamepad_event( ev ) ) {
+                    continue;
+                }
+            }
+        }
+#endif
         // Build a display_buffer-coord copy for ImGui and gameplay
         // consumers. The raw `ev` stays in window coordinates so android
         // shortcut and joystick hit-tests see the same domain SDL emitted.
@@ -7221,6 +7271,102 @@ static int input_wait_ms( const std::optional<uint32_t> &input_ms )
 }
 #endif
 
+#if defined(CDDA_AI_BRIDGE)
+static void capture_selected_ai_frame()
+{
+    if( cdda_ai::human_frame_enabled() ) {
+        display_buffer_draw_scope capture_scope;
+        if( capture_scope.should_draw() && unbind_sprite_shader() ) {
+            int width = 0;
+            int height = 0;
+            get_display_buffer_dims( &width, &height );
+            cdda_ai::publish_human_frame( renderer.get(), width, height );
+        }
+    }
+    cdda_ai::ui_replay_dump_at_input();
+}
+
+static std::string_view selected_ai_profile()
+{
+    return cdda_ai::human_frame_enabled() ? "human-rgb640x480-v1" : "ascii-rgb640x480-experimental";
+}
+
+static input_event dispatch_ai_key( std::uint32_t id, keyboard_mode preferred )
+{
+    const cdda_ai::action_key *key = cdda_ai::action_at( id );
+    if( !key ) {
+        return input_event();
+    }
+    const auto mode = actual_keyboard_mode( preferred );
+    input_event event( mode == keyboard_mode::keychar ? key->keychar : key->keycode,
+                       mode == keyboard_mode::keychar ? input_event_t::keyboard_char :
+                       input_event_t::keyboard_code );
+    if( mode == keyboard_mode::keychar ) {
+        event.text = std::string( key->text );
+    } else if( key->shift ) {
+        event.modifiers.emplace( keymod_t::shift );
+    }
+
+    // The local UI gets the same logical keypress through its existing SDL
+    // backend. Events are never pushed onto the OS or SDL global event queue.
+    int width = 0;
+    int height = 0;
+    get_display_buffer_dims( &width, &height );
+    SDL_Event local{};
+    local.type = SDL_EVENT_KEY_DOWN;
+    local.key.windowID = SDL_GetWindowID( ::window.get() );
+    local.key.key = static_cast<SDL_Keycode>( key->keycode );
+    local.key.scancode = ( key->keycode & 0x40000000 ) ?
+                         static_cast<SDL_Scancode>( key->keycode & 0xffff ) :
+                         SDL_GetScancodeFromKey( local.key.key, nullptr );
+    local.key.mod = key->shift ? KMOD_SHIFT : KMOD_NONE;
+    local.key.down = true;
+    local.key.repeat = false;
+    imclient->process_input( &local, width, height, scaling_factor );
+    if( !key->text.empty() && ( mode == keyboard_mode::keychar ||
+                                 cataimgui::client::want_text_input() ) ) {
+        SDL_Event text{};
+        text.type = SDL_EVENT_TEXT_INPUT;
+        text.text.windowID = local.key.windowID;
+        text.text.text = key->text.data();
+        imclient->process_input( &text, width, height, scaling_factor );
+    }
+    local.type = SDL_EVENT_KEY_UP;
+    local.key.down = false;
+    local.key.mod = KMOD_NONE;
+    imclient->process_input( &local, width, height, scaling_factor );
+    return event;
+}
+
+void cdda_ai::pump_game_input_boundary()
+{
+    if( !experimental_input_enabled() ) {
+        return;
+    }
+    auto &ai = *current_game_bridge();
+    CheckMessages();
+    while( game_input_session.paused( ai ) ) {
+        SDL_Delay( 16 );
+        CheckMessages();
+    }
+}
+
+void cdda_ai::finish_game_input( bool died )
+{
+    if( !experimental_input_enabled() ) {
+        return;
+    }
+    auto &ai = *current_game_bridge();
+    // Before world cleanup, attempt a fresh image; the last real buffer is
+    // retained if renderer recovery prevents the terminal readback.
+    ui_manager::invalidate_all_ui_adaptors();
+    ui_manager::redraw_invalidated();
+    capture_selected_ai_frame();
+    game_input_session.terminal( ai, ai.latest_frame(), to_turn<double>( calendar::turn ),
+                                 selected_ai_profile(), died );
+}
+#endif
+
 input_event input_manager::get_input_event( const keyboard_mode preferred_keyboard_mode )
 {
     if( test_mode ) {
@@ -7262,19 +7408,75 @@ input_event input_manager::get_input_event( const keyboard_mode preferred_keyboa
     }
 
 #if defined(CDDA_AI_BRIDGE)
-    if( cdda_ai::human_frame_enabled() ) {
-        // Read the internal composed game buffer, not the desktop/window.
-        // The normal scoped bind flushes the variant pass and restores the
-        // renderer boundary. Do not disturb targets during recovery.
-        display_buffer_draw_scope capture_scope;
-        if( capture_scope.should_draw() && unbind_sprite_shader() ) {
-            int width = 0;
-            int height = 0;
-            get_display_buffer_dims( &width, &height );
-            cdda_ai::publish_human_frame( renderer.get(), width, height );
+    auto *ai = cdda_ai::current_game_bridge();
+    auto &session = cdda_ai::game_input_session;
+    auto previous_frame = ai ? ai->latest_frame() : nullptr;
+    // A nonblocking service poll during an agent action does not make
+    // an observation or consume another action.
+    if( !cdda_ai::agent_controls_game() || inputdelay != 0 ) {
+        capture_selected_ai_frame();
+    }
+    bool ai_handled = false;
+    if( ai && cdda_ai::experimental_input_enabled() ) {
+        if( inputdelay == 0 ) {
+            CheckMessages();
+            if( session.owns_input( *ai ) || session.paused( *ai ) ) {
+                last_input = input_event();
+                last_input.type = input_event_t::timeout;
+            }
+            ai_handled = true;
+        } else {
+            const uint32_t manual_start = GetTicks();
+            bool boundary_done = false;
+            for( ;; ) {
+                CheckMessages();
+                if( session.needs_boundary( *ai ) && !boundary_done ) {
+                    auto pixels = ai->latest_frame();
+                    if( !pixels || pixels == previous_frame ) {
+                        // Renderer failure/no new pixels: keep pumping, retry
+                        // without advancing the simulation or replaying a key.
+                        ui_manager::invalidate_all_ui_adaptors();
+                        ui_manager::redraw_invalidated();
+                        capture_selected_ai_frame();
+                        pixels = ai->latest_frame();
+                    }
+                    if( pixels && pixels != previous_frame ) {
+                        session.boundary( *ai, pixels, to_turn<double>( calendar::turn ),
+                                          selected_ai_profile() );
+                        previous_frame = pixels;
+                        boundary_done = true;
+                    }
+                }
+                if( session.owns_input( *ai ) || session.paused( *ai ) ||
+                    session.needs_boundary( *ai ) ) {
+                    if( boundary_done && !session.paused( *ai ) ) {
+                        if( const auto cmd = session.take( *ai, to_turn<double>( calendar::turn ) ) ) {
+                            last_input = dispatch_ai_key( cmd->action, preferred_keyboard_mode );
+                            ai_handled = true;
+                            break;
+                        }
+                    }
+                    SDL_Delay( 16 );
+                    continue;
+                }
+                // Human mode keeps the current world and normal timed input.
+                // A later Ctrl+F10 can re-arm the agent inside this wait.
+                boundary_done = false;
+                previous_frame = ai->latest_frame();
+                if( last_input.type != input_event_t::error ) {
+                    ai_handled = true;
+                    break;
+                }
+                if( inputdelay > 0 && GetTicks() - manual_start >= static_cast<uint32_t>( inputdelay ) ) {
+                    last_input.type = input_event_t::timeout;
+                    ai_handled = true;
+                    break;
+                }
+                SDL_Delay( 16 );
+            }
         }
     }
-    cdda_ai::ui_replay_dump_at_input();
+    if( !ai_handled ) {
 #endif
 
 #if defined(EMSCRIPTEN)
@@ -7328,6 +7530,18 @@ input_event input_manager::get_input_event( const keyboard_mode preferred_keyboa
         }
     } else {
         CheckMessages();
+    }
+#endif
+
+#if defined(CDDA_AI_BRIDGE)
+    }
+    if( cdda_ai::agent_controls_game() ) {
+        // A virtual key never inherits real pointer coordinates.
+        last_input.mouse_pos = point::zero;
+        if( last_input.type == input_event_t::keyboard_char ) {
+            previously_pressed_key = last_input.get_first_input();
+        }
+        return last_input;
     }
 #endif
 
