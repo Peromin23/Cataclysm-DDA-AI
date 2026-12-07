@@ -137,6 +137,35 @@ captured_frame frame_capture::capture( const draw_scene &draw, std::string profi
              std::move( profile_id ) };
 }
 
+captured_frame frame_capture::read_game_target( SDL_Renderer &renderer, int width, int height )
+{
+    if( width <= 0 || height <= 0 ) {
+        throw std::invalid_argument( "invalid game render target dimensions" );
+    }
+    const SDL_Rect bounds{ 0, 0, width, height };
+    surface_ptr read( SDL_RenderReadPixels( &renderer, &bounds ) );
+    if( !read ) {
+        fail( "read game render target" );
+    }
+    surface_ptr scaled( SDL_CreateSurface( capture_profile::width, capture_profile::height,
+                                           SDL_PIXELFORMAT_RGBA32 ) );
+    if( !scaled ) {
+        fail( "create scaled game frame" );
+    }
+    require( SDL_SetSurfaceBlendMode( read.get(), SDL_BLENDMODE_NONE ), "game frame blend" );
+    require( SDL_BlitSurfaceScaled( read.get(), nullptr, scaled.get(), nullptr,
+                                   SDL_SCALEMODE_LINEAR ), "scale game frame" );
+    surface_ptr rgb( SDL_ConvertSurface( scaled.get(), SDL_PIXELFORMAT_RGB24 ) );
+    if( !rgb || rgb->pitch < static_cast<int>( capture_profile::row_bytes ) ) {
+        fail( "convert game frame to RGB24" );
+    }
+    locked_surface lock( rgb.get() );
+    const auto pitch = static_cast<std::size_t>( rgb->pitch );
+    return { pack_rgb24( static_cast<const std::uint8_t *>( rgb->pixels ),
+                         pitch * static_cast<std::size_t>( rgb->h ), pitch ),
+             "human-rgb640x480-v1" };
+}
+
 void frame_capture::save_bmp( const captured_frame &frame, const std::filesystem::path &path )
 {
     if( frame.rgb.size() != capture_profile::bytes ) {
