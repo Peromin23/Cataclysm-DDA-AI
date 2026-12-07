@@ -120,6 +120,11 @@ class avatar : public Character
 
         // newcharacter.cpp
         bool create( character_type type, const std::string &tempname = "" );
+#if defined(CDDA_AI_BRIDGE)
+        bool create_ai_character( const std::string &scenario_id, const std::string &profession_id,
+                                  const std::string &character_name, int strength, int dexterity,
+                                  int intelligence, int perception, int age, int height, bool is_male );
+#endif
         // initialize avatar and avatar mocks
         void initialize( character_type type );
         bool load_template( const std::string &template_name, pool_type & );
