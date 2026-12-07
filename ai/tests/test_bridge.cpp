@@ -1,6 +1,8 @@
 #include "../../src/ai_bridge/bridge.h"
 #include <iostream>
 #include <stdexcept>
+#include <thread>
+#include <atomic>
 
 using namespace cdda_ai;
 
@@ -64,5 +66,38 @@ int main() {
     check( !separate.observe(), "instance independent" );
     b.stop();
     check( b.submit( { next, 2, 1 } ).code == outcome::stopped, "stopped" );
+    // Exercise the real decision wait on the game thread, and submit on a
+    // worker. The event pump must run even before a command becomes available.
+    bridge waiting;
+    waiting.connect();
+    auto wait_episode = waiting.begin_episode( 5, frame() );
+    std::atomic<bool> pumped{ false };
+    std::thread sender( [&] {
+        while( !pumped.load() ) {
+            std::this_thread::yield();
+        }
+        check( waiting.submit( { wait_episode, 1, 4 } ).code == outcome::accepted, "threaded submit" );
+    } );
+    auto waited = waiting.wait_for_action( [&] {
+        pumped = true;
+        return true;
+    } );
+    sender.join();
+    check( waited && waited->action == 4, "blocking decision wait" );
+    waiting.pause();
+    std::atomic<bool> pause_pumped{ false };
+    std::thread resumer( [&] {
+        while( !pause_pumped.load() ) {
+            std::this_thread::yield();
+        }
+        check( waiting.resume(), "threaded resume" );
+    } );
+    check( waiting.wait_while_paused( [&] {
+        pause_pumped = true;
+        return true;
+    } ), "pause boundary" );
+    resumer.join();
+    waiting.finish( *waited, frame() );
+    check( !waiting.wait_for_action( [] { return false; } ), "operator abort" );
     std::cout << "bridge tests passed\n";
 }
