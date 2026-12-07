@@ -114,8 +114,10 @@ class ManagedEnv(CDDAEnv):
         self.bridge_status = {}
 
     def _alive(self):
-        if self.process.poll() is not None:
-            raise InstanceLost(self.slot_index, self.generation_id, "process exited")
+        code = self.process.poll()
+        if code is not None:
+            raise InstanceLost(self.slot_index, self.generation_id,
+                               f"process exited: {code} (0x{code & 0xffffffff:08x})")
 
     def _drain_heartbeat(self):
         if self._client.outstanding and self._client._request_fields["command"] == "heartbeat":

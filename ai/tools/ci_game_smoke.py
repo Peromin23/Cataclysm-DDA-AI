@@ -106,6 +106,18 @@ def run_trial(exe, root, name, profile, source, hidden, count, steps):
     summaries = json.loads(files[-1].read_text(encoding="utf-8")) if files else []
     result = dict(status="passed" if code == 0 else "failed", exit_code=code,
                   summaries=summaries)
+    if code:
+        # Only known local text diagnostics, no frames, no saved-world data.
+        for log in sorted(directory.rglob("*")):
+            if log.is_file() and log.name in ("process.log","debug.log","errors.jsonl","crash.log","episodes.jsonl"):
+                try:
+                    with log.open("rb") as f:
+                        f.seek(max(0,log.stat().st_size-16000))
+                        tail=f.read().decode("utf-8","replace")
+                    print("DIAGNOSTIC", log.relative_to(directory), flush=True)
+                    print(tail, flush=True)
+                except OSError as exc:
+                    print("Cannot read diagnostic:", exc, flush=True)
     write_json(directory / "result.json", result)
     return result
 

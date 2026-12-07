@@ -301,9 +301,18 @@ def trial(args, cfg, directory, label, reference=None, stop=None):
                 summary["status"] = "passed"
             summary["measured_seconds"] = time.perf_counter()-start
     except Exception as exc:
+        record = dict(type=type(exc).__name__, message=str(exc), traceback=traceback.format_exc())
+        if isinstance(exc, VectorError):
+            record["slot_errors"] = {str(i): dict(type=type(e).__name__, message=str(e),
+                traceback="".join(traceback.format_exception(type(e), e, e.__traceback__)))
+                for i,e in exc.errors.items()}
+            record["successful_slots"] = list(exc.results)
         with errors.open("a", encoding="utf-8") as err:
-            err.write(json.dumps(dict(type=type(exc).__name__, message=str(exc), traceback=traceback.format_exc()))+"\n")
+            err.write(json.dumps(record)+"\n")
         print(label, "FAILED:", exc, flush=True)
+        for i, error in record.get("slot_errors", {}).items():
+            print("SLOT", i, error["type"], error["message"], flush=True)
+            print(error["traceback"], flush=True)
     finally:
         f.close()
         ef.close()
