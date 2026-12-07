@@ -1,0 +1,12 @@
+{
+  "scenario": "evacuee",
+  "profession": "unemployed",
+  "name": "Survivor",
+  "str": 8,
+  "dex": 8,
+  "int": 8,
+  "per": 8,
+  "age": 25,
+  "height": 175,
+  "male": true
+}
