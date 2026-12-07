@@ -1,4 +1,7 @@
 #include "input_context.h"
+#if defined(CDDA_AI_BRIDGE)
+#include "ai_bridge/input_controller.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -492,6 +495,13 @@ const std::string &input_context::handle_input( const int timeout )
         }
 
         const std::string &action = input_to_action( next_action );
+#if defined(CDDA_AI_BRIDGE)
+        if( cdda_ai::agent_controls_game() && cdda_ai::administrative_action( action ) ) {
+            // Complete this input at the next decision boundary, without
+            // opening any settings/editor UI or executing an operation.
+            continue;
+        }
+#endif
 
         //Special global key to toggle language to english and back
         if( action == "toggle_language_to_en" ) {
@@ -1001,6 +1011,11 @@ bool input_context::action_add( const std::string &name, const std::string &acti
 
 action_id input_context::display_menu( bool permit_execute_action )
 {
+#if defined(CDDA_AI_BRIDGE)
+    if( cdda_ai::agent_controls_game() ) {
+        return ACTION_NULL;
+    }
+#endif
     action_id action_to_execute = ACTION_NULL;
 
     input_context ctxt( "HELP_KEYBINDINGS", keyboard_mode::keychar );
