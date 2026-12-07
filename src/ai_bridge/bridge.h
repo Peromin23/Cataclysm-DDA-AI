@@ -104,6 +104,9 @@ class bridge
             if( !managed_ || stage_ == phase::stopping ) {
                 return { "not_available", nullptr, {} };
             }
+            if( fatal_generation_ ) {
+                return { "error", nullptr, reset_error_ };
+            }
             if( id.empty() || id.size() > 64 ) {
                 return { "invalid_request", nullptr, {} };
             }
@@ -149,10 +152,12 @@ class bridge
             // Keep the terminal result until the new initial observation.
             return true;
         }
-        void generation_failed( std::string message ) {
+        void generation_failed( std::string message, bool fatal = false ) {
             std::lock_guard<std::mutex> lock( mutex_ );
             reset_generating_ = false;
             reset_error_ = std::move( message );
+            fatal_generation_ = fatal;
+            reset_pending_ = false;
             ready_ = world_ = false;
             changed_.notify_all();
         }
@@ -508,6 +513,7 @@ class bridge
         std::optional<std::uint32_t> world_seed_;
         bool managed_ = false;
         bool automatic_ = false;
+        bool fatal_generation_ = false;
         bool reset_pending_ = false;
         bool reset_generating_ = false;
         std::string reset_id_;
