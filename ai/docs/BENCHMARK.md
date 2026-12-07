@@ -145,3 +145,5 @@ integration stage. Benchmark unit tests have been added, but no real game
 benchmark, Windows SDL compilation, model inference test or graphical GUI
 verification has been performed here. Full game integration remains an
 acceptance gate before training.
+
+Windows integration build 47801693430 successfully compiled and linked cataclysm-tiles.exe (including AI Bridge), then failed during CMake installation because data/help is no longer present in the repository. Removed that stale install entry, added installed data checks and an executable-only fallback artifact on packaging failure. A new complete build is required because the old runner was cleaned up. The executable-only artifact is not a standalone distribution. No real-game test has been performed yet.

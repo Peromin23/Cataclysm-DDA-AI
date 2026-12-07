@@ -9,8 +9,7 @@ set(CATACLYSM_DATA_DIRS
         title
         core
         screenshots
-        xdg
-        help)
+        xdg)
 
 if (SOUND)
     list(APPEND CATACLYSM_DATA_DIRS sound)

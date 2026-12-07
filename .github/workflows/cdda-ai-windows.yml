@@ -37,12 +37,26 @@ jobs:
       - name: Build
         run: cmake --build --preset windows-tiles-sounds-x64-msvc --config Release --target cataclysm-tiles --parallel 2
       - name: Install
+        id: install
         run: cmake --install out/build/windows-tiles-sounds-x64-msvc --config Release
-      - name: Verify executable
+      - name: Verify executable and game data
+        id: verify
         shell: pwsh
         run: |
-          $exe = Get-ChildItem build/ai-install -Recurse -Filter cataclysm-tiles.exe
+          $root = "build/ai-install"
+          $exe = Get-ChildItem $root -Recurse -Filter cataclysm-tiles.exe
           if (-not $exe) { throw "No installed executable" }
+          foreach ($dir in @("data/json", "data/core", "data/mods", "data/font", "data/shaders", "gfx/ASCIITileset")) {
+            if (-not (Test-Path "$root/$dir" -PathType Container)) { throw "Missing installed directory: $dir" }
+          }
+      - name: Preserve compiled executable if packaging fails
+        if: failure() && (steps.install.outcome == 'failure' || steps.verify.outcome == 'failure')
+        uses: actions/upload-artifact@v4
+        with:
+          name: cdda-ai-executable-only-${{ github.sha }}
+          path: out/build/windows-tiles-sounds-x64-msvc/src/Release/cataclysm-tiles.exe
+          if-no-files-found: warn
+          retention-days: 3
       - uses: actions/upload-artifact@v4
         with:
           name: cdda-ai-windows-${{ github.sha }}
