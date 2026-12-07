@@ -24,3 +24,7 @@ if(FRAME_CAPTURE_TEST)
     add_test(NAME frame_capture_sdl COMMAND test_frame_capture
              "${CMAKE_CURRENT_BINARY_DIR}/capture-fixture.bmp")
 endif()
+
+add_executable(test_ascii_scene test_ascii_scene.cpp)
+target_compile_features(test_ascii_scene PRIVATE cxx_std_17)
+add_test(NAME ascii_scene COMMAND test_ascii_scene)
