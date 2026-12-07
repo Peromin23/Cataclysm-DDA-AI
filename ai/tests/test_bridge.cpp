@@ -21,6 +21,21 @@ int main() {
     bridge b;
     b.connect();
     check( b.submit( { 1, 1, 0 } ).code == outcome::not_ready, "providers required" );
+    check( !b.latest_frame(), "no fabricated initial image" );
+    b.publish_frame( frame( 17 ).rgb );
+    const auto first_live = b.latest_frame();
+    check( first_live && first_live->at( 0 ) == 17, "live frame before episode" );
+    check( !b.get_status().ready && !b.observe(), "live image does not enable actions" );
+    b.publish_frame( frame( 42 ).rgb );
+    check( first_live->at( 0 ) == 17 && b.latest_frame()->at( 0 ) == 42,
+           "immutable live frame and replacement" );
+    bool bad_size = false;
+    try {
+        b.publish_frame( { 1, 2, 3 } );
+    } catch( const std::invalid_argument & ) {
+        bad_size = true;
+    }
+    check( bad_size && b.latest_frame()->at( 0 ) == 42, "wrong size rejected" );
     auto episode = b.begin_episode( 5, frame() );
     const command first{ episode, 1, 2 }, second{ episode, 2, 2 };
     check( b.submit( first ).code == outcome::accepted, "first accepted" );
