@@ -2,7 +2,7 @@ name: CDDA AI quick tests
 on:
   push:
     branches: [feature/ai-environment]
-    paths: ['ai/**', 'src/ai_bridge/**', '.github/workflows/cdda-ai-tests.yml']
+    paths: ['ai/**', 'src/**', '.github/workflows/cdda-ai-tests.yml']
   workflow_dispatch:
 permissions:
   contents: read

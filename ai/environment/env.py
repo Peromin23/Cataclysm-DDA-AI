@@ -205,6 +205,8 @@ class CDDAEnv:
         if self._pending is not None and action_id != self._pending:
             raise BridgeError("Retry the same action after timeout")
         self._pending = action_id
+        timing = os.environ.get("CDDA_AI_TIMING") == "1"
+        started = time.perf_counter() if timing else 0
         try:
             header, pixels = self._client.step(self.episode_id, self.next_step_id, action_id,
                                                timeout=self._step_timeout)
@@ -215,12 +217,19 @@ class CDDAEnv:
                 raise BridgeError("Observation identity or capture profile changed")
             if header["info"].get("input_source") != "ai":
                 raise BridgeError("Non-AI transition")
+            received = time.perf_counter() if timing else 0
             self._fifo.append(pixels)
             self.next_step_id += 1
             self._pending = None
             self._needs_reset = header["terminated"] or header["truncated"]
-            return (self._fifo.observation(), float(header["reward"]),
-                    header["terminated"], header["truncated"], self._info(header))
+            observation = self._fifo.observation()
+            info = self._info(header)
+            if timing:
+                info["timing"] = dict(info.get("timing", {}),
+                                      client_ms=(received-started)*1000,
+                                      fifo_ms=(time.perf_counter()-received)*1000)
+            return (observation, float(header["reward"]),
+                    header["terminated"], header["truncated"], info)
         except (TimeoutError, zmq.Again):
             raise
         except Exception:
