@@ -26,6 +26,7 @@ struct episode_options {
 // Only the game thread owns these functions and world objects.
 void run_managed_episodes( bridge &b, const episode_options &options );
 bool managed_world_active() noexcept;
+bool managed_keep_worlds() noexcept;
 struct reset_world_signal {};
 void check_managed_reset();
 void pump_episode_wait();
