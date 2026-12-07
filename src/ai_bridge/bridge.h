@@ -1,0 +1,324 @@
+#pragma once
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace cdda_ai
+{
+constexpr int frame_width = 640;
+constexpr int frame_height = 480;
+constexpr std::size_t frame_bytes = frame_width * frame_height * 3;
+
+enum class phase { wait_client, wait_action, executing, finalizing, terminated, stopping };
+enum class mode { ai, manual, paused };
+enum class outcome { accepted, in_progress, completed, not_ready, not_connected,
+                     wrong_episode, wrong_step, conflicting_step, invalid_action,
+                     paused, manual, busy, stopped };
+
+struct command {
+    std::uint64_t episode = 0;
+    std::uint64_t step = 0;
+    std::uint32_t action = 0;
+    bool same( const command &other ) const {
+        return episode == other.episode && step == other.step && action == other.action;
+    }
+};
+
+struct observation {
+    std::vector<std::uint8_t> rgb;
+    double reward = 0;
+    std::map<std::string, double> breakdown;
+    double elapsed_seconds = 0;
+    bool terminated = false;
+    bool truncated = false;
+    std::string reason;
+};
+
+struct result {
+    command request;
+    observation data;
+};
+
+struct reply {
+    outcome code;
+    std::shared_ptr<const result> value = nullptr;
+};
+
+struct status {
+    phase stage;
+    mode control;
+    bool connected;
+    bool world_loaded;
+    bool ready;
+    std::uint64_t episode;
+    std::uint64_t next_step;
+    std::uint32_t action_count;
+    bool in_flight;
+};
+
+// Shared mailbox. Only the game thread may call begin_episode, take, finish,
+// or world_loaded. The network thread may submit/status/observe/control.
+// No game object, renderer, or OS keyboard is reachable from this class.
+class bridge
+{
+    public:
+        void world_loaded( bool loaded ) {
+            std::lock_guard<std::mutex> lock( mutex_ );
+            world_ = loaded;
+            if( !loaded ) {
+                ready_ = false;
+                pending_.reset();
+                active_.reset();
+                manual_requested_ = false;
+                // Keep the last valid terminal observation available until reset.
+                if( stage_ != phase::terminated && stage_ != phase::stopping ) {
+                    stage_ = phase::wait_client;
+                }
+            }
+        }
+
+        // Called only when all actual game providers are installed.
+        // Never call with a placeholder image in the production game.
+        std::uint64_t begin_episode( std::uint32_t actions, observation initial ) {
+            if( actions == 0 || initial.terminated || initial.truncated ) {
+                throw std::invalid_argument( "invalid initial observation or manifest" );
+            }
+            validate( initial );
+            std::lock_guard<std::mutex> lock( mutex_ );
+            if( stage_ == phase::stopping || active_ || pending_ ||
+                episode_ == std::numeric_limits<std::uint64_t>::max() ) {
+                throw std::logic_error( "episode cannot be reset now" );
+            }
+            const auto next_episode = episode_ + 1;
+            auto next = std::make_shared<const result>( result{
+                { next_episode, 0, 0 }, std::move( initial )
+            } );
+            episode_ = next_episode;
+            next_step_ = 1;
+            actions_ = actions;
+            latest_ = std::move( next );
+            ready_ = world_ = true;
+            manual_requested_ = false;
+            control_ = mode::ai;
+            stage_ = connected_ ? phase::wait_action : phase::wait_client;
+            return episode_;
+        }
+
+        void connect() {
+            std::lock_guard<std::mutex> lock( mutex_ );
+            if( stage_ == phase::stopping ) {
+                return;
+            }
+            connected_ = true;
+            if( ready_ && stage_ == phase::wait_client ) {
+                stage_ = phase::wait_action;
+            }
+        }
+
+        void disconnect() {
+            std::lock_guard<std::mutex> lock( mutex_ );
+            if( !connected_ ) {
+                return;
+            }
+            connected_ = false;
+            // Keep a pending/active command, but never start another key until
+            // an explicit resume. Human control is independent of the client.
+            if( control_ == mode::ai ) {
+                previous_ = mode::ai;
+                control_ = mode::paused;
+            }
+            if( stage_ == phase::wait_action ) {
+                stage_ = phase::wait_client;
+            }
+        }
+
+        reply submit( command cmd ) {
+            std::lock_guard<std::mutex> lock( mutex_ );
+            if( stage_ == phase::stopping ) {
+                return { outcome::stopped };
+            }
+            if( !connected_ ) {
+                return { outcome::not_connected };
+            }
+            if( episode_ == 0 ) {
+                return { outcome::not_ready };
+            }
+            if( cmd.episode != episode_ ) {
+                return { outcome::wrong_episode };
+            }
+            // Only a retry of the SAME numbered request is deduplicated.
+            // Two consecutive identical action IDs are separate game inputs.
+            if( latest_ && latest_->request.step != 0 && cmd.step == latest_->request.step ) {
+                return cmd.same( latest_->request ) ?
+                       reply{ outcome::completed, latest_ } : reply{ outcome::conflicting_step };
+            }
+            if( active_ || pending_ ) {
+                const command &current = active_ ? *active_ : *pending_;
+                if( cmd.step == current.step ) {
+                    return { cmd.same( current ) ? outcome::in_progress : outcome::conflicting_step };
+                }
+                return { outcome::wrong_step };
+            }
+            if( !ready_ ) {
+                return { outcome::not_ready };
+            }
+            if( control_ == mode::paused ) {
+                return { outcome::paused };
+            }
+            if( control_ == mode::manual || manual_requested_ ) {
+                return { outcome::manual };
+            }
+            if( cmd.step != next_step_ || cmd.step == std::numeric_limits<std::uint64_t>::max() ) {
+                return { outcome::wrong_step };
+            }
+            if( cmd.action >= actions_ ) {
+                return { outcome::invalid_action };
+            }
+            pending_ = cmd;
+            return { outcome::accepted };
+        }
+
+        // Nonblocking. Call ONLY at a genuine decision boundary, never from
+        // periodic UI/activity polls. The returned command is consumed once.
+        std::optional<command> take() {
+            std::lock_guard<std::mutex> lock( mutex_ );
+            if( stage_ != phase::wait_action || !ready_ || !connected_ ||
+                control_ != mode::ai || manual_requested_ || !pending_ || active_ ) {
+                return std::nullopt;
+            }
+            active_ = pending_;
+            pending_.reset();
+            stage_ = phase::executing;
+            return active_;
+        }
+
+        // True means the game adapter should stop advancing at the next safe
+        // simulation boundary. The adapter owns SDL pumping and actual pause.
+        bool should_pause() const {
+            std::lock_guard<std::mutex> lock( mutex_ );
+            return control_ == mode::paused || stage_ == phase::stopping;
+        }
+
+        // Called once after action processing, at next decision or terminal
+        // boundary, before any world cleanup. Validation failures retain active
+        // command so the adapter can report/recover instead of double executing.
+        void finish( command cmd, observation obs ) {
+            validate( obs );
+            std::lock_guard<std::mutex> lock( mutex_ );
+            if( !active_ || !cmd.same( *active_ ) || stage_ == phase::stopping ) {
+                throw std::logic_error( "no matching active step" );
+            }
+            if( manual_requested_ && !obs.terminated ) {
+                obs.truncated = true;
+                obs.reason = "manual_override";
+            }
+            auto completed = std::make_shared<const result>( result{ cmd, std::move( obs ) } );
+            stage_ = phase::finalizing;
+            latest_ = std::move( completed );
+            active_.reset();
+            ++next_step_;
+            if( latest_->data.terminated || latest_->data.truncated ) {
+                ready_ = false;
+                stage_ = phase::terminated;
+            } else {
+                stage_ = connected_ ? phase::wait_action : phase::wait_client;
+            }
+            if( manual_requested_ ) {
+                control_ = mode::manual;
+                manual_requested_ = false;
+            }
+        }
+
+        // Pending but not yet consumed commands can be cancelled safely.
+        // An executing command must finish first; no artificial rollback.
+        void manual() {
+            std::lock_guard<std::mutex> lock( mutex_ );
+            if( stage_ == phase::stopping ) {
+                return;
+            }
+            pending_.reset();
+            if( active_ ) {
+                manual_requested_ = true;
+                control_ = mode::ai; // allow the already-issued step to finish
+                return;
+            }
+            control_ = mode::manual;
+            ready_ = false;
+            stage_ = phase::terminated;
+        }
+
+        void pause() {
+            std::lock_guard<std::mutex> lock( mutex_ );
+            if( stage_ != phase::stopping && control_ != mode::paused ) {
+                previous_ = control_;
+                control_ = mode::paused;
+            }
+        }
+
+        bool resume() {
+            std::lock_guard<std::mutex> lock( mutex_ );
+            if( stage_ == phase::stopping || control_ != mode::paused ||
+                ( previous_ == mode::ai && !connected_ ) ) {
+                return false;
+            }
+            control_ = previous_;
+            return true;
+        }
+
+        status get_status() const {
+            std::lock_guard<std::mutex> lock( mutex_ );
+            return { stage_, control_, connected_, world_, ready_, episode_, next_step_,
+                     actions_, active_.has_value() || pending_.has_value() };
+        }
+
+        std::shared_ptr<const result> observe() const {
+            std::lock_guard<std::mutex> lock( mutex_ );
+            return latest_;
+        }
+
+        void stop() {
+            std::lock_guard<std::mutex> lock( mutex_ );
+            stage_ = phase::stopping;
+            ready_ = false;
+            pending_.reset();
+        }
+
+    private:
+        static void validate( const observation &obs ) {
+            if( obs.rgb.size() != frame_bytes || !std::isfinite( obs.reward ) ||
+                !std::isfinite( obs.elapsed_seconds ) || obs.elapsed_seconds < 0 ||
+                ( obs.terminated && obs.truncated ) ) {
+                throw std::invalid_argument( "invalid observation" );
+            }
+            for( const auto &entry : obs.breakdown ) {
+                if( !std::isfinite( entry.second ) ) {
+                    throw std::invalid_argument( "invalid reward breakdown" );
+                }
+            }
+        }
+
+        mutable std::mutex mutex_;
+        phase stage_ = phase::wait_client;
+        mode control_ = mode::ai;
+        mode previous_ = mode::ai;
+        bool connected_ = false;
+        bool world_ = false;
+        bool ready_ = false;
+        bool manual_requested_ = false;
+        std::uint64_t episode_ = 0;
+        std::uint64_t next_step_ = 1;
+        std::uint32_t actions_ = 0;
+        std::optional<command> pending_;
+        std::optional<command> active_;
+        std::shared_ptr<const result> latest_;
+};
+} // namespace cdda_ai
