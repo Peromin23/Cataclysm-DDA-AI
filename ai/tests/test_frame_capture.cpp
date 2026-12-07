@@ -33,6 +33,21 @@ int main( int argc, char **argv )
                SDL_RenderFillRect( &renderer, &lower );
     };
     const auto a = first.capture( draw, "fixture-only" );
+    // Human source reads a different-sized internal render target.
+    {
+        std::unique_ptr<SDL_Surface, decltype( &SDL_DestroySurface )> source(
+            SDL_CreateSurface( 320, 240, SDL_PIXELFORMAT_RGBA32 ), &SDL_DestroySurface );
+        check( static_cast<bool>( source ), "human fixture surface" );
+        std::unique_ptr<SDL_Renderer, decltype( &SDL_DestroyRenderer )> renderer(
+            SDL_CreateSoftwareRenderer( source.get() ), &SDL_DestroyRenderer );
+        check( static_cast<bool>( renderer ), "human fixture renderer" );
+        check( SDL_SetRenderDrawColor( renderer.get(), 15, 123, 241, 255 ) &&
+               SDL_RenderClear( renderer.get() ), "human fixture draw" );
+        const auto human = frame_capture::read_game_target( *renderer, 320, 240 );
+        check( human.rgb.size() == capture_profile::bytes &&
+               human.rgb[0] == 15 && human.rgb[1] == 123 && human.rgb[2] == 241,
+               "scaled human RGB" );
+    }
     const auto b = second.capture( []( SDL_Renderer &r ) {
         return SDL_SetRenderDrawColor( &r, 0, 255, 0, 255 ) && SDL_RenderClear( &r );
     }, "fixture-only" );
