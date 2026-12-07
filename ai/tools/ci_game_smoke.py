@@ -17,6 +17,8 @@ import sys
 import time
 import traceback
 
+import psutil
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -80,6 +82,23 @@ def ordinary_start(exe, output):
                     proc.wait(timeout=10)
 
 
+def stop_trial_tree(proc):
+    """Stop only this trial's subprocess and its own descendants."""
+    try:
+        children = psutil.Process(proc.pid).children(recursive=True) if proc.poll() is None else []
+    except psutil.NoSuchProcess:
+        children = []
+    if proc.poll() is None:
+        proc.kill()
+    for child in reversed(children):
+        try:
+            child.kill()
+        except psutil.NoSuchProcess:
+            pass
+    psutil.wait_procs(children, timeout=5)
+    proc.wait(timeout=10)
+
+
 def run_trial(exe, root, name, profile, source, hidden, count, steps):
     directory = root / name
     directory.mkdir()
@@ -98,18 +117,35 @@ def run_trial(exe, root, name, profile, source, hidden, count, steps):
                "--steps", str(steps), "--scripted"]
     print("TRIAL:", name, flush=True)
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
-    # benchmark owns child game processes and its own timeouts.
-    # In a hard CI timeout the runner terminates the job process tree.
-    with (directory / "benchmark.log").open("w", encoding="utf-8") as log:
-        proc = subprocess.Popen(command, cwd=ROOT, env=env, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
-        for line in proc.stdout:
-            print(line.rstrip(), flush=True)
-            log.write(line)
-            log.flush()
-        code = proc.wait()
+    # Never block on a pipe kept open by a hung descendant.
+    # Independent wall-clock limit, including startup, steps and cleanup.
+    timed_out = False
+    log_path = directory / "benchmark.log"
+    with log_path.open("wb") as log:
+        proc = subprocess.Popen(command, cwd=ROOT, env=env, stdout=log,
+                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        deadline = time.monotonic() + 420
+        try:
+            with log_path.open("rb") as reader:
+                while proc.poll() is None:
+                    chunk = reader.read()
+                    if chunk:
+                        print(chunk.decode("utf-8", "replace"), end="", flush=True)
+                    if time.monotonic() >= deadline:
+                        timed_out = True
+                        print("TRIAL WATCHDOG: 420 s elapsed; stopping owned process tree", flush=True)
+                        stop_trial_tree(proc)
+                        break
+                    time.sleep(.5)
+                tail = reader.read()
+                if tail:
+                    print(tail.decode("utf-8", "replace"), end="", flush=True)
+        finally:
+            if proc.poll() is None:
+                stop_trial_tree(proc)
+        code = proc.wait(timeout=10)
     for log in game_root.rglob("*"):
-        if log.is_file() and log.name in ("process.log","debug.log","debug.log.prev","crash.log","episodes.jsonl"):
+        if log.is_file() and log.name in ("process.log","debug.log","debug.log.prev","crash.log","episodes.jsonl","ai-startup.log"):
             destination = directory / "game-logs" / log.relative_to(game_root)
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(log, destination)
@@ -119,12 +155,12 @@ def run_trial(exe, root, name, profile, source, hidden, count, steps):
             print("PROFILE", profile_dir, "entries", sorted(p.name for p in profile_dir.iterdir()), flush=True)
     files = sorted((directory / "runs").glob("*/summary.json"))
     summaries = json.loads(files[-1].read_text(encoding="utf-8")) if files else []
-    result = dict(status="passed" if code == 0 else "failed", exit_code=code,
-                  summaries=summaries)
+    result = dict(status="passed" if code == 0 and not timed_out else "failed",
+                  exit_code=code, watchdog_timeout=timed_out, summaries=summaries)
     if code:
         # Only known local text diagnostics, no frames, no saved-world data.
         for log in sorted(directory.rglob("*")):
-            if log.is_file() and log.name in ("process.log","debug.log","errors.jsonl","crash.log","episodes.jsonl"):
+            if log.is_file() and log.name in ("process.log","debug.log","errors.jsonl","crash.log","episodes.jsonl","ai-startup.log"):
                 try:
                     with log.open("rb") as f:
                         f.seek(max(0,log.stat().st_size-16000))

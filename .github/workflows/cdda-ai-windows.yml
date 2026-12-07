@@ -133,6 +133,7 @@ jobs:
             build/ai-smoke-report/**/benchmark.log
             build/ai-smoke-report/ordinary.log
             build/ai-smoke-report/**/debug.log
+            build/ai-smoke-report/**/ai-startup.log
             !build/ai-smoke-report/**/save/**
           if-no-files-found: warn
           retention-days: 3
