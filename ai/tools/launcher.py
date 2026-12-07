@@ -18,6 +18,9 @@ def main():
     userdir = tk.StringVar(value="")
     ai_enabled = tk.BooleanVar(value=True)
     ai_control = tk.BooleanVar(value=True)
+    offscreen = tk.BooleanVar(value=False)
+    fixed_layout = tk.BooleanVar(value=True)
+    sound = tk.BooleanVar(value=False)
     auto_episode = tk.BooleanVar(value=True)
     auto_restart = tk.BooleanVar(value=True)
     fixed_seed = tk.BooleanVar(value=False)
@@ -60,8 +63,16 @@ def main():
                 source = "human" if frame_source.get() == "Обычная графика" else "ascii"
                 args.extend(["--ai-port", str(p), "--userdir", str(directory),
                              "--ai-frame-source", source])
+                if offscreen.get() and not (ai_control.get() and auto_episode.get() and fixed_layout.get()):
+                    raise ValueError("Скрытый режим требует AI-управления, автоэпизода и фиксированной компоновки.")
                 if ai_control.get():
                     args.append("--ai-control")
+                    if offscreen.get():
+                        args.append("--ai-offscreen")
+                    if fixed_layout.get():
+                        args.append("--ai-fixed-layout")
+                    if not sound.get():
+                        args.append("--ai-no-sound")
                     if auto_episode.get():
                         profile = Path(profile_path.get()).expanduser().resolve(strict=True)
                         if not profile.is_file():
@@ -132,6 +143,9 @@ def main():
 
     ttk.Button(window, text="Копировать", command=copy_token).grid(row=14, column=2, padx=8)
     ttk.Label(window, textvariable=status, wraplength=560).grid(row=15, column=0, columnspan=3, padx=8, pady=12)
+    ttk.Checkbutton(window, text="Без видимого окна", variable=offscreen).grid(row=16, column=1, sticky="w")
+    ttk.Checkbutton(window, text="Фиксированная компоновка", variable=fixed_layout).grid(row=17, column=1, sticky="w")
+    ttk.Checkbutton(window, text="Воспроизводить звук", variable=sound).grid(row=18, column=1, sticky="w")
     window.mainloop()
 
 

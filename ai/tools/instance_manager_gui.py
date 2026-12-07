@@ -49,11 +49,11 @@ def main():
             config.set(p)
     ttk.Button(top, text="Browse", command=browse).pack(side="left")
     ttk.Label(root, textvariable=summary).pack(fill="x")
-    columns = ("port", "pid", "state", "cpu", "ram", "steps", "episodes", "rate", "age", "restarts")
+    columns = ("port", "pid", "state", "window", "cpu", "ram", "steps", "episodes", "rate", "age", "restarts")
     table = ttk.Treeview(root, columns=columns, show="headings", selectmode="browse", height=7)
     for col, label, width in zip(columns,
-            ("Port", "PID", "State", "CPU %", "RAM MiB", "Steps", "Episodes", "Avg step/s", "Game age s", "Restarts"),
-            (65, 75, 150, 70, 90, 75, 80, 90, 100, 75)):
+            ("Port", "PID", "State", "Window", "CPU %", "RAM MiB", "Steps", "Episodes", "Avg step/s", "Game age s", "Restarts"),
+            (65, 75, 150, 75, 70, 90, 75, 80, 90, 100, 75)):
         table.heading(col, text=label)
         table.column(col, width=width, anchor="center")
     table.pack(fill="both", expand=True, padx=6)
@@ -131,7 +131,11 @@ def main():
         for r in rows:
             iid = str(r["index"])
             state = r["state"] if r["state"] != "running" else (r.get("bridge_phase") or "running")
-            values = (r["port"], r["pid"], state, fmt(r.get("cpu_percent"),1),
+            visible = r.get("window_visible")
+            window_state = ("Pending" if r.get("window_pending") else
+                            "Error" if r.get("window_error") else
+                            "—" if visible is None else "Visible" if visible else "Hidden")
+            values = (r["port"], r["pid"], state, window_state, fmt(r.get("cpu_percent"),1),
                       fmt(None if r.get("rss_bytes") is None else r["rss_bytes"]/1048576),
                       r.get("steps",0), r.get("episodes",0), fmt(r.get("steps_per_sec"),1),
                       fmt(r.get("character_seconds")), r["restarts"])
@@ -159,6 +163,12 @@ def main():
         running = False
         if manager is not None:
             submit("pause", lambda: [manager.vector_env.call_at(i,"pause") for i in range(manager.vector_env.num_envs)])
+
+    def visibility(show):
+        i = selected()
+        if manager is not None and i is not None:
+            command = "show_window" if show else "hide_window"
+            submit(command, lambda: manager.vector_env.call_at(i, command))
 
     def recover(force):
         nonlocal running
@@ -247,6 +257,10 @@ def main():
         ("Recover selected", lambda: recover(False)), ("Restart selected", lambda: recover(True)),
         ("Stop all", stop_button)]:
         ttk.Button(buttons,text=label,command=fn).pack(side="left")
+    window_buttons = ttk.Frame(root, padding=6)
+    window_buttons.pack(fill="x")
+    ttk.Button(window_buttons, text="Show selected window", command=lambda: visibility(True)).pack(side="left")
+    ttk.Button(window_buttons, text="Hide selected window", command=lambda: visibility(False)).pack(side="left")
     ttk.Checkbutton(buttons,text="Preview",variable=live,
                     state="normal" if Image else "disabled").pack(side="left")
 

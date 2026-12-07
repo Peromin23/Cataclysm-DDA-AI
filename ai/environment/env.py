@@ -4,6 +4,7 @@ import json
 import math
 import operator
 import os
+import time
 from pathlib import Path
 
 import numpy as np
@@ -119,6 +120,26 @@ class CDDAEnv:
 
     def resume(self):
         return self._command("resume")
+
+    def _set_window(self, visible):
+        """Operator command, not an action. Wait for SDL game-thread acknowledgement."""
+        command = "show_window" if visible else "hide_window"
+        header = self._command(command)
+        deadline = time.monotonic() + 10
+        while header.get("window_pending"):
+            if time.monotonic() >= deadline:
+                raise TimeoutError("SDL window change pending; check status before retry")
+            time.sleep(.05)
+            header = self.status()
+        if header.get("window_error") or header.get("window_visible") is not visible:
+            raise BridgeError("Window change failed: " + str(header))
+        return header
+
+    def show_window(self):
+        return self._set_window(True)
+
+    def hide_window(self):
+        return self._set_window(False)
 
     def _check(self, header, pixels):
         if (header.get("status") != "completed" or pixels is None

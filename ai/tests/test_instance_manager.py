@@ -114,6 +114,9 @@ class ManagerTests(unittest.TestCase):
             for i, (args, kwargs) in enumerate(self.calls):
                 self.assertIn(str(12345+i),args)
                 self.assertIn("--ai-keep-worlds",args)
+                self.assertIn("--ai-offscreen",args)
+                self.assertIn("--ai-fixed-layout",args)
+                self.assertIn("--ai-no-sound",args)
                 self.assertFalse(kwargs["shell"])
                 self.assertNotIn(kwargs["env"]["CDDA_AI_TOKEN"],args)
             _,_,_,_, old = vec.step([1,2])
@@ -139,6 +142,15 @@ class ManagerTests(unittest.TestCase):
             self.assertEqual(now[1]["step_id"],3)
             self.assertEqual(len(m.snapshot()),2)
         self.assertTrue(all(p.poll() is not None for p in self.processes))
+
+    def test_visible_launch_and_sound(self):
+        with self.manager(offscreen=False, fixed_layout=True, sound=True):
+            for args, _ in self.calls:
+                self.assertNotIn("--ai-offscreen", args)
+                self.assertIn("--ai-fixed-layout", args)
+                self.assertNotIn("--ai-no-sound", args)
+        with self.assertRaises(ValueError):
+            self.manager(offscreen=True, fixed_layout=False)
 
     def test_disabled_restart_and_forced_recovery(self):
         with self.manager(restart_on_crash=False) as m:

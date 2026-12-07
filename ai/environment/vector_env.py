@@ -115,7 +115,7 @@ class VectorCDDAEnv:
         return self._batch("heartbeat", {i: () for i in range(self.num_envs)})
 
     def call_at(self, index, command):
-        if command not in ("heartbeat", "status", "reconnect", "pause", "resume", "render"):
+        if command not in ("heartbeat", "status", "reconnect", "pause", "resume", "render", "show_window", "hide_window"):
             raise ValueError("Unsupported operator command")
         i = self._index(index)
         return self._batch(command, {i: ()})[i]

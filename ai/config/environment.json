@@ -25,5 +25,8 @@
     "restart_on_unresponsive": false,
     "unresponsive_heartbeats": 3,
     "stop_timeout_sec": 5,
-    "reward_config": "ai/config/rewards.json"
+    "reward_config": "ai/config/rewards.json",
+    "offscreen": true,
+    "fixed_layout": true,
+    "sound": false
 }

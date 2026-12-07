@@ -40,9 +40,11 @@ def load_config(config, root=ROOT):
     if c["base_port"] + c["instance_count"] - 1 > 65535:
         raise ValueError("Port range exceeds 65535")
     for key in ("auto_episode", "auto_restart_episode", "restart_on_crash",
-                "keep_worlds", "restart_on_unresponsive"):
+                "keep_worlds", "restart_on_unresponsive", "offscreen", "fixed_layout", "sound"):
         if type(c[key]) is not bool:
             raise ValueError(f"Invalid {key}")
+    if c["offscreen"] and not c["fixed_layout"]:
+        raise ValueError("Offscreen mode requires fixed_layout")
     if not c["auto_episode"]:
         raise ValueError("InstanceManager requires managed episodes")
     if c["frame_source"] not in ("ascii", "human"):
@@ -168,13 +170,26 @@ class ManagedEnv(CDDAEnv):
         self.bridge_status = self.heartbeat()
         return self.bridge_status
 
+    def show_window(self):
+        self._drain_heartbeat()
+        self.bridge_status = super().show_window()
+        return self.bridge_status
+
+    def hide_window(self):
+        self._drain_heartbeat()
+        self.bridge_status = super().hide_window()
+        return self.bridge_status
+
     def metrics(self):
         return dict(steps=self.steps, episodes=self.episodes,
                     mean_action_sec=self.action_seconds / max(1, self.steps),
                     steps_per_sec=self.steps / max(0.001, time.monotonic() - self.started),
                     game_seconds=self.game_seconds, character_seconds=self.character_seconds,
                     bridge_phase=self.bridge_status.get("phase"),
-                    bridge_mode=self.bridge_status.get("mode"))
+                    bridge_mode=self.bridge_status.get("mode"),
+                    window_visible=self.bridge_status.get("window_visible"),
+                    window_pending=self.bridge_status.get("window_pending"),
+                    window_error=self.bridge_status.get("window_error"))
 
 
 class ManagedVector:
@@ -282,6 +297,12 @@ class InstanceManager:
                 "--userdir", str(directory), "--ai-frame-source", c["frame_source"],
                 "--ai-control", "--ai-auto-episode",
                 "--ai-character-profile", str(c["character_profile"])]
+        if c["offscreen"]:
+            args.append("--ai-offscreen")
+        if c["fixed_layout"]:
+            args.append("--ai-fixed-layout")
+        if not c["sound"]:
+            args.append("--ai-no-sound")
         if not c["auto_restart_episode"]:
             args.append("--ai-no-restart")
         if c["keep_worlds"]:
