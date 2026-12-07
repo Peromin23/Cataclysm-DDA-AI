@@ -74,7 +74,7 @@ json error( const char *code ) {
 }
 
 json describe( const result &r ) {
-    return { { "status", "completed" }, { "episode_id", r.request.episode },
+    json header = { { "status", "completed" }, { "episode_id", r.request.episode },
         { "step_id", r.request.step }, { "action_id", r.request.action },
         { "reward", r.data.reward }, { "terminated", r.data.terminated },
         { "truncated", r.data.truncated }, { "frame_width", frame_width },
@@ -83,6 +83,10 @@ json describe( const result &r ) {
         { "info", { { "game_elapsed_seconds", r.data.elapsed_seconds },
                     { "reward_breakdown", r.data.breakdown }, { "reason", r.data.reason },
                     { "input_source", r.request.step == 0 ? "initial" : "ai" } } } };
+    if( r.data.seed ) {
+        header["info"]["seed"] = *r.data.seed;
+    }
+    return header;
 }
 
 bool receive_part( void *socket, std::string &out, bool &more ) {
