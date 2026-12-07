@@ -69,6 +69,7 @@
 #include "ai_bridge/bridge.h"
 #include "ai_bridge/game_binding.h"
 #include "ai_bridge/native_map_capture.h"
+#include "ai_bridge/ui_replay.h"
 #include "ai_bridge/transport.h"
 #endif
 #if defined(MACOSX) || defined(__CYGWIN__)
@@ -291,6 +292,7 @@ struct cli_opts {
     bool disable_ascii_art = false;
     int ai_port = 0;
     std::string ai_dump_map;
+    std::string ai_dump_ui;
 };
 
 cli_opts parse_commandline( int argc, const char **argv )
@@ -325,6 +327,16 @@ cli_opts parse_commandline( int argc, const char **argv )
                 1,
                 [&result]( int, const char **params ) -> int {
                     result.ai_dump_map = params[0];
+                    return 1;
+                }
+            },
+            {
+                "--ai-dump-ui", "<bmp file>",
+                "Write experimental native ASCII and ImGui UI replay diagnostics",
+                section_default,
+                1,
+                [&result]( int, const char **params ) -> int {
+                    result.ai_dump_ui = params[0];
                     return 1;
                 }
             },
@@ -1017,6 +1029,7 @@ int main( int argc, const char *argv[] )
         }
     }
     cdda_ai::configure_native_map_dump( std::filesystem::u8path( cli.ai_dump_map ) );
+    cdda_ai::configure_ui_replay( std::filesystem::u8path( cli.ai_dump_ui ) );
     cdda_ai::game_binding ai_binding( ai.get() );
     run_game_loop( cli, ai.get() );
     if( ai ) {
@@ -1024,7 +1037,7 @@ int main( int argc, const char *argv[] )
     }
     ai_transport.reset();
 #else
-    if( cli.ai_port != 0 || !cli.ai_dump_map.empty() ) {
+    if( cli.ai_port != 0 || !cli.ai_dump_map.empty() || !cli.ai_dump_ui.empty() ) {
         popup( "AI Bridge is not built. Use CMake CDDA_AI_BRIDGE=ON." );
         return EXIT_FAILURE;
     }
