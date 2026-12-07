@@ -238,6 +238,9 @@ void transport::run( std::uint16_t port, const std::string &token,
                         } else if( op == "observe" ) {
                             frame = mailbox_.observe();
                             header = frame ? describe( *frame ) : error( "not_ready" );
+                        } else if( ( op == "pause" || op == "resume" || op == "set_mode" ) &&
+                                   mailbox_.get_status().episode == 0 ) {
+                            header = error( "not_ready" );
                         } else if( op == "pause" ) {
                             mailbox_.pause();
                             header = snapshot( mailbox_ );
@@ -264,6 +267,7 @@ void transport::run( std::uint16_t port, const std::string &token,
             }
             // A disconnected or slow client must not block game execution.
             // Fail closed on a send error; a new session can recover the cached response.
+            header["instance_id"] = std::to_string( port );
             if( !send_response( socket, route, header, frame ) ) {
                 mailbox_.disconnect();
                 client.clear();
