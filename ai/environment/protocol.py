@@ -2,6 +2,7 @@
 import json
 import secrets
 import time
+import warnings
 import zmq
 
 
@@ -90,7 +91,7 @@ class BridgeClient:
             self._pending_reset = fields
         deadline = time.monotonic() + timeout
         while True:
-            header, frame = self.request("reset", **fields)
+            header, frame = self.receive() if self.outstanding else self.request("reset", **fields)
             state = header.get("status")
             if header.get("request_id") != fields["request_id"]:
                 raise BridgeError(f"Unmatched reset response: {header}")
@@ -140,6 +141,13 @@ class BridgeClient:
             if state == "completed":
                 if frame is None or header.get("action_id") != action_id:
                     raise BridgeError("Invalid completed response")
+                if header.get("terminated") and header.get("auto_restart"):
+                    try:
+                        self.acknowledge_terminal(header)
+                    except (BridgeError, zmq.ZMQError) as exc:
+                        # Do not lose the already-received terminal transition.
+                        # The pending ID is available for reset() to retry.
+                        warnings.warn(f"Automatic reset acknowledgment failed: {exc}", RuntimeWarning)
                 return header, frame
             if state not in ("accepted", "in_progress"):
                 raise BridgeError(str(header))
