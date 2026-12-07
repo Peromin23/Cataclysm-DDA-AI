@@ -26,6 +26,6 @@
 
 Будущие опции: фиксированные учебные карты и curriculum (поиск предмета, еда/вода, противники, выживание), долгосрочная память, обучение на демонстрациях, shared memory. Не обязательны для первой рабочей среды.
 
-Уточнение текущего этапа: составной ASCII replay и human fallback написаны, доступ к текущим кадрам разблокирован через frame даже при ready=false; полнота UI не является условием отправки. Проверка реальных пикселей оставлена оператору на стороне агента. Новые SDL и wire тесты добавлены, не запущены. Input Controller добавлен; Episode Manager добавлен, следующий этап — Python FIFO/Gymnasium-адаптер, Instance Manager и Reward System.
+Уточнение текущего этапа: составной ASCII replay и human fallback написаны, доступ к текущим кадрам разблокирован через frame даже при ready=false; полнота UI не является условием отправки. Проверка реальных пикселей оставлена оператору на стороне агента. Новые SDL и wire тесты добавлены, не запущены. Input Controller добавлен; Episode Manager добавлен, Python FIFO/Gymnasium-адаптер реализован; далее Instance Manager и Reward System.
 
 Python API: [PYTHON_ENVIRONMENT.md](PYTHON_ENVIRONMENT.md). Следующий этап — Instance Manager, затем Reward System. Gymnasium seed API ограничен wire v0; реальные SDL/ZeroMQ интеграционные испытания ещё открыты.

@@ -60,7 +60,7 @@ terminated — естественное завершение (смерть, в �
 
 ## Текущая версия wire v0
 
-В каждом JSON запросе обязательно поле token, выдаваемое launcher (CDDA_AI_TOKEN). Первый запрос hello. Пример команды содержит поля command, token, episode_id, step_id, action_id; первый шаг = 1, наблюдение reset = 0. instance_id в ответе — строка порта. Ответы accepted/in_progress не содержат кадра; повторять точно тот же step до completed. Completed и observe содержат JSON status=completed и RGB24. Реализованы status, heartbeat, observe, step, pause/resume, set_mode(manual), disconnect на уровне моста. Экспериментальный игровой ввод и action manifest/hash реализованы; managed reset реализован; reward_events и Gymnasium-обёртка пока не готовы. При ready=false реальные шаги запрещены. Низкоуровневый Python клиент: ai/environment/protocol.py. Синхронный step скрывает polling.
+В каждом JSON запросе обязательно поле token, выдаваемое launcher (CDDA_AI_TOKEN). Первый запрос hello. Пример команды содержит поля command, token, episode_id, step_id, action_id; первый шаг = 1, наблюдение reset = 0. instance_id в ответе — строка порта. Ответы accepted/in_progress не содержат кадра; повторять точно тот же step до completed. Completed и observe содержат JSON status=completed и RGB24. Реализованы status, heartbeat, observe, step, pause/resume, set_mode(manual), disconnect на уровне моста. Экспериментальный игровой ввод и action manifest/hash реализованы; managed reset реализован; reward_events пока не готовы; Python FIFO и опциональный Gymnasium-адаптер реализованы (см. PYTHON_ENVIRONMENT.md). При ready=false реальные шаги запрещены. Низкоуровневый Python клиент: ai/environment/protocol.py. Синхронный step скрывает polling.
 
 ## Визуальный профиль
 

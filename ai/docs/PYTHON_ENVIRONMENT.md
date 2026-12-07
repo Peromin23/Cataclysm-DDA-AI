@@ -86,3 +86,17 @@ Tests: python ai/tests/test_python_environment.py.
 Existing wire harness test remains separate. These tests use independent
 fake bridge responses and mocked transport; they do not prove SDL rendering,
 real world generation, or actual game input.
+
+Random-action smoke test (requires an actual built game, not PPO):
+
+```sh
+python ai/tools/random_agent.py --port 15001 --steps 100
+```
+
+Verification: 11 independent Python unit tests passed using NumPy 2.3.5 and
+pyzmq 27.1.0, with mocked responses and a synthetic 136-action manifest in
+the test runtime. The six tested Python source/test files were verified
+against repository Git blob SHAs. The canonical repository manifest was
+separately verified: 136 actions, fnv1a32:6f2d43bb. No full checkout or actual
+SDL game was available; Gymnasium/GUI and actual C++ transport integration
+remain unverified on the target machine.
