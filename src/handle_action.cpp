@@ -1,4 +1,7 @@
 #include "game.h" // IWYU pragma: associated
+#if defined(CDDA_AI_BRIDGE)
+#include "ai_bridge/native_map_capture.h"
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -284,6 +287,13 @@ input_context game::get_player_input( std::string &action )
     tilecontext->set_draw_cache_dirty();
 #endif
 
+#if defined(CDDA_AI_BRIDGE)
+    // Main gameplay decision boundary. Diagnostic does not consume input or
+    // change the human tile renderer. It is not a full agent observation.
+    if( uquit != QUIT_WATCH && !u.is_dead_state() ) {
+        cdda_ai::maybe_dump_native_map( *this, here );
+    }
+#endif
     user_turn current_turn;
 
     if( get_option<bool>( "ANIMATIONS" ) ) {
