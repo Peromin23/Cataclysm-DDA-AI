@@ -56,6 +56,12 @@ struct reply {
     std::shared_ptr<const result> value = nullptr;
 };
 
+struct reset_reply {
+    std::string status;
+    std::shared_ptr<const result> value;
+    std::string error;
+};
+
 struct status {
     phase stage;
     mode control;
@@ -74,6 +80,81 @@ struct status {
 class bridge
 {
     public:
+        void configure_episodes( bool enabled, bool automatic ) {
+            std::lock_guard<std::mutex> lock( mutex_ );
+            managed_ = enabled;
+            automatic_ = enabled && automatic;
+        }
+        bool auto_restart() const {
+            std::lock_guard<std::mutex> lock( mutex_ );
+            return automatic_;
+        }
+        bool managed_episodes() const {
+            std::lock_guard<std::mutex> lock( mutex_ );
+            return managed_;
+        }
+        reset_reply request_reset( std::string id, std::uint64_t episode ) {
+            std::lock_guard<std::mutex> lock( mutex_ );
+            if( !managed_ || stage_ == phase::stopping ) {
+                return { "not_available", nullptr, {} };
+            }
+            if( id.empty() || id.size() > 64 ) {
+                return { "invalid_request", nullptr, {} };
+            }
+            if( id == reset_id_ ) {
+                if( episode != reset_episode_ ) {
+                    return { "conflicting_reset", nullptr, {} };
+                }
+                if( reset_result_ ) {
+                    return { "completed", reset_result_, {} };
+                }
+                if( !reset_error_.empty() ) {
+                    return { "error", nullptr, reset_error_ };
+                }
+                return { "in_progress", nullptr, {} };
+            }
+            if( reset_pending_ || reset_generating_ ) {
+                return { "busy", nullptr, {} };
+            }
+            if( episode != episode_ ) {
+                return { "wrong_episode", nullptr, {} };
+            }
+            reset_id_ = std::move( id );
+            reset_episode_ = episode;
+            reset_result_.reset();
+            reset_error_.clear();
+            reset_pending_ = true;
+            pending_.reset();
+            ready_ = false;
+            changed_.notify_all();
+            return { "accepted", nullptr, {} };
+        }
+        bool reset_requested() const {
+            std::lock_guard<std::mutex> lock( mutex_ );
+            return reset_pending_;
+        }
+        bool take_reset() {
+            std::lock_guard<std::mutex> lock( mutex_ );
+            if( !reset_pending_ ) {
+                return false;
+            }
+            reset_pending_ = false;
+            reset_generating_ = true;
+            // Keep the terminal result until the new initial observation.
+            return true;
+        }
+        void generation_failed( std::string message ) {
+            std::lock_guard<std::mutex> lock( mutex_ );
+            reset_generating_ = false;
+            reset_error_ = std::move( message );
+            ready_ = world_ = false;
+            changed_.notify_all();
+        }
+        std::string generation_error() const {
+            std::lock_guard<std::mutex> lock( mutex_ );
+            return reset_error_;
+        }
+
         void world_loaded( bool loaded ) {
             std::lock_guard<std::mutex> lock( mutex_ );
             world_ = loaded;
@@ -105,10 +186,18 @@ class bridge
             auto next = std::make_shared<const result>( result{
                 { next_episode, 0, 0 }, std::move( initial )
             } );
+            if( latest_ && ( latest_->data.terminated || latest_->data.truncated ) ) {
+                previous_terminal_ = latest_;
+            }
             episode_ = next_episode;
             next_step_ = 1;
             actions_ = actions;
             latest_ = std::move( next );
+            if( reset_generating_ ) {
+                reset_result_ = latest_;
+                reset_generating_ = false;
+            }
+            reset_error_.clear();
             ready_ = world_ = true;
             manual_requested_ = false;
             control_ = mode::ai;
@@ -159,6 +248,9 @@ class bridge
                 return { outcome::not_ready };
             }
             if( cmd.episode != episode_ ) {
+                if( previous_terminal_ && cmd.same( previous_terminal_->request ) && cmd.step != 0 ) {
+                    return { outcome::completed, previous_terminal_ };
+                }
                 return { outcome::wrong_episode };
             }
             // Only a retry of the SAME numbered request is deduplicated.
@@ -174,7 +266,7 @@ class bridge
                 }
                 return { outcome::wrong_step };
             }
-            if( !ready_ ) {
+            if( !ready_ || reset_pending_ || reset_generating_ ) {
                 return { outcome::not_ready };
             }
             if( control_ == mode::paused ) {
@@ -199,7 +291,7 @@ class bridge
         std::optional<command> take() {
             std::lock_guard<std::mutex> lock( mutex_ );
             if( stage_ != phase::wait_action || !ready_ || !connected_ ||
-                control_ != mode::ai || manual_requested_ || !pending_ || active_ ) {
+                control_ != mode::ai || manual_requested_ || reset_pending_ || !pending_ || active_ ) {
                 return std::nullopt;
             }
             active_ = pending_;
@@ -274,7 +366,10 @@ class bridge
             if( !active_ || !cmd.same( *active_ ) || stage_ == phase::stopping ) {
                 throw std::logic_error( "no matching active step" );
             }
-            if( manual_requested_ && !obs.terminated ) {
+            if( reset_pending_ && !obs.terminated ) {
+                obs.truncated = true;
+                obs.reason = "reset";
+            } else if( manual_requested_ && !obs.terminated ) {
                 obs.truncated = true;
                 obs.reason = "manual_override";
             }
@@ -400,6 +495,15 @@ class bridge
         bool world_ = false;
         bool ready_ = false;
         bool manual_requested_ = false;
+        bool managed_ = false;
+        bool automatic_ = false;
+        bool reset_pending_ = false;
+        bool reset_generating_ = false;
+        std::string reset_id_;
+        std::uint64_t reset_episode_ = 0;
+        std::string reset_error_;
+        std::shared_ptr<const result> reset_result_;
+        std::shared_ptr<const result> previous_terminal_;
         std::uint64_t episode_ = 0;
         std::uint64_t next_step_ = 1;
         std::uint32_t actions_ = 0;
