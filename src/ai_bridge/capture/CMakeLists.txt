@@ -1,0 +1,15 @@
+# Standalone backend: reusable by the game and by SDL-only tests.
+# It deliberately does not depend on ZeroMQ or the human renderer.
+if(NOT TARGET SDL3::SDL3 AND NOT TARGET SDL3::SDL3-static AND NOT TARGET SDL3::SDL3-shared)
+    find_package(SDL3 3.4.0 CONFIG REQUIRED)
+endif()
+add_library(cdda_ai_capture STATIC ../frame_capture.cpp)
+target_compile_features(cdda_ai_capture PUBLIC cxx_std_17)
+target_include_directories(cdda_ai_capture PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
+if(TARGET SDL3::SDL3)
+    target_link_libraries(cdda_ai_capture PUBLIC SDL3::SDL3)
+elseif(TARGET SDL3::SDL3-static)
+    target_link_libraries(cdda_ai_capture PUBLIC SDL3::SDL3-static)
+else()
+    target_link_libraries(cdda_ai_capture PUBLIC SDL3::SDL3-shared)
+endif()
