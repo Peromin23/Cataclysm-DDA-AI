@@ -1,6 +1,6 @@
-# AI Bridge — алгоритм v0 (предложение на согласование)
+# AI Bridge — алгоритм v0
 
-Дата: 2026-12-07. Код не реализован. Этот документ детализирует ARCHITECTURE.md и API.md; после согласования уточнения станут частью контракта.
+Дата: 2026-12-07. Алгоритм согласован с уточнениями: порт задаётся в графическом launcher перед запуском; одинаковые клавиши на разных шагах выполняются независимо. Реализован первый слой моста; игровые адаптеры и полная проверка SDL ещё впереди.
 
 ## Назначение
 
@@ -51,4 +51,64 @@ AI: только авторизованные виртуальные игров�
 
 Тесты: выключенный bridge сохраняет поведение CDDA; один step выдаёт ровно один input_event; меню без игрового времени закрывает step; повтор не выдаёт клавишу; служебный опрос не блокирует активность; отсутствие step не продвигает calendar; pause/status остаются доступны; ручной ввод не загрязняет rollout; death финализируется перед очисткой; invalid request не меняет мир; два экземпляра независимы; disconnect/reconnect не дублирует действие; окно остаётся отзывчивым.
 
-Открытые вопросы: одобрение машины состояний и политики polling; схема паузы и ручного перехвата; формат ошибок/retry; транспорт и сборка; покрытие прямого SDL/ImGui ввода; терминальная отрисовка. Отдельно согласовать Frame Capture, Input Controller, Episode Manager, Reward System.
+Открытые вопросы реализации: сборка на целевой Windows, SDL/ImGui decision/service_poll hooks, терминальная отрисовка, полный action manifest, горячие клавиши и поведение игровой симуляции при паузе. Отдельно согласовать Frame Capture, Input Controller, Episode Manager, Reward System.
+
+
+## Реализация первого слоя
+
+Файлы: src/ai_bridge/bridge.h (потокобезопасная машина состояний, очередь ровно одной команды, immutable observation, кэш последнего завершённого шага), transport.h/.cpp (ZeroMQ ROUTER, worker thread), CMakeLists.txt. В src/main.cpp добавлены --ai-port и уведомления о загрузке/выгрузке мира. src/CMakeLists.txt подключает модуль только при CDDA_AI_BRIDGE=ON и TILES=ON. Обычная сборка не требует новых зависимостей.
+
+Текущее ядро проверяет episode_id, step_id и action_id, хранит одну команду и последний результат. Две одинаковые клавиши с step_id 1240 и 1241 выдаются игре по отдельности. Повтор step_id 1240 с прежним action_id возвращает последний сохранённый результат, пока он в кэше. Запрос того же номера с другой клавишей — conflicting_step; более старый номер после вытеснения из кэша — wrong_step. Кэш ограничен одним ответом. При disconnect требуется явный resume. Ручной перехват активного шага помечает переход truncated, а при перехвате между шагами сегмент останавливается на последнем кадре; тренер должен закрыть сегмент, не меняя уже выданный ответ.
+
+Транспорт v0: JSON запрос DEALER -> ROUTER, JSON ответ и (только для completed/observe) отдельная бинарная часть RGB24. На уровне wire сервер сразу отвечает accepted/in_progress, а клиент опрашивает тот же step каждые 20 мс; Python BridgeClient.step() скрывает опрос и возвращает завершённый переход. Управляющие запросы не блокируются самим игровым шагом. Lease 30 секунд: любой авторизованный запрос обновляет lease. Один клиент на endpoint. После потери lease новый hello устанавливает связь; pause сохраняется до resume. В случае тайм-аута отдельного запроса сначала получить его ответ или переподключиться после истечения lease, затем повторить те же номера. Не увеличивать step_id до completed. Токен генерируется launcher заново при каждом запуске. При ручном CLI-запуске также требуется свежий CDDA_AI_TOKEN (32–256 символов). instance_id пока равен строке порта; уникальность процесса обеспечивается свежим токеном.
+
+**Важно:** в настоящей CDDA пока не подключены begin_episode/take/finish к реальным decision boundaries. Игра остаётся под обычным ручным управлением, сервер сообщает ready=false и not_ready на попытки ввода/управления. Нет поддельных кадров или фиктивных наград. PAUSE/MANUAL здесь реализованы на уровне mailbox; физические горячие клавиши, остановка симуляции и безопасный SDL/ImGui input gate — дальнейшая интеграция. reset/close/set_mode(ai) пока возвращают not_implemented. Не считать текущую сборку готовой средой PPO.
+
+## Сборка и запуск
+
+Сначала подготовить обычную сборку CDDA по doc/c++/COMPILING-CMAKE.md. Для включения моста нужны development-пакеты libzmq и nlohmann-json (например, соответствующие порты vcpkg), Threads и desktop SDL tiles. К существующей команде конфигурации CMake добавить:
+
+```sh
+-DTILES=ON -DCDDA_AI_BRIDGE=ON
+```
+
+Сборка через другие способы (Makefile/MSVC project без CMake) пока не включает мост. Проверить копирование DLL зависимостей и запуск на Windows. Для GUI:
+
+```powershell
+python ai/tools/launcher.py
+```
+
+В launcher выбрать cataclysm-tiles.exe, включить AI Bridge, задать порт (1–65535), при необходимости отдельный userdir, нажать «Запустить игру». По умолчанию userdir = instances/<порт>. Скопировать токен последнего запуска для доверенного Python-клиента. Запускать каждый AI-процесс с отдельным портом и каталогом. Порт занят — bind завершается ошибкой, которую показывает CDDA. GUI launcher внешний; CLI остаётся доступен.
+
+```powershell
+$env:CDDA_AI_TOKEN = (python -c "import secrets; print(secrets.token_hex(32))")
+.\cataclysm-tiles.exe --ai-port 15001 --userdir instances/15001
+```
+
+Проверить сеть:
+```powershell
+python -m pip install -r ai/requirements-bridge.txt
+python ai/tools/test_bridge.py --port 15001
+```
+
+Ожидается ответ hello/status: protocol_version=0, world_loaded зависит от загрузки мира, ready=false до подключения игровых провайдеров. Скрипт запросит токен, если его нет в окружении.
+
+## Тестирование
+
+Независимый тест ядра, без CDDA и ZeroMQ:
+```sh
+cmake -S ai/tests -B build/ai-tests
+cmake --build build/ai-tests --config Release
+ctest --test-dir build/ai-tests -C Release --output-on-failure
+```
+
+Проверено: точные версии bridge.h и test_bridge.cpp из GitHub (сверены git blob SHA) скомпилированы g++ C++17 с -Wall -Wextra -Wpedantic -Werror -pthread; тест завершился успешно. Проверяются одинаковые клавиши с разными номерами, повтор до/во время/после выполнения, конфликт/старые номера, пауза при disconnect, resume, manual truncation, смерть и независимость экземпляров.
+
+Сетевой тест с отдельным синтетическим harness (не игровая сборка):
+```sh
+cmake -S ai/tests -B build/ai-wire -DBRIDGE_TRANSPORT_TEST=ON
+cmake --build build/ai-wire --config Release
+python ai/tests/test_protocol.py /path/to/bridge_harness
+```
+
+На Windows у multi-config генератора обычно build/ai-wire/Release/bridge_harness.exe. Сетевой тест добавлен, но не запускался в текущей среде: отсутствуют C++ development headers libzmq/nlohmann-json. Полная сборка игры и работа GUI на Windows также пока не проверены.
