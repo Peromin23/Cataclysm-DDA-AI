@@ -1,4 +1,7 @@
 #include "ui_manager.h"
+#if defined(CDDA_AI_BRIDGE)
+#include "ai_bridge/ui_replay.h"
+#endif
 
 #include <functional>
 #include <iterator>
@@ -92,6 +95,9 @@ ui_adaptor::~ui_adaptor()
     if( is_shutting_down ) {
         return;
     }
+#if defined(CDDA_AI_BRIDGE)
+    cdda_ai::ui_replay_remove_owner( this );
+#endif
     if( is_debug_message_ui ) {
         cata_assert( showing_debug_message );
         showing_debug_message = false;
@@ -392,6 +398,12 @@ void ui_adaptor::redraw_invalidated( )
     int buf_h = 0;
     get_display_buffer_dims( &buf_w, &buf_h );
 #endif
+#if defined(CDDA_AI_BRIDGE)
+    const bool ai_replay_root = !redraw_in_progress;
+    if( !ai_replay_root ) {
+        cdda_ai::ui_replay_abort();
+    }
+#endif
     // This boolean is needed when a debug error is thrown inside redraw_invalidated
     if( !imgui_frame_started ) {
 #if defined(TILES)
@@ -446,6 +458,15 @@ void ui_adaptor::redraw_invalidated( )
         auto first_enabled = first == ui_stack.rend() ? ui_stack.begin() : std::prev( first.base() );
         ui_stack_t *ui_stack_orig = &ui_stack;
 
+#if defined(CDDA_AI_BRIDGE)
+        if( ai_replay_root && cdda_ai::ui_replay_enabled() ) {
+            std::vector<cdda_ai::ui_layer_cache::owner> owners;
+            for( auto it = first_enabled; it != ui_stack_orig->end(); ++it ) {
+                owners.push_back( reinterpret_cast<cdda_ai::ui_layer_cache::owner>( &it->get() ) );
+            }
+            cdda_ai::ui_replay_begin( owners, buf_w, buf_h );
+        }
+#endif
         // Apply deferred resizing.
         bool needs_resize = false;
         for( auto it = first_enabled; !needs_resize && it != ui_stack_orig->end(); ++it ) {
@@ -499,7 +520,13 @@ void ui_adaptor::redraw_invalidated( )
                 if( ui.invalidated || ui.is_imgui ) {
                     if( ui.redraw_cb ) {
                         ui.default_cursor();
+#if defined(CDDA_AI_BRIDGE)
+                        cdda_ai::ui_replay_begin_owner( &ui );
+#endif
                         ui.redraw_cb( ui );
+#if defined(CDDA_AI_BRIDGE)
+                        cdda_ai::ui_replay_end_owner();
+#endif
                         if( ui.cursor_type == cursor::last ) {
                             ui.record_term_cursor();
                             cata_assert( ui.cursor_type != cursor::last );
