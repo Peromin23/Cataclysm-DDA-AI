@@ -7567,6 +7567,7 @@ input_event input_manager::get_input_event( const keyboard_mode preferred_keyboa
         } else {
             const uint32_t manual_start = GetTicks();
             bool boundary_done = false;
+            cdda_ai::frame_wait_watchdog frame_watchdog;
             for( ;; ) {
                 cdda_ai::check_managed_reset();
                 CheckMessages();
@@ -7587,6 +7588,17 @@ input_event input_manager::get_input_event( const keyboard_mode preferred_keyboa
                         previous_frame = pixels;
                         boundary_done = true;
                     }
+                }
+                if( frame_watchdog.expired( session.needs_boundary( *ai ) && !boundary_done ) ) {
+                    const std::string error = std::string( "Fresh frame timeout (15 s): " ) +
+                                              std::string( selected_ai_profile() );
+                    if( ai->managed_episodes() ) {
+                        throw std::runtime_error( error );
+                    }
+                    // Ordinary manually created world: release AI ownership.
+                    session.end_world( *ai );
+                    ai->generation_failed( error, true );
+                    DebugLog( D_ERROR, D_MAIN ) << error;
                 }
                 if( session.owns_input( *ai ) || session.paused( *ai ) ||
                     session.needs_boundary( *ai ) ) {

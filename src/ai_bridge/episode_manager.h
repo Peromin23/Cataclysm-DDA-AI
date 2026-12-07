@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <stdexcept>
 
 namespace cdda_ai
 {
@@ -24,7 +25,13 @@ struct episode_options {
 };
 
 // Only the game thread owns these functions and world objects.
-void run_managed_episodes( bridge &b, const episode_options &options );
+bool run_managed_episodes( bridge &b, const episode_options &options );
+// Only true on the game thread while setting up a managed world.
+bool managed_generation_active() noexcept;
+struct managed_generation_failure : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+void fail_managed_generation( const std::string &message );
 bool managed_world_active() noexcept;
 bool managed_keep_worlds() noexcept;
 struct reset_world_signal {};

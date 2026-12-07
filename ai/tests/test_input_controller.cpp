@@ -15,6 +15,15 @@ auto pixels( std::uint8_t value ) {
     return std::make_shared<const std::vector<std::uint8_t>>( frame_bytes, value );
 }
 int main() {
+    frame_wait_watchdog watchdog;
+    using namespace std::chrono;
+    const auto t = frame_wait_watchdog::clock::time_point{};
+    check( !watchdog.expired( false, t ), "idle has no watchdog" );
+    check( !watchdog.expired( true, t ), "first missing frame" );
+    check( !watchdog.expired( true, t + seconds( 14 ) ), "retry allowed" );
+    check( watchdog.expired( true, t + seconds( 15 ) ), "frame retry bounded" );
+    check( !watchdog.expired( false, t + seconds( 16 ) ), "clear after frame or manual" );
+    check( !watchdog.expired( true, t + seconds( 100 ) ), "new boundary new timeout" );
     check( action_keys.size() == 136, "manifest size" );
     check( action_manifest_version == 1, "manifest version" );
     check( action_at( 0 )->name == "SPACE", "first action" );

@@ -170,6 +170,14 @@ class bridge
             active_.reset();
             changed_.notify_all();
         }
+        void set_generation_stage( std::string value ) {
+            std::lock_guard<std::mutex> lock( mutex_ );
+            generation_stage_ = std::move( value );
+        }
+        std::string generation_stage() const {
+            std::lock_guard<std::mutex> lock( mutex_ );
+            return generation_stage_;
+        }
         std::string generation_error() const {
             std::lock_guard<std::mutex> lock( mutex_ );
             return reset_error_;
@@ -226,6 +234,7 @@ class bridge
                 reset_generating_ = false;
             }
             reset_error_.clear();
+            generation_stage_ = "ready";
             ready_ = world_ = true;
             manual_requested_ = false;
             control_ = mode::ai;
@@ -550,6 +559,7 @@ class bridge
         std::string reset_id_;
         std::uint64_t reset_episode_ = 0;
         std::string reset_error_;
+        std::string generation_stage_;
         std::shared_ptr<const result> reset_result_;
         std::shared_ptr<const result> previous_terminal_;
         std::shared_ptr<const result> terminal_notice_;

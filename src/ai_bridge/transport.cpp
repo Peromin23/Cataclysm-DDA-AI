@@ -63,7 +63,7 @@ json snapshot( bridge &b ) {
         { "world_loaded", s.world_loaded }, { "ready", s.ready },
         { "episode_id", s.episode }, { "next_step_id", s.next_step },
         { "auto_restart", b.auto_restart() }, { "managed_episodes", b.managed_episodes() },
-        { "generation_error", b.generation_error() }, { "action_count", s.action_count }, { "action_manifest_version", action_manifest_version },
+        { "generation_error", b.generation_error() }, { "generation_stage", b.generation_stage() }, { "action_count", s.action_count }, { "action_manifest_version", action_manifest_version },
         { "action_manifest_hash", std::string( action_manifest_hash ) },
         { "in_flight", s.in_flight },
         { "window_control", w.supported }, { "window_visible", w.visible },
@@ -274,6 +274,12 @@ void transport::run( std::uint16_t port, const std::string &token,
                                 header = r.value ? describe( *r.value ) : error( name( r.code ) );
                                 header["episode_id"] = cmd.episode;
                                 header["step_id"] = cmd.step;
+                                if( !r.value && r.code == outcome::not_ready ) {
+                                    const auto failure = mailbox_.generation_error();
+                                    if( !failure.empty() ) {
+                                        header["generation_error"] = failure;
+                                    }
+                                }
                             }
                         } else if( op == "observe" ) {
                             const auto result = mailbox_.observe();

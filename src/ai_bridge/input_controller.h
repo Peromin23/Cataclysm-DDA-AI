@@ -11,6 +11,25 @@
 
 namespace cdda_ai
 {
+// Times only a missing fresh frame, never normal idle/paused waits.
+class frame_wait_watchdog
+{
+    public:
+        using clock = std::chrono::steady_clock;
+        bool expired( bool waiting, clock::time_point now = clock::now() ) {
+            if( !waiting ) {
+                since_.reset();
+                return false;
+            }
+            if( !since_ ) {
+                since_ = now;
+            }
+            return now - *since_ >= std::chrono::seconds( 15 );
+        }
+    private:
+        std::optional<clock::time_point> since_;
+};
+
 // Explicit opt-in; regular bridge frame inspection remains manual.
 class input_session
 {

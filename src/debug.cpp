@@ -1,4 +1,8 @@
 #include "debug.h"
+#if defined(CDDA_AI_BRIDGE)
+#include "ai_bridge/episode_manager.h"
+#include <exception>
+#endif
 
 #include <cctype>
 // IWYU pragma: no_include <sys/errno.h>
@@ -540,6 +544,16 @@ void realDebugmsg( const char *filename, const char *line, const char *funcname,
     cata_assert( filename != nullptr );
     cata_assert( line != nullptr );
     cata_assert( funcname != nullptr );
+
+#if defined(CDDA_AI_BRIDGE)
+    // An unattended managed-world startup cannot acknowledge a debug popup.
+    // Preserve the message before backtrace/popup and abort the failed attempt.
+    if( !capturing && !test_mode && cdda_ai::managed_generation_active() &&
+        std::uncaught_exceptions() == 0 ) {
+        cdda_ai::fail_managed_generation( std::string( filename ) + ":" + line +
+                                          " [" + funcname + "] " + text );
+    }
+#endif
 
     if( capturing ) {
         captured += text;

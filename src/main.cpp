@@ -1200,7 +1200,11 @@ int main( int argc, const char *argv[] )
         options.seed = cli.ai_episode_seed;
         options.auto_restart = cli.ai_auto_restart;
         options.keep_worlds = cli.ai_keep_worlds;
-        cdda_ai::run_managed_episodes( *ai, options );
+        if( !cdda_ai::run_managed_episodes( *ai, options ) ) {
+            ai->stop();
+            ai_transport.reset();
+            return EXIT_FAILURE;
+        }
     } else {
         run_game_loop( cli, ai.get() );
     }

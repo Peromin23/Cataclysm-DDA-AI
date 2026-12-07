@@ -26,6 +26,9 @@
 #include <stdexcept>
 #include <utility>
 #include <vector>
+#include <chrono>
+#include <thread>
+#include <iostream>
 
 namespace cdda_ai
 {
@@ -44,6 +47,20 @@ using json = nlohmann::json;
 thread_local bool active_world = false;
 thread_local bool retain_world = false;
 thread_local bool reset_unwinding = false;
+thread_local bool generating_world = false;
+
+// Separate, explicitly flushed text trace survives a blocked UI or forced stop.
+void trace_stage( const std::string &message ) {
+    std::ofstream out( fs::u8path( PATH_INFO::user_dir() ) / "ai-startup.log",
+                       std::ios::app );
+    out << message << std::endl;
+}
+void generation_stage( const char *stage ) {
+    if( auto *b = current_game_bridge() ) {
+        b->set_generation_stage( stage );
+    }
+    trace_stage( stage );
+}
 
 character_profile load_profile( const fs::path &path )
 {
@@ -136,31 +153,55 @@ bool create_world( const episode_storage &storage, std::uint64_t number,
                    std::uint32_t seed, const character_profile &p )
 {
     // The usual CLI seed helper ignores zero; managed worlds support it.
+    generation_stage( "reserve_world" );
     rng_get_engine().seed( seed );
     storage.reserve( number );
     const std::string name = storage.name( number );
     if( world_generator->has_world( name ) ) {
         throw std::runtime_error( "generated world name collision" );
     }
+    generation_stage( "make_world" );
     WORLD *world = world_generator->make_new_world( name, std::vector<mod_id>{ mod_id( "dda" ) } );
     if( !world ) {
         return false;
     }
+    generation_stage( "save_world_options" );
     world->WORLD_OPTIONS["WORLD_END"].setValue( "keep" );
     if( !world->save() ) {
         return false;
     }
     world_generator->set_active_world( world );
     get_avatar() = avatar();
+    generation_stage( "load_world_data" );
     g->setup();
+    generation_stage( "create_character" );
     if( !get_avatar().create_ai_character( p.scenario, p.profession, p.name,
                                           p.str, p.dex, p.intelligence, p.per,
                                           p.age, p.height, p.male ) ) {
         throw std::invalid_argument( "invalid or unavailable scenario/profession/character profile" );
     }
-    return managed_game_start::start( *g );
+    generation_stage( "start_game" );
+    const bool started = managed_game_start::start( *g );
+    if( started ) {
+        generation_stage( "world_started" );
+    }
+    return started;
 }
 } // namespace
+
+bool managed_generation_active() noexcept
+{
+    return generating_world;
+}
+
+void fail_managed_generation( const std::string &message )
+{
+    const auto *b = current_game_bridge();
+    const std::string detail = "Managed world startup [" +
+                               ( b ? b->generation_stage() : std::string{} ) + "]: " + message;
+    trace_stage( detail );
+    throw managed_generation_failure( detail );
+}
 
 bool managed_world_active() noexcept
 {
@@ -183,18 +224,22 @@ void check_managed_reset()
     }
 }
 
-void run_managed_episodes( bridge &b, const episode_options &options )
+bool run_managed_episodes( bridge &b, const episode_options &options )
 {
     b.configure_episodes( true, options.auto_restart );
+    generating_world = true;
     try {
+        generation_stage( "load_character_profile" );
         const character_profile profile = load_profile( options.profile );
         std::random_device random;
+        generation_stage( "create_session_storage" );
         const episode_storage storage( fs::u8path( PATH_INFO::savedir() ), session_nonce( random ) );
         const fs::path journal = fs::u8path( PATH_INFO::user_dir() ) / "episodes.jsonl";
         // Isolate this process from all existing user saves, even when the
         // operator selects a userdir that already contains ordinary worlds.
         PATH_INFO::set_savedir( storage.root().generic_u8string() + "/" );
         world_generator->set_active_world( nullptr );
+        generation_stage( "initialize_world_factory" );
         world_generator->init();
         retain_world = options.keep_worlds;
         std::uint64_t number = 0;
@@ -207,11 +252,14 @@ void run_managed_episodes( bridge &b, const episode_options &options )
                 ++number;
                 seed = options.seed ? *options.seed : static_cast<std::uint32_t>( random() );
                 active_world = true;
+                generating_world = true;
                 try {
                     generated = create_world( storage, number, seed, profile );
                     if( !generated ) {
                         failure = "world generation or starting location failed";
                     }
+                } catch( const managed_generation_failure & ) {
+                    throw;
                 } catch( const std::invalid_argument &e ) {
                     failure = e.what();
                     // A broken profile is not cured by a different seed.
@@ -232,11 +280,13 @@ void run_managed_episodes( bridge &b, const episode_options &options )
                     { "error", failure } } );
             }
             if( !generated ) {
+                generating_world = false;
                 b.generation_failed( failure );
                 await_reset( b );
                 continue;
             }
 
+            generation_stage( "prepare_game_ui" );
             b.set_episode_seed( seed );
             append_record( journal, { { "session", storage.root().filename().u8string() },
                 { "event", "start" }, { "world", number }, { "seed", seed },
@@ -249,6 +299,8 @@ void run_managed_episodes( bridge &b, const episode_options &options )
                 get_event_bus().send<event_type::game_begin>( getVersionString() );
                 reset_unwinding = false;
                 game_input_session.begin_world( b );
+                generation_stage( "await_first_frame" );
+                generating_world = false;
                 try {
                     while( !g->do_turn() ) {}
                     const auto end = b.observe();
@@ -301,12 +353,14 @@ void run_managed_episodes( bridge &b, const episode_options &options )
         }
     } catch( const std::exception &e ) {
         active_world = false;
+        generating_world = false;
+        game_input_session.end_world( b );
+        trace_stage( std::string( "fatal: " ) + e.what() );
         b.generation_failed( e.what(), true );
-        // Retain data on fatal storage/configuration failure. Keep the
-        // endpoint responsive so the trainer can see the error.
-        for( ;; ) {
-            pump_episode_wait();
-        }
+        // The network thread can deliver the actual failure without UI pumping.
+        // Leave worlds intact. Do not stay in a fatal wait forever.
+        std::this_thread::sleep_for( std::chrono::seconds( 5 ) );
+        return false;
     }
 }
 } // namespace cdda_ai
