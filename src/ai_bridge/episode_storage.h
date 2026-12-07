@@ -5,6 +5,7 @@
 #include <string>
 #include <cstdint>
 #include <iterator>
+#include <utility>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
