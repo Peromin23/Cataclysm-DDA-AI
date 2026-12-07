@@ -44,6 +44,17 @@ class BridgeClient:
             raise BridgeError("Invalid RGB frame")
         return header, frame
 
+    def frame(self):
+        """Read the latest rendered RGB24 image; None until the first capture.
+        No step, reward or quality metadata. Does not advance the game.
+        """
+        header, pixels = self.request("frame")
+        if header.get("status") == "not_ready":
+            return None
+        if header.get("status") != "ok" or pixels is None:
+            raise BridgeError(str(header))
+        return pixels
+
     def step(self, episode_id, step_id, action_id, timeout=120):
         # Retransmit the exact numbered request while it is executing.
         # The next intentional press must use a NEW step_id.
