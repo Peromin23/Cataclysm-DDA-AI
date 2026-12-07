@@ -56,7 +56,7 @@ AI: только авторизованные виртуальные игров�
 
 ## Реализация первого слоя
 
-Файлы: src/ai_bridge/bridge.h (потокобезопасная машина состояний, очередь ровно одной команды, immutable observation, кэш последнего завершённого шага), transport.h/.cpp (ZeroMQ ROUTER, worker thread), CMakeLists.txt. В src/main.cpp добавлены --ai-port и уведомления о загрузке/выгрузке мира. src/CMakeLists.txt подключает модуль только при CDDA_AI_BRIDGE=ON и TILES=ON. Обычная сборка не требует новых зависимостей.
+Файлы: src/ai_bridge/bridge.h (потокобезопасная машина состояний, очередь ровно одной команды, immutable observation, кэш последнего завершённого шага, wait_for_action / wait_while_paused с condition_variable и callback для будущего SDL event pump), transport.h/.cpp (ZeroMQ ROUTER, worker thread), game_binding.h (доступ из главного игрового потока), CMakeLists.txt. В src/main.cpp добавлены --ai-port и уведомления о загрузке/выгрузке мира. src/CMakeLists.txt подключает модуль только при CDDA_AI_BRIDGE=ON и TILES=ON. Обычная сборка не требует новых зависимостей.
 
 Текущее ядро проверяет episode_id, step_id и action_id, хранит одну команду и последний результат. Две одинаковые клавиши с step_id 1240 и 1241 выдаются игре по отдельности. Повтор step_id 1240 с прежним action_id возвращает последний сохранённый результат, пока он в кэше. Запрос того же номера с другой клавишей — conflicting_step; более старый номер после вытеснения из кэша — wrong_step. Кэш ограничен одним ответом. При disconnect требуется явный resume. Ручной перехват активного шага помечает переход truncated, а при перехвате между шагами сегмент останавливается на последнем кадре; тренер должен закрыть сегмент, не меняя уже выданный ответ.
 
@@ -102,7 +102,7 @@ cmake --build build/ai-tests --config Release
 ctest --test-dir build/ai-tests -C Release --output-on-failure
 ```
 
-Проверено: точные версии bridge.h и test_bridge.cpp из GitHub (сверены git blob SHA) скомпилированы g++ C++17 с -Wall -Wextra -Wpedantic -Werror -pthread; тест завершился успешно. Проверяются одинаковые клавиши с разными номерами, повтор до/во время/после выполнения, конфликт/старые номера, пауза при disconnect, resume, manual truncation, смерть и независимость экземпляров.
+Проверено: точные версии bridge.h и test_bridge.cpp из GitHub (сверены git blob SHA) скомпилированы g++ C++17 с -Wall -Wextra -Wpedantic -Werror -pthread; тест завершился успешно. Проверяются одинаковые клавиши с разными номерами, повтор до/во время/после выполнения, конфликт/старые номера, пауза при disconnect, resume, manual truncation, смерть и независимость экземпляров. Также протестированы блокирующее ожидание решения, вызов callback, возобновление из другого потока и отмена ожидания оператором.
 
 Сетевой тест с отдельным синтетическим harness (не игровая сборка):
 ```sh
