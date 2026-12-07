@@ -66,12 +66,11 @@ void fill( SDL_Renderer &r, const SDL_FRect &rect, SDL_Color c )
 }
 } // namespace
 
-void place_native_ascii_window( ascii_scene &scene, const catacurses::window &window,
-                                int x, int y )
+ui_layer snapshot_native_ascii_window( const catacurses::window &window, ui_rect bounds )
 {
     const auto *win = window.get<cata_cursesport::WINDOW>();
     if( !win || win->width <= 0 || win->height <= 0 ||
-        win->width > ascii_scene::cols || win->height > ascii_scene::rows ) {
+        win->width > 1024 || win->height > 1024 ) {
         throw std::invalid_argument( "invalid native ASCII window" );
     }
     std::vector<ascii_cell> cells;
@@ -87,34 +86,43 @@ void place_native_ascii_window( ascii_scene &scene, const catacurses::window &wi
                                normalize_color( native.BG ), span } );
         }
     }
-    scene.place( x, y, win->width, win->height, cells );
+    return { bounds, win->width, win->height, std::move( cells ), true, {} };
 }
 
-void render_native_ascii_scene( SDL_Renderer &renderer, const ascii_scene &scene,
-                               const std::string &font_path )
+void place_native_ascii_window( ascii_scene &scene, const catacurses::window &window,
+                                int x, int y )
 {
-    constexpr int cw = capture_profile::cell_width;
-    constexpr int ch = capture_profile::cell_height;
+    const auto layer = snapshot_native_ascii_window( window, {} );
+    scene.place( x, y, layer.cols, layer.rows, layer.cells );
+}
+
+template<typename CellAt>
+static void render_cells( SDL_Renderer &renderer, int cols, int rows, ui_rect bounds,
+                          const std::string &font_path, CellAt cell_at )
+{
+    const float cw = bounds.w / cols;
+    const float ch = bounds.h / rows;
+    if( cw <= 0 || ch <= 0 ) { throw std::invalid_argument( "invalid projected cell size" ); }
     // TTF is initialized by CDDA. This font, its glyph surfaces and textures
     // belong exclusively to this render call/renderer.
     font_ptr font( TTF_OpenFont( font_path.c_str(), 16.0f ), &TTF_CloseFont );
     require( static_cast<bool>( font ), "open agent Unifont" );
     std::map<std::tuple<std::string, int>, glyph> glyphs;
     require( SDL_SetRenderDrawBlendMode( &renderer, SDL_BLENDMODE_NONE ), "ASCII blend mode" );
-    for( int y = 0; y < ascii_scene::rows; ++y ) {
-        for( int x = 0; x < ascii_scene::cols; ++x ) {
-            const auto &cell = scene.at( x, y );
-            const SDL_FRect cell_rect{ static_cast<float>( x * cw ),
-                                        static_cast<float>( y * ch ),
+    for( int y = 0; y < rows; ++y ) {
+        for( int x = 0; x < cols; ++x ) {
+            const auto &cell = cell_at( x, y );
+            const SDL_FRect cell_rect{ bounds.x + x * cw,
+                                        bounds.y + y * ch,
                                         static_cast<float>( cw ), static_cast<float>( ch ) };
             fill( renderer, cell_rect, palette[cell.bg] );
         }
     }
     // Draw glyphs after all backgrounds so wide UTF-8 characters are not
     // overwritten by the continuation cell. Never read or mutate touched flags.
-    for( int y = 0; y < ascii_scene::rows; ++y ) {
-        for( int x = 0; x < ascii_scene::cols; ++x ) {
-            const auto &cell = scene.at( x, y );
+    for( int y = 0; y < rows; ++y ) {
+        for( int x = 0; x < cols; ++x ) {
+            const auto &cell = cell_at( x, y );
             if( cell.text.empty() || cell.text == " " ) {
                 continue;
             }
@@ -142,8 +150,8 @@ void render_native_ascii_scene( SDL_Renderer &renderer, const ascii_scene &scene
                                           static_cast<float>( ch ) / g.height );
             const float width = g.width * scale;
             const float height = g.height * scale;
-            const SDL_FRect dst{ x * cw + ( cw * span - width ) / 2,
-                                 y * ch + ( ch - height ) / 2,
+            const SDL_FRect dst{ bounds.x + x * cw + ( cw * span - width ) / 2,
+                                 bounds.y + y * ch + ( ch - height ) / 2,
                                  width, height };
             require( SDL_RenderTexture( &renderer, g.texture.get(), nullptr, &dst ),
                      "draw agent glyph" );
@@ -151,5 +159,25 @@ void render_native_ascii_scene( SDL_Renderer &renderer, const ascii_scene &scene
     }
     // Textures can be destroyed on return only after queued draws complete.
     require( SDL_FlushRenderer( &renderer ), "flush agent glyph draws" );
+}
+void render_native_ascii_scene( SDL_Renderer &renderer, const ascii_scene &scene,
+                               const std::string &font_path )
+{
+    render_cells( renderer, ascii_scene::cols, ascii_scene::rows,
+                  { 0, 0, capture_profile::width, capture_profile::height }, font_path,
+                  [&]( int x, int y ) -> const ascii_cell & { return scene.at( x, y ); } );
+}
+
+void render_native_ascii_layer( SDL_Renderer &renderer, const ui_layer &layer,
+                                ui_rect bounds, const std::string &font_path )
+{
+    if( !layer.supported || layer.cols <= 0 || layer.rows <= 0 ||
+        layer.cells.size() != static_cast<std::size_t>( layer.cols ) * layer.rows ) {
+        throw std::invalid_argument( "invalid native UI layer" );
+    }
+    render_cells( renderer, layer.cols, layer.rows, bounds, font_path,
+                  [&]( int x, int y ) -> const ascii_cell & {
+        return layer.cells[static_cast<std::size_t>( y ) * layer.cols + x];
+    } );
 }
 } // namespace cdda_ai
