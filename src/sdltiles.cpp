@@ -7297,7 +7297,7 @@ static input_event dispatch_ai_key( std::uint32_t id, keyboard_mode preferred )
     if( !key ) {
         return input_event();
     }
-    const auto mode = actual_keyboard_mode( preferred );
+    const auto mode = input_manager::actual_keyboard_mode( preferred );
     input_event event( mode == keyboard_mode::keychar ? key->keychar : key->keycode,
                        mode == keyboard_mode::keychar ? input_event_t::keyboard_char :
                        input_event_t::keyboard_code );
@@ -7319,7 +7319,7 @@ static input_event dispatch_ai_key( std::uint32_t id, keyboard_mode preferred )
     local.key.scancode = ( key->keycode & 0x40000000 ) ?
                          static_cast<SDL_Scancode>( key->keycode & 0xffff ) :
                          SDL_GetScancodeFromKey( local.key.key, nullptr );
-    local.key.mod = key->shift ? KMOD_SHIFT : KMOD_NONE;
+    local.key.mod = key->shift ? KMOD_SHIFT : SDL_KMOD_NONE;
     local.key.down = true;
     local.key.repeat = false;
     imclient->process_input( &local, width, height, scaling_factor );
@@ -7333,7 +7333,7 @@ static input_event dispatch_ai_key( std::uint32_t id, keyboard_mode preferred )
     }
     local.type = SDL_EVENT_KEY_UP;
     local.key.down = false;
-    local.key.mod = KMOD_NONE;
+    local.key.mod = SDL_KMOD_NONE;
     imclient->process_input( &local, width, height, scaling_factor );
     return event;
 }
