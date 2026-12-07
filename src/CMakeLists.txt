@@ -47,6 +47,14 @@ add_custom_command(
         COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/version.cmake
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
+option(CDDA_AI_BRIDGE "Build experimental local AI bridge (SDL tiles only)" OFF)
+if (CDDA_AI_BRIDGE)
+    if (NOT TILES OR EMSCRIPTEN OR ANDROID)
+        message(FATAL_ERROR "CDDA_AI_BRIDGE requires a desktop TILES build")
+    endif()
+    add_subdirectory(ai_bridge)
+endif()
+
 # Build tiles version if requested
 if (TILES)
     add_library(
@@ -95,6 +103,10 @@ if (TILES)
     add_dependencies(cataclysm-tiles-common get_version)
 
     target_link_libraries(cataclysm-tiles PRIVATE cataclysm-tiles-common)
+    if (CDDA_AI_BRIDGE)
+        target_compile_definitions(cataclysm-tiles PRIVATE CDDA_AI_BRIDGE)
+        target_link_libraries(cataclysm-tiles PRIVATE cdda_ai_bridge)
+    endif()
     target_compile_definitions(cataclysm-tiles-common PUBLIC TILES )
     if(NOT "${CMAKE_EXPORT_COMPILE_COMMANDS}")
         target_precompile_headers(cataclysm-tiles-common PUBLIC
