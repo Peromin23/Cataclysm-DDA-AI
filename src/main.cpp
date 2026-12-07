@@ -17,6 +17,8 @@
 #include <exception>
 #include <functional>
 #include <filesystem>
+#include <cstdint>
+#include <optional>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -69,6 +71,7 @@
 #include "ai_bridge/bridge.h"
 #include "ai_bridge/game_binding.h"
 #include "ai_bridge/input_controller.h"
+#include "ai_bridge/episode_manager.h"
 #include "ai_bridge/native_map_capture.h"
 #include "ai_bridge/ui_replay.h"
 #include "ai_bridge/transport.h"
@@ -297,6 +300,11 @@ struct cli_opts {
     bool ai_fixed_layout = false;
     std::string ai_frame_source = "ascii";
     bool ai_control = false;
+    bool ai_auto_episode = false;
+    bool ai_auto_restart = true;
+    bool ai_keep_worlds = false;
+    std::string ai_character_profile;
+    std::optional<std::uint32_t> ai_episode_seed;
 };
 
 cli_opts parse_commandline( int argc, const char **argv )
@@ -376,6 +384,57 @@ cli_opts parse_commandline( int argc, const char **argv )
                 [&result]( int, const char ** ) -> int {
                     result.ai_control = true;
                     return 0;
+                }
+            },
+            {
+                "--ai-auto-episode", "",
+                "Create training worlds and characters automatically",
+                section_default, 0,
+                [&result]( int, const char ** ) -> int {
+                    result.ai_auto_episode = true;
+                    return 0;
+                }
+            },
+            {
+                "--ai-no-restart", "",
+                "Require explicit reset instead of automatic terminal acknowledgment",
+                section_default, 0,
+                [&result]( int, const char ** ) -> int {
+                    result.ai_auto_restart = false;
+                    return 0;
+                }
+            },
+            {
+                "--ai-keep-worlds", "",
+                "Retain completed managed training worlds",
+                section_default, 0,
+                [&result]( int, const char ** ) -> int {
+                    result.ai_keep_worlds = true;
+                    return 0;
+                }
+            },
+            {
+                "--ai-character-profile", "<json path>",
+                "Load managed character configuration",
+                section_default, 1,
+                [&result]( int, const char **params ) -> int {
+                    result.ai_character_profile = params[0];
+                    return 1;
+                }
+            },
+            {
+                "--ai-episode-seed", "<uint32>",
+                "Repeat the same numeric RNG seed on every managed world",
+                section_default, 1,
+                [&result]( int, const char **params ) -> int {
+                    const std::string value( params[0] );
+                    if( value.empty() || value.find_first_not_of( "0123456789" ) != std::string::npos ||
+                        value.size() > 10 || std::stoull( value ) > 4294967295ULL ) {
+                        std::cerr << "Invalid AI episode seed (0..4294967295).\n";
+                        std::exit( EXIT_FAILURE );
+                    }
+                    result.ai_episode_seed = static_cast<std::uint32_t>( std::stoull( value ) );
+                    return 1;
                 }
             },
             {
@@ -1056,6 +1115,10 @@ int main( int argc, const char *argv[] )
 #if defined(CDDA_AI_BRIDGE)
     std::unique_ptr<cdda_ai::bridge> ai;
     std::unique_ptr<cdda_ai::transport> ai_transport;
+    if( cli.ai_auto_episode && ( !cli.ai_control || cli.ai_port == 0 ) ) {
+        popup( "--ai-auto-episode requires --ai-port and --ai-control." );
+        return EXIT_FAILURE;
+    }
     if( cli.ai_control && cli.ai_port == 0 ) {
         popup( "--ai-control requires --ai-port." );
         return EXIT_FAILURE;
@@ -1077,13 +1140,23 @@ int main( int argc, const char *argv[] )
                                      cdda_ai::frame_source::human : cdda_ai::frame_source::ascii );
     cdda_ai::game_binding ai_binding( ai.get() );
     cdda_ai::game_input_session.configure( cli.ai_control );
-    run_game_loop( cli, ai.get() );
+    if( cli.ai_auto_episode ) {
+        cdda_ai::episode_options options;
+        options.profile = std::filesystem::u8path( cli.ai_character_profile );
+        options.seed = cli.ai_episode_seed;
+        options.auto_restart = cli.ai_auto_restart;
+        options.keep_worlds = cli.ai_keep_worlds;
+        cdda_ai::run_managed_episodes( *ai, options );
+    } else {
+        run_game_loop( cli, ai.get() );
+    }
     if( ai ) {
         ai->stop();
     }
     ai_transport.reset();
 #else
-    if( cli.ai_port != 0 || !cli.ai_dump_map.empty() || !cli.ai_dump_ui.empty() || cli.ai_fixed_layout || cli.ai_control ) {
+    if( cli.ai_port != 0 || !cli.ai_dump_map.empty() || !cli.ai_dump_ui.empty() || cli.ai_fixed_layout || cli.ai_control || cli.ai_auto_episode || cli.ai_episode_seed ||
+        !cli.ai_character_profile.empty() || cli.ai_keep_worlds || !cli.ai_auto_restart ) {
         popup( "AI Bridge is not built. Use CMake CDDA_AI_BRIDGE=ON." );
         return EXIT_FAILURE;
     }
