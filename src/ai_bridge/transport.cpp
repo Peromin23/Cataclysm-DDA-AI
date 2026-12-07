@@ -75,6 +75,7 @@ json describe( const result &r ) {
         { "reward", r.data.reward }, { "terminated", r.data.terminated },
         { "truncated", r.data.truncated }, { "frame_width", frame_width },
         { "frame_height", frame_height }, { "frame_format", "RGB24" },
+        { "capture_profile_id", r.data.capture_profile_id },
         { "info", { { "game_elapsed_seconds", r.data.elapsed_seconds },
                     { "reward_breakdown", r.data.breakdown }, { "reason", r.data.reason },
                     { "input_source", r.request.step == 0 ? "initial" : "ai" } } } };
