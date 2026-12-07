@@ -2492,6 +2492,11 @@ std::pair<tripoint_rel_ms, tripoint_rel_ms> game::mouse_edge_scrolling( input_co
         const int speed,
         const tripoint_rel_ms &last, bool iso )
 {
+#if defined(CDDA_AI_BRIDGE)
+    if( cdda_ai::agent_controls_game() ) {
+        return { tripoint_rel_ms::zero, last };
+    }
+#endif
     const int rate = get_option<int>( "EDGE_SCROLL" );
     std::pair<tripoint_rel_ms, tripoint_rel_ms> ret = std::make_pair( tripoint_rel_ms::zero, last );
     if( rate == -1 ) {
