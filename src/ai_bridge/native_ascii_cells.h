@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include "ui_replay_types.h"
 
 struct SDL_Renderer;
 namespace catacurses
@@ -11,6 +12,10 @@ class window;
 namespace cdda_ai
 {
 class ascii_scene;
+
+ui_layer snapshot_native_ascii_window( const catacurses::window &window, ui_rect bounds );
+void render_native_ascii_layer( SDL_Renderer &renderer, const ui_layer &layer,
+                                ui_rect projected_bounds, const std::string &font_path );
 
 // Snapshot a native cell window into explicit *agent* coordinates.
 // Does not refresh it or consult the human viewport/renderer.
