@@ -4,6 +4,8 @@
 
 #include "../avatar.h"
 #include "../calendar.h"
+#include "../cata_path.h"
+#include "../memory_fast.h"
 #include "../event.h"
 #include "../event_bus.h"
 #include "../game.h"
@@ -271,7 +273,7 @@ void run_managed_episodes( bridge &b, const episode_options &options )
         }
     } catch( const std::exception &e ) {
         active_world = false;
-        b.generation_failed( e.what() );
+        b.generation_failed( e.what(), true );
         // Retain data on fatal storage/configuration failure. Keep the
         // endpoint responsive so the trainer can see the error.
         for( ;; ) {
