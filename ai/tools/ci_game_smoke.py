@@ -1,0 +1,163 @@
+"""Bounded Windows integration trials using an already built game distribution.
+
+Run only owned local processes, preserve text/CSV/JSON diagnostics, never
+save frames. This does not certify interactive UI or GPU performance.
+"""
+import argparse
+import ctypes
+from ctypes import wintypes
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+import traceback
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def write_json(path, data):
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False, default=str) + "\n",
+                    encoding="utf-8")
+
+
+def visible_windows(pid):
+    if os.name != "nt":
+        return None
+    user32 = ctypes.windll.user32
+    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    windows = []
+    @callback_type
+    def callback(hwnd, _):
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid and user32.IsWindowVisible(hwnd):
+            title = ctypes.create_unicode_buffer(512)
+            user32.GetWindowTextW(hwnd, title, len(title))
+            windows.append(title.value)
+        return True
+    user32.EnumWindows(callback, 0)
+    return windows
+
+
+def ordinary_start(exe, output):
+    # No AI flags; private profile; bounded startup/observation.
+    # A visible window does not guarantee that the main menu loaded.
+    profile = output / "ordinary-profile"
+    profile.mkdir()
+    with (output / "ordinary.log").open("wb") as log:
+        proc = subprocess.Popen([str(exe), "--userdir", str(profile)],
+                                cwd=exe.parent, stdin=subprocess.DEVNULL,
+                                stdout=log, stderr=subprocess.STDOUT)
+        try:
+            deadline = time.monotonic() + 30
+            windows = []
+            while time.monotonic() < deadline and proc.poll() is None:
+                windows = visible_windows(proc.pid)
+                if windows:
+                    time.sleep(3)
+                    break
+                time.sleep(.5)
+            if proc.poll() is not None:
+                return dict(status="failed", exit_code=proc.returncode,
+                            note="Ordinary game exited during startup")
+            if not windows:
+                return dict(status="inconclusive", note="Process alive but no visible desktop window observed")
+            return dict(status="observed", windows=windows,
+                        note="Ordinary process alive and window observed; menu not verified")
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=10)
+
+
+def run_trial(exe, root, name, profile, source, hidden, count, steps):
+    directory = root / name
+    directory.mkdir()
+    config = json.loads((ROOT / "ai/config/environment.json").read_text(encoding="utf-8"))
+    config.update(executable=str(exe), keep_worlds=False, startup_timeout_sec=180,
+                  socket_timeout_ms=5000, step_timeout_sec=90)
+    path = directory / "config.json"
+    write_json(path, config)
+    command = [sys.executable, "-u", str(ROOT / "ai/tools/benchmark.py"),
+               "--config", str(path), "--output", str(directory / "runs"),
+               "--profile", profile, "--frame-source", source,
+               "--offscreen" if hidden else "--visible", "--instances", str(count),
+               "--steps", str(steps)]
+    print("TRIAL:", name, flush=True)
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+    # benchmark owns child game processes and its own timeouts.
+    # In a hard CI timeout the runner terminates the job process tree.
+    with (directory / "benchmark.log").open("w", encoding="utf-8") as log:
+        proc = subprocess.Popen(command, cwd=ROOT, env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+        for line in proc.stdout:
+            print(line.rstrip(), flush=True)
+            log.write(line)
+            log.flush()
+        code = proc.wait()
+    files = sorted((directory / "runs").glob("*/summary.json"))
+    summaries = json.loads(files[-1].read_text(encoding="utf-8")) if files else []
+    result = dict(status="passed" if code == 0 else "failed", exit_code=code,
+                  summaries=summaries)
+    write_json(directory / "result.json", result)
+    return result
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--exe", required=True, type=Path)
+    p.add_argument("--output", required=True, type=Path)
+    p.add_argument("--binary-commit", required=True)
+    args = p.parse_args()
+    exe = args.exe.resolve(strict=True)
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=False)
+    report = dict(binary_commit=args.binary_commit, binary_sha256=hashlib.sha256(exe.read_bytes()).hexdigest(),
+                  trials={}, limitations=["No physical GPU benchmark", "No external trained model",
+                                          "No frame files or screenshots"])
+    def save():
+        write_json(output / "ci-summary.json", report)
+    try:
+        try:
+            report["ordinary"] = ordinary_start(exe, output)
+        except Exception as exc:
+            report["ordinary"] = dict(status="failed", error=str(exc), traceback=traceback.format_exc())
+        print("ORDINARY:", report["ordinary"], flush=True)
+        save()
+        plan = [
+            ("visible-ascii-steps", "performance", "ascii", False, 1, 10),
+            ("visible-ascii-controls", "smoke", "ascii", False, 1, 10),
+            ("visible-human", "performance", "human", False, 1, 10),
+            ("hidden-ascii", "performance", "ascii", True, 1, 10),
+            ("hidden-human", "performance", "human", True, 1, 10),
+            ("four-instances", "performance", "ascii", True, 4, 10),
+            ("recovery", "recovery", "ascii", True, 2, 10),
+        ]
+        for name, profile, source, hidden, count, steps in plan:
+            # First validate the actual game; don't repeat long startup failures.
+            if name != plan[0][0] and report["trials"][plan[0][0]]["status"] != "passed":
+                report["trials"][name] = dict(status="skipped", reason="Initial real-game trial failed")
+            elif name in ("four-instances", "recovery") and report["trials"]["hidden-ascii"]["status"] != "passed":
+                report["trials"][name] = dict(status="skipped", reason="Hidden single-instance trial failed")
+            else:
+                try:
+                    report["trials"][name] = run_trial(exe, output, name, profile, source, hidden, count, steps)
+                except Exception as exc:
+                    report["trials"][name] = dict(status="failed", error=str(exc), traceback=traceback.format_exc())
+            save()
+    finally:
+        save()
+    print("CI SUMMARY:", output / "ci-summary.json", flush=True)
+    return int(report.get("ordinary", {}).get("status") == "failed" or
+               not report["trials"] or any(t["status"] != "passed" for t in report["trials"].values()))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

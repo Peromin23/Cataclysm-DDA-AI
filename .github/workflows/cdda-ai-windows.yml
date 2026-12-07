@@ -63,3 +63,67 @@ jobs:
           path: build/ai-install/
           if-no-files-found: error
           retention-days: 3
+
+  game-smoke:
+    # Reuse the verified binary; explicit marker keeps expensive tests opt-in.
+    if: github.ref == 'refs/heads/feature/ai-environment' && contains(github.event.head_commit.message, '[ai-smoke]')
+    runs-on: windows-2022
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Download successful Windows build
+        uses: actions/download-artifact@v4
+        with:
+          name: cdda-ai-windows-abe40dd5b583630f7abb5c0567e5c7cf9162c335
+          run-id: 47808123667
+          github-token: ${{ github.token }}
+          path: build/ai-install
+      - name: Install test dependencies
+        run: python -m pip install -r ai/requirements-environment.txt
+      - name: Run real game integration trials
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem build/ai-install -Recurse -Filter cataclysm-tiles.exe | Select-Object -First 1
+          if (-not $exe) { throw "Compiled executable not found" }
+          python -u ai/tools/ci_game_smoke.py --exe "$($exe.FullName)" --output build/ai-smoke-report --binary-commit abe40dd5b583630f7abb5c0567e5c7cf9162c335
+          exit $LASTEXITCODE
+      - name: Publish integration summary
+        if: always()
+        shell: pwsh
+        run: |
+          $p = "build/ai-smoke-report/ci-summary.json"
+          if (Test-Path $p) {
+            '### Real game integration' >> $env:GITHUB_STEP_SUMMARY
+            '~~~json' >> $env:GITHUB_STEP_SUMMARY
+            Get-Content $p | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            '~~~' >> $env:GITHUB_STEP_SUMMARY
+          }
+      - name: Upload diagnostics without save worlds or images
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cdda-ai-game-smoke-${{ github.sha }}
+          path: |
+            build/ai-smoke-report/ci-summary.json
+            build/ai-smoke-report/**/*.csv
+            build/ai-smoke-report/**/summary.json
+            build/ai-smoke-report/**/result.json
+            build/ai-smoke-report/**/errors.jsonl
+            build/ai-smoke-report/**/resources.jsonl
+            build/ai-smoke-report/**/episodes.jsonl
+            build/ai-smoke-report/**/report.html
+            build/ai-smoke-report/**/process.log
+            build/ai-smoke-report/**/benchmark.log
+            build/ai-smoke-report/ordinary.log
+            build/ai-smoke-report/**/debug.log
+            !build/ai-smoke-report/**/save/**
+          if-no-files-found: warn
+          retention-days: 3

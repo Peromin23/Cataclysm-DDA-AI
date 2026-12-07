@@ -147,3 +147,15 @@ verification has been performed here. Full game integration remains an
 acceptance gate before training.
 
 Windows integration build 47801693430 successfully compiled and linked cataclysm-tiles.exe (including AI Bridge), then failed during CMake installation because data/help is no longer present in the repository. Removed that stale install entry, added installed data checks and an executable-only fallback artifact on packaging failure. A new complete build is required because the old runner was cleaned up. The executable-only artifact is not a standalone distribution. No real-game test has been performed yet.
+
+Windows build 47808123667 completed successfully and published the install archive
+for abe40dd5b583630f7abb5c0567e5c7cf9162c335. The same workflow has an opt-in
+[ai-smoke] job which downloads that exact artifact (available for 3 days) and
+runs real CDDA integration trials without rebuilding. The artifact reference
+must be updated for newer binaries/after expiry. The test job checks ordinary
+process/window startup, single visible ASCII steps, controls/reset/reconnect,
+human frames, both hidden sources, four slots and recovery, conditional on
+earlier readiness. It reports skipped and inconclusive checks explicitly.
+No frame files or world saves are uploaded. An ordinary visible window does
+not certify a working menu, and standard hosted runners cannot certify
+target GPU throughput or actual external model behavior.
