@@ -130,7 +130,7 @@ git fetch origin
 git tag ai-build-001 origin/feature/ai-environment
 git push origin ai-build-001
 ```
-Use a fresh tag for each build. This does not merge master. The job uses
+Use a fresh tag for each build. Alternatively, a push to feature/ai-environment whose head commit message contains [ai-build] explicitly requests one Windows build. Ordinary commits skip the heavy build job. This does not merge master. The job uses
 standard windows-2022, pinned vcpkg baseline from the project, builds
 CMake SDL AI-enabled Release, installs, checks the executable and uploads
 the install tree for 3 days on success. Maximum job duration 180 minutes.
