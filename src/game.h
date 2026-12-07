@@ -37,6 +37,13 @@
 #include "units_fwd.h"
 #include "weather.h"
 
+#if defined(CDDA_AI_BRIDGE)
+namespace cdda_ai
+{
+class managed_game_start;
+} // namespace cdda_ai
+#endif
+
 // The reference to the one and only game instance.
 class game;
 
@@ -185,6 +192,9 @@ class game
 {
         friend class editmap_ui;
         friend class main_menu;
+#if defined(CDDA_AI_BRIDGE)
+        friend class cdda_ai::managed_game_start;
+#endif
         friend class exosuit_interact;
         friend class swap_map;
         friend achievements_tracker &get_achievements();

@@ -29,6 +29,15 @@
 
 namespace cdda_ai
 {
+// Only the managed episode adapter may invoke the private game start path.
+class managed_game_start
+{
+    public:
+        static bool start( game &session ) {
+            return session.start_game();
+        }
+};
+
 namespace
 {
 using json = nlohmann::json;
@@ -150,7 +159,7 @@ bool create_world( const episode_storage &storage, std::uint64_t number,
                                           p.age, p.height, p.male ) ) {
         throw std::invalid_argument( "invalid or unavailable scenario/profession/character profile" );
     }
-    return g->start_game();
+    return managed_game_start::start( *g );
 }
 } // namespace
 
