@@ -36,6 +36,11 @@ bool has_undisplayed_messages();
 void display_messages();
 void display_messages( const catacurses::window &ipk_target, int left, int top, int right,
                        int bottom );
+#if defined(CDDA_AI_BRIDGE)
+// Independent, read-only message log for the agent scene. Does not mark
+// messages as seen or depend on the human log direction or last redraw.
+void draw_ascii_observation( const catacurses::window &target );
+#endif
 void serialize( JsonOut &json );
 void deserialize( const JsonObject &json );
 
