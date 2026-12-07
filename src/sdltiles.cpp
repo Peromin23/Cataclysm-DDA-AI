@@ -7331,10 +7331,9 @@ static input_event dispatch_ai_key( std::uint32_t id, keyboard_mode preferred )
         text.text.text = key->text.data();
         imclient->process_input( &text, width, height, scaling_factor );
     }
-    local.type = SDL_EVENT_KEY_UP;
-    local.key.down = false;
-    local.key.mod = SDL_KMOD_NONE;
-    imclient->process_input( &local, width, height, scaling_factor );
+    // CDDA disables ImGui's trickle queue. Sending KEY_UP immediately
+    // would erase this press before NewFrame. Clear it after one UI frame.
+    imclient->mark_ai_key_for_release();
     return event;
 }
 
