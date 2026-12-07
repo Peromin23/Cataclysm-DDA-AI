@@ -293,6 +293,7 @@ struct cli_opts {
     int ai_port = 0;
     std::string ai_dump_map;
     std::string ai_dump_ui;
+    bool ai_fixed_layout = false;
 };
 
 cli_opts parse_commandline( int argc, const char **argv )
@@ -338,6 +339,16 @@ cli_opts parse_commandline( int argc, const char **argv )
                 [&result]( int, const char **params ) -> int {
                     result.ai_dump_ui = params[0];
                     return 1;
+                }
+            },
+            {
+                "--ai-fixed-layout", "",
+                "Experimental fixed 80x40 logical layout for UI replay",
+                section_default,
+                0,
+                [&result]( int, const char ** ) -> int {
+                    result.ai_fixed_layout = true;
+                    return 0;
                 }
             },
             {
@@ -982,6 +993,9 @@ int main( int argc, const char *argv[] )
     MAP_SHARING::setDefaults();
 
     cli_opts cli = parse_commandline( argc, const_cast<const char **>( argv ) );
+#if defined(CDDA_AI_BRIDGE)
+    cdda_ai::configure_fixed_ui_layout( cli.ai_fixed_layout );
+#endif
 
     validate_directories();
     initialize_debugging();
@@ -1037,7 +1051,7 @@ int main( int argc, const char *argv[] )
     }
     ai_transport.reset();
 #else
-    if( cli.ai_port != 0 || !cli.ai_dump_map.empty() || !cli.ai_dump_ui.empty() ) {
+    if( cli.ai_port != 0 || !cli.ai_dump_map.empty() || !cli.ai_dump_ui.empty() || cli.ai_fixed_layout ) {
         popup( "AI Bridge is not built. Use CMake CDDA_AI_BRIDGE=ON." );
         return EXIT_FAILURE;
     }
