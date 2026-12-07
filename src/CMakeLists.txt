@@ -111,8 +111,9 @@ if (TILES)
         target_sources(cataclysm-tiles-common PRIVATE
             ai_bridge/native_map_capture.cpp
             ai_bridge/native_ascii_cells.cpp
-            ai_bridge/ui_replay.cpp)
-        target_link_libraries(cataclysm-tiles-common PUBLIC cdda_ai_capture)
+            ai_bridge/ui_replay.cpp
+            ai_bridge/episode_manager.cpp)
+        target_link_libraries(cataclysm-tiles-common PUBLIC cdda_ai_capture cdda_ai_bridge)
         target_include_directories(cataclysm-tiles-common PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     endif()
     target_compile_definitions(cataclysm-tiles-common PUBLIC TILES )
