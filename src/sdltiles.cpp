@@ -291,6 +291,14 @@ static SDL_Rect get_display_buffer_render_rect()
     if( b.x <= 0 || b.y <= 0 ) {
         return SDL_Rect{ 0, 0, 0, 0 };
     }
+#if defined(CDDA_AI_BRIDGE)
+    if( cdda_ai::fixed_ui_layout_enabled() ) {
+        // Physical window changes do not relayout the agent scene.
+        const double scale = std::min( static_cast<double>( d.x ) / b.x,
+                                       static_cast<double>( d.y ) / b.y );
+        return { 0, 0, static_cast<int>( b.x * scale ), static_cast<int>( b.y * scale ) };
+    }
+#endif
     const int scale = std::max( 1, std::min( d.x / b.x, d.y / b.y ) );
     return SDL_Rect{ 0, 0, b.x * scale, b.y * scale };
 }
@@ -713,6 +721,12 @@ static void WinCreate()
         TERMINAL_WIDTH = WindowWidth / fontwidth / scaling_factor;
         TERMINAL_HEIGHT = WindowHeight / fontheight / scaling_factor;
     }
+#if defined(CDDA_AI_BRIDGE)
+    if( cdda_ai::fixed_ui_layout_enabled() ) {
+        TERMINAL_WIDTH = cdda_ai::ascii_scene::cols;
+        TERMINAL_HEIGHT = cdda_ai::ascii_scene::rows;
+    }
+#endif
 #endif
     pixel_format = SDL_GetWindowPixelFormat( ::window.get() );
     throwErrorIf( pixel_format == SDL_PIXELFORMAT_UNKNOWN, "SDL_GetWindowPixelFormat failed" );
@@ -1294,6 +1308,18 @@ SDL_Point window_to_display_buffer_coords( SDL_Point window_pt )
         static_cast<int>( static_cast<int64_t>( window_pt.y - dstrect.y ) * buf_h / dstrect.h )
     };
 #else
+#if defined(CDDA_AI_BRIDGE)
+    if( cdda_ai::fixed_ui_layout_enabled() ) {
+        const SDL_Rect dst = get_display_buffer_render_rect();
+        const point drawable = compute_drawable_dims();
+        if( dst.w > 0 && dst.h > 0 && WindowWidth > 0 && WindowHeight > 0 ) {
+            const double x = static_cast<double>( window_pt.x ) * drawable.x / WindowWidth;
+            const double y = static_cast<double>( window_pt.y ) * drawable.y / WindowHeight;
+            return { static_cast<int>( ( x - dst.x ) * buf_w / dst.w ),
+                     static_cast<int>( ( y - dst.y ) * buf_h / dst.h ) };
+        }
+    }
+#endif
     // Use the SDL provided translation of scaling and casting for SDL3 builds
     if( renderer ) {
         float rx = 0.0f;
@@ -3878,7 +3904,13 @@ static bool draw_window( Font_Ptr &font, const catacurses::window &w, const poin
             const cursecell &cell = win->line[j].chars[i];
 
             const point draw( offset + point( i * font->width, j * font->height ) );
-            if( draw.x + font->width > WindowWidth || draw.y + font->height > WindowHeight ) {
+#if defined(CDDA_AI_BRIDGE)
+            const point clip_dims = cdda_ai::fixed_ui_layout_enabled() ?
+                                    compute_display_buffer_dims() : point( WindowWidth, WindowHeight );
+#else
+            const point clip_dims( WindowWidth, WindowHeight );
+#endif
+            if( draw.x + font->width > clip_dims.x || draw.y + font->height > clip_dims.y ) {
                 // Outside of the display area, would not render anyway
                 continue;
             }
@@ -4677,6 +4709,11 @@ static bool apply_resize_layout( int w, int h )
     WindowWidth = w;
     WindowHeight = h;
     refresh_drawable_dims();
+#if defined(CDDA_AI_BRIDGE)
+    if( cdda_ai::fixed_ui_layout_enabled() ) {
+        return false; // only the presentation rectangle changes
+    }
+#endif
 #if defined(__ANDROID__)
     ( void )logical_changed;
     const android_text_layout want = android_desired_layout();
@@ -6816,6 +6853,13 @@ static std::pair<float, float> get_display_scale( int display_index )
 static void init_term_size_and_scaling_factor()
 {
     scaling_factor = 1;
+#if defined(CDDA_AI_BRIDGE)
+    if( cdda_ai::fixed_ui_layout_enabled() ) {
+        TERMINAL_WIDTH = cdda_ai::ascii_scene::cols;
+        TERMINAL_HEIGHT = cdda_ai::ascii_scene::rows;
+        return;
+    }
+#endif
 #if defined(__ANDROID__)
     // WinCreate sizes the grid from the screen and the text size; start from the minimum
     point terminal( EVEN_MINIMUM_TERM_WIDTH, EVEN_MINIMUM_TERM_HEIGHT );
@@ -6941,6 +6985,17 @@ void catacurses::init_interface()
     fl.overmap_fontsize = get_option<int>( "OVERMAP_FONT_SIZE" );
     fl.overmap_fontwidth = get_option<int>( "OVERMAP_FONT_WIDTH" );
     fl.overmap_fontheight = get_option<int>( "OVERMAP_FONT_HEIGHT" );
+#if defined(CDDA_AI_BRIDGE)
+    if( cdda_ai::fixed_ui_layout_enabled() ) {
+        // Fixed logical UI source at 1280x960; the agent re-rasterizes at
+        // 640x480. Human terrain still uses its chosen graphical tileset.
+        fl.fontwidth = cdda_ai::fixed_source_cell_width;
+        fl.fontheight = cdda_ai::fixed_source_cell_height;
+        fl.fontsize = cdda_ai::fixed_source_cell_height;
+        fl.typeface = { font_config( PATH_INFO::fontdir() + "unifont.ttf" ) };
+        fl.gui_typeface = fl.typeface;
+    }
+#endif
     ::fontwidth = fl.fontwidth;
     ::fontheight = fl.fontheight;
 
