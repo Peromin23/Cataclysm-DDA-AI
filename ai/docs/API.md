@@ -61,3 +61,7 @@ terminated — естественное завершение (смерть, в �
 ## Текущая версия wire v0
 
 В каждом JSON запросе обязательно поле token, выдаваемое launcher (CDDA_AI_TOKEN). Первый запрос hello. Пример команды содержит поля command, token, episode_id, step_id, action_id; первый шаг = 1, наблюдение reset = 0. instance_id в ответе — строка порта. Ответы accepted/in_progress не содержат кадра; повторять точно тот же step до completed. Completed и observe содержат JSON status=completed и RGB24. Реализованы status, heartbeat, observe, step, pause/resume, set_mode(manual), disconnect на уровне моста. Полный reset, игровой ввод, reward_events, action manifest/hash и Gymnasium-обёртка пока не готовы. При ready=false реальные шаги запрещены. Низкоуровневый Python клиент: ai/environment/protocol.py. Синхронный step скрывает polling.
+
+## Визуальный профиль
+
+Completed/observe могут содержать capture_profile_id. При установленном нативном ASCII provider это cdda-ascii-rgb640x480-v1 (версия меняется при несовместимых визуальных изменениях). Пустой ID допустим для отдельного тестового harness, не для обучения на настоящей игре. См. FRAME_CAPTURE.md. Пока полный ASCII UI не подключён, реальная игра остаётся ready=false.
