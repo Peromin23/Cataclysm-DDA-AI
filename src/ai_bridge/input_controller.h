@@ -18,6 +18,7 @@ class input_session
         bool world() const { return world_; }
         std::uint64_t world_steps() const { return world_steps_; }
         void begin_world( bridge &b ) {
+            game_rewards.new_world();
             world_ = true;
             world_steps_ = 0;
             start_requested_ = enabled_;
@@ -71,7 +72,7 @@ class input_session
         // Only a new, real frame captured at this boundary may complete a
         // normal transition. The caller pumps the window while retrying.
         void boundary( bridge &b, const std::shared_ptr<const std::vector<std::uint8_t>> &pixels,
-                       double now, std::string_view profile ) {
+                       double now, std::string_view profile, const reward_snapshot *state = nullptr ) {
             if( !enabled_ || !world_ || !pixels ) {
                 return;
             }
@@ -80,14 +81,21 @@ class input_session
             obs.capture_profile_id = std::string( profile );
             if( active_ ) {
                 obs.elapsed_seconds = std::max( 0.0, now - started_ );
+                if( state ) {
+                    assign_reward( obs, game_rewards.finish( now, *state, false ) );
+                }
                 b.finish( *active_, std::move( obs ) );
                 active_.reset();
             } else if( start_requested_ ) {
+                if( state ) {
+                    game_rewards.begin( now, *state );
+                    assign_initial( obs, *state );
+                }
                 b.begin_episode( static_cast<std::uint32_t>( action_keys.size() ), std::move( obs ) );
                 start_requested_ = false;
             }
         }
-        std::optional<command> take( bridge &b, double now ) {
+        std::optional<command> take( bridge &b, double now, const reward_snapshot *state = nullptr ) {
             if( !owns_input( b ) || start_requested_ || active_ ) {
                 return std::nullopt;
             }
@@ -96,11 +104,14 @@ class input_session
                 active_ = cmd;
                 ++world_steps_;
                 started_ = now;
+                if( state ) {
+                    game_rewards.start( now, *state );
+                }
             }
             return cmd;
         }
         void terminal( bridge &b, const std::shared_ptr<const std::vector<std::uint8_t>> &pixels,
-                       double now, std::string_view profile, bool died ) {
+                       double now, std::string_view profile, bool died, const reward_snapshot *state = nullptr ) {
             if( active_ && pixels ) {
                 observation obs;
                 obs.rgb = *pixels;
@@ -109,6 +120,9 @@ class input_session
                 obs.terminated = died;
                 obs.truncated = !died;
                 obs.reason = died ? "death" : "world_exit";
+                if( state ) {
+                    assign_reward( obs, game_rewards.finish( now, *state, died ) );
+                }
                 b.finish( *active_, std::move( obs ) );
             } else if( pixels && b.managed_episodes() ) {
                 observation obs;
@@ -122,6 +136,22 @@ class input_session
             end_world( b );
         }
     private:
+        static void assign_initial( observation &obs, const reward_snapshot &s ) {
+            obs.reward_version = game_rewards.config().version;
+            for( std::size_t i = 0; i < need_names.size(); ++i ) {
+                obs.needs[need_names[i]] = s.needs[i];
+            }
+        }
+        static void assign_reward( observation &obs, reward_result result ) {
+            obs.reward = result.total;
+            obs.breakdown = std::move( result.breakdown );
+            obs.reward_details = std::move( result.details );
+            obs.reward_events = std::move( result.events );
+            obs.omitted_reward_events = result.omitted_events;
+            reward_snapshot s;
+            s.needs = result.needs;
+            assign_initial( obs, s );
+        }
         bool enabled_ = false;
         bool world_ = false;
         bool start_requested_ = false;

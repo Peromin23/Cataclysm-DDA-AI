@@ -1,0 +1,37 @@
+#pragma once
+#include "reward_system.h"
+#include <nlohmann/json.hpp>
+#include <fstream>
+#include <filesystem>
+
+namespace cdda_ai
+{
+inline reward_config read_reward_config( const std::filesystem::path &path ) {
+    reward_config c;
+    if( !path.empty() ) {
+        std::ifstream in( path );
+        if( !in ) {
+            throw std::runtime_error( "cannot open rewards.json" );
+        }
+        const auto j = nlohmann::json::parse( in );
+        c.version = j.at( "version" ).get<decltype( c.version )>();
+        c.weights = j.at( "weights" ).get<decltype( c.weights )>();
+        c.negative = j.at( "negative" ).get<decltype( c.negative )>();
+        c.change = j.at( "change" ).get<decltype( c.change )>();
+        c.hydration = j.at( "hydration" ).get<decltype( c.hydration )>();
+        c.nutrition = j.at( "nutrition" ).get<decltype( c.nutrition )>();
+        c.alertness = j.at( "alertness" ).get<decltype( c.alertness )>();
+        c.state_hour = j.at( "state_hour" ).get<decltype( c.state_hour )>();
+        c.survival_hour = j.at( "survival_hour" ).get<decltype( c.survival_hour )>();
+        c.day_bonus = j.at( "day_bonus" ).get<decltype( c.day_bonus )>();
+        c.damage = j.at( "damage" ).get<decltype( c.damage )>();
+        c.healing = j.at( "healing" ).get<decltype( c.healing )>();
+        c.death = j.at( "death" ).get<decltype( c.death )>();
+        c.practical = j.at( "practical" ).get<decltype( c.practical )>();
+        c.theoretical = j.at( "theoretical" ).get<decltype( c.theoretical )>();
+        c.blocked = j.at( "blocked" ).get<decltype( c.blocked )>();
+    }
+    c.validate();
+    return c;
+}
+} // namespace cdda_ai

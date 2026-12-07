@@ -83,6 +83,18 @@ json describe( const result &r ) {
         { "info", { { "game_elapsed_seconds", r.data.elapsed_seconds },
                     { "reward_breakdown", r.data.breakdown }, { "reason", r.data.reason },
                     { "input_source", r.request.step == 0 ? ( r.data.terminated || r.data.truncated ? "none" : "initial" ) : "ai" } } } };
+    if( !r.data.reward_version.empty() ) {
+        auto &info = header["info"];
+        info["reward_version"] = r.data.reward_version;
+        info["reward_details"] = r.data.reward_details;
+        info["needs"] = r.data.needs;
+        info["reward_events"] = json::array();
+        for( const auto &e : r.data.reward_events ) {
+            info["reward_events"].push_back( { { "type", e.type }, { "amount", e.amount },
+                { "game_seconds", e.game_seconds }, { "reward", e.reward } } );
+        }
+        info["omitted_reward_events"] = r.data.omitted_reward_events;
+    }
     if( r.data.seed ) {
         header["info"]["seed"] = *r.data.seed;
     }

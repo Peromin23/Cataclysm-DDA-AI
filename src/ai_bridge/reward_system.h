@@ -1,0 +1,234 @@
+#pragma once
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <map>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace cdda_ai
+{
+using need_values = std::array<double, 4>;
+using reward_curve = std::vector<std::pair<double, double>>;
+inline constexpr std::array<const char *, 4> need_names = {
+    "health", "hydration", "nutrition", "alertness"
+};
+struct reward_config {
+    std::string version = "reward-v1";
+    need_values weights = { .35, .30, .20, .15 };
+    need_values negative = { 3, 3.5, 5, 7 };
+    need_values change = { 0, .02, .02, .01 };
+    reward_curve hydration = { { 0, 100 }, { 80, 75 }, { 240, 50 }, { 600, 20 }, { 1200, 0 } };
+    reward_curve nutrition = { { 0, 0 }, { 25, 20 }, { 50, 50 }, { 80, 75 }, { 100, 100 } };
+    reward_curve alertness = { { 0, 100 }, { 191, 75 }, { 383, 50 }, { 575, 20 }, { 1000, 0 } };
+    double state_hour = 1, survival_hour = .5, day_bonus = 25;
+    double damage = -.5, healing = .1, death = -100, practical = 10, theoretical = 5, blocked = -.1;
+    void validate() const {
+        double sum = 0;
+        for( std::size_t i = 0; i < 4; ++i ) {
+            if( !std::isfinite( weights[i] ) || weights[i] < 0 ||
+                !std::isfinite( negative[i] ) || negative[i] < 0 ||
+                !std::isfinite( change[i] ) || change[i] < 0 ) {
+                throw std::invalid_argument( "invalid reward weights" );
+            }
+            sum += weights[i];
+        }
+        if( std::abs( sum - 1 ) > 1e-6 || version.empty() ) {
+            throw std::invalid_argument( "reward weights must sum to one; version required" );
+        }
+        for( const auto *curve : { &hydration, &nutrition, &alertness } ) {
+            if( curve->size() < 2 ) {
+                throw std::invalid_argument( "reward curve needs two points" );
+            }
+            for( std::size_t i = 0; i < curve->size(); ++i ) {
+                const auto p = ( *curve )[i];
+                if( !std::isfinite( p.first ) || !std::isfinite( p.second ) ||
+                    p.second < 0 || p.second > 100 || ( i && p.first <= ( *curve )[i-1].first ) ) {
+                    throw std::invalid_argument( "invalid reward curve" );
+                }
+            }
+        }
+        for( double x : { state_hour, survival_hour, day_bonus, healing, practical, theoretical,
+                         -damage, -death, -blocked } ) {
+            if( !std::isfinite( x ) || x < 0 ) {
+                throw std::invalid_argument( "invalid reward coefficient" );
+            }
+        }
+    }
+};
+inline double curve_value( const reward_curve &curve, double x ) {
+    if( !std::isfinite( x ) ) {
+        throw std::invalid_argument( "non-finite need" );
+    }
+    if( x <= curve.front().first ) {
+        return curve.front().second;
+    }
+    for( std::size_t i = 1; i < curve.size(); ++i ) {
+        if( x <= curve[i].first ) {
+            const auto a = curve[i-1], b = curve[i];
+            return a.second + ( b.second - a.second ) * ( x - a.first ) / ( b.first - a.first );
+        }
+    }
+    return curve.back().second;
+}
+struct reward_event {
+    std::string type;
+    double amount = 0, game_seconds = 0, reward = 0;
+};
+struct reward_result {
+    std::map<std::string, double> breakdown, details;
+    std::vector<reward_event> events;
+    need_values needs = {};
+    double total = 0;
+    std::uint64_t omitted_events = 0;
+};
+struct reward_snapshot {
+    need_values needs = { 100, 100, 100, 100 };
+    std::map<std::string, std::pair<int, int>> skills;
+};
+class reward_system
+{
+    public:
+        void configure( reward_config c ) {
+            c.validate();
+            config_ = std::move( c );
+        }
+        const reward_config &config() const { return config_; }
+        bool active() const { return active_; }
+        void new_world() {
+            active_ = initialized_ = dead_ = false;
+            age_ = 0;
+            totals_.clear();
+            peaks_.clear();
+        }
+        void begin( double now, const reward_snapshot &s ) {
+            active_ = false;
+            initialized_ = true;
+            dead_ = false;
+            last_ = now;
+            age_ = 0;
+            previous_ = s.needs;
+            peaks_ = s.skills;
+        }
+        void start( double now, const reward_snapshot &s ) {
+            if( !initialized_ ) {
+                begin( now, s );
+            }
+            step_ = reward_result{};
+            for( const char *key : { "state", "change", "event", "survival" } ) {
+                step_.breakdown[key] = 0;
+            }
+            last_ = now;
+            previous_ = s.needs;
+            // Do not reward changes made outside an AI action.
+            for( const auto &p : s.skills ) {
+                auto &peak = peaks_[p.first];
+                peak.first = std::max( peak.first, p.second.first );
+                peak.second = std::max( peak.second, p.second.second );
+            }
+            active_ = true;
+        }
+        double state_rate( std::size_t i, double p ) const {
+            const double n = ( std::clamp( p, 0.0, 100.0 ) - 50 ) / 50;
+            return config_.state_hour * config_.weights[i] * n * ( n < 0 ? config_.negative[i] : 1 );
+        }
+        void sample( double now, const reward_snapshot &s ) {
+            if( !active_ || !std::isfinite( now ) || now < last_ ) {
+                return;
+            }
+            const double dt = now - last_;
+            const double old_age = age_;
+            age_ += dt;
+            for( std::size_t i = 0; i < 4; ++i ) {
+                const double state = ( state_rate( i, previous_[i] ) + state_rate( i, s.needs[i] ) ) *
+                                     .5 * dt / 3600;
+                add( "state", std::string( "state." ) + need_names[i], state );
+                add( "change", std::string( "change." ) + need_names[i],
+                     config_.change[i] * ( s.needs[i] - previous_[i] ) );
+            }
+            add( "survival", "survival.time", config_.survival_hour * dt / 3600 );
+            const double days = std::floor( age_ / 86400 ) - std::floor( old_age / 86400 );
+            if( days > 0 ) {
+                event( "survival", "survival.days", days, config_.day_bonus, now );
+            }
+            last_ = now;
+            previous_ = s.needs;
+            for( const auto &p : s.skills ) {
+                skill( p.first, p.second.first, p.second.second, now );
+            }
+        }
+        void skill( const std::string &id, int practical, int theory, double now ) {
+            if( !active_ ) {
+                return;
+            }
+            auto &peak = peaks_[id];
+            if( practical > peak.first ) {
+                event( "event", "event.practical." + id, practical - peak.first, config_.practical, now );
+                peak.first = practical;
+            }
+            if( theory > peak.second ) {
+                event( "event", "event.theoretical." + id, theory - peak.second, config_.theoretical, now );
+                peak.second = theory;
+            }
+        }
+        void hp( int before, int after, double now ) {
+            if( !active_ ) {
+                return;
+            }
+            if( after < before ) {
+                event( "event", "event.damage", before - after, config_.damage, now );
+            } else if( after > before ) {
+                event( "event", "event.healing", after - before, config_.healing, now );
+            }
+        }
+        void blocked( double now ) {
+            if( active_ ) {
+                event( "event", "event.blocked", 1, config_.blocked, now );
+            }
+        }
+        reward_result finish( double now, const reward_snapshot &s, bool died ) {
+            if( !active_ ) {
+                return {};
+            }
+            sample( now, s );
+            if( died && !dead_ ) {
+                event( "event", "event.death", 1, config_.death, now );
+                dead_ = true;
+            }
+            active_ = false;
+            step_.needs = s.needs;
+            for( const auto &v : step_.breakdown ) {
+                step_.total += v.second;
+                totals_[v.first] += v.second;
+            }
+            return step_;
+        }
+        const std::map<std::string, double> &totals() const { return totals_; }
+    private:
+        void add( const std::string &category, const std::string &key, double value ) {
+            step_.breakdown[category] += value;
+            step_.details[key] += value;
+        }
+        void event( const std::string &category, const std::string &key, double amount,
+                    double coefficient, double now ) {
+            const double value = amount * coefficient;
+            add( category, key, value );
+            if( step_.events.size() < 256 ) {
+                step_.events.push_back( { key, amount, now, value } );
+            } else {
+                ++step_.omitted_events;
+            }
+        }
+        reward_config config_;
+        reward_result step_;
+        std::map<std::string, double> totals_;
+        std::map<std::string, std::pair<int, int>> peaks_;
+        need_values previous_ = {};
+        bool active_ = false, initialized_ = false, dead_ = false;
+        double last_ = 0, age_ = 0;
+};
+inline thread_local reward_system game_rewards;
+} // namespace cdda_ai

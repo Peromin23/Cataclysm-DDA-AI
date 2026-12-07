@@ -1,5 +1,6 @@
 #pragma once
 #include "capture_profile.h"
+#include "reward_system.h"
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -39,6 +40,10 @@ struct observation {
     std::vector<std::uint8_t> rgb;
     double reward = 0;
     std::map<std::string, double> breakdown;
+    std::map<std::string, double> reward_details, needs;
+    std::vector<reward_event> reward_events;
+    std::string reward_version;
+    std::uint64_t omitted_reward_events = 0;
     double elapsed_seconds = 0;
     bool terminated = false;
     bool truncated = false;
