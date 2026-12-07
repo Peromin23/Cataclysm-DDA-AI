@@ -302,6 +302,8 @@ class InstanceManager:
         directory = c["instances_directory"] / str(slot.port) / generation
         directory.mkdir(parents=True, exist_ok=False)
         (directory / "logs").mkdir()
+        # CDDA initializes debug output before its essential-directory check.
+        (directory / "config").mkdir()
         token = secrets.token_hex(32)
         args = [str(c["executable"]), "--ai-port", str(slot.port),
                 "--userdir", str(directory), "--ai-frame-source", c["frame_source"],

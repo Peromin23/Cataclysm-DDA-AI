@@ -90,8 +90,8 @@ jobs:
         if: needs.build.result == 'skipped'
         uses: actions/download-artifact@v4
         with:
-          name: cdda-ai-windows-abe40dd5b583630f7abb5c0567e5c7cf9162c335
-          run-id: 47808123667
+          name: cdda-ai-windows-3ca112edb30bd38864f8c6ee1c158dd9b2134f65
+          run-id: 47814225358
           github-token: ${{ github.token }}
           path: build/ai-install
       - name: Install test dependencies
@@ -101,7 +101,7 @@ jobs:
         run: |
           $exe = Get-ChildItem build/ai-install -Recurse -Filter cataclysm-tiles.exe | Select-Object -First 1
           if (-not $exe) { throw "Compiled executable not found" }
-          $binaryCommit = if ('${{ needs.build.result }}' -eq 'success') { $env:GITHUB_SHA } else { 'abe40dd5b583630f7abb5c0567e5c7cf9162c335' }
+          $binaryCommit = if ('${{ needs.build.result }}' -eq 'success') { $env:GITHUB_SHA } else { '3ca112edb30bd38864f8c6ee1c158dd9b2134f65' }
           python -u ai/tools/ci_game_smoke.py --exe "$($exe.FullName)" --output build/ai-smoke-report --binary-commit "$binaryCommit"
           exit $LASTEXITCODE
       - name: Publish integration summary

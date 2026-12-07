@@ -72,10 +72,12 @@ class BridgeClient:
     def wait_initial(self, timeout=300):
         """First managed world starts automatically; obtain observation 0."""
         deadline = time.monotonic() + timeout
+        last_status = None
         while time.monotonic() < deadline:
             observing = self.outstanding and self._request_fields["command"] == "observe"
             if not observing:
                 status, _ = self.request("status")
+                last_status = status
                 if status.get("status") != "ok" or status.get("generation_error"):
                     raise BridgeError(status.get("generation_error") or str(status))
                 observing = status.get("ready")
@@ -87,7 +89,7 @@ class BridgeClient:
                     return header, frame
                 raise BridgeError("Initial observation unavailable; use reset() or a new segment")
             time.sleep(0.1)
-        raise TimeoutError("Initial observation not ready")
+        raise TimeoutError(f"Initial observation not ready; last bridge status: {last_status}")
 
     def reset(self, episode_id=None, request_id=None, timeout=300):
         """Explicitly reset a managed world, or await its auto-restart.

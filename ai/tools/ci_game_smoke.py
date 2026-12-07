@@ -11,6 +11,8 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import shutil
+import tempfile
 import sys
 import time
 import traceback
@@ -47,6 +49,7 @@ def ordinary_start(exe, output):
     # A visible window does not guarantee that the main menu loaded.
     profile = output / "ordinary-profile"
     profile.mkdir()
+    (profile / "config").mkdir()
     with (output / "ordinary.log").open("wb") as log:
         proc = subprocess.Popen([str(exe), "--userdir", str(profile)],
                                 cwd=exe.parent, stdin=subprocess.DEVNULL,
@@ -85,7 +88,10 @@ def run_trial(exe, root, name, profile, source, hidden, count, steps):
                   socket_timeout_ms=5000, step_timeout_sec=90)
     path = directory / "config.json"
     write_json(path, config)
+    # Avoid deep Windows save paths. Copy only diagnostics into the report.
+    game_root = Path(tempfile.mkdtemp(prefix="ca-", dir=os.environ.get("RUNNER_TEMP")))
     command = [sys.executable, "-u", str(ROOT / "ai/tools/benchmark.py"),
+               "--instances-directory", str(game_root),
                "--config", str(path), "--output", str(directory / "runs"),
                "--profile", profile, "--frame-source", source,
                "--offscreen" if hidden else "--visible", "--instances", str(count),
@@ -102,6 +108,15 @@ def run_trial(exe, root, name, profile, source, hidden, count, steps):
             log.write(line)
             log.flush()
         code = proc.wait()
+    for log in game_root.rglob("*"):
+        if log.is_file() and log.name in ("process.log","debug.log","debug.log.prev","crash.log","episodes.jsonl"):
+            destination = directory / "game-logs" / log.relative_to(game_root)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(log, destination)
+    # List only files/dirs directly under each generated profile for diagnostics.
+    for profile_dir in game_root.glob("*/*/*"):
+        if profile_dir.is_dir():
+            print("PROFILE", profile_dir, "entries", sorted(p.name for p in profile_dir.iterdir()), flush=True)
     files = sorted((directory / "runs").glob("*/summary.json"))
     summaries = json.loads(files[-1].read_text(encoding="utf-8")) if files else []
     result = dict(status="passed" if code == 0 else "failed", exit_code=code,
@@ -145,8 +160,8 @@ def main():
         save()
         plan = [
             ("visible-ascii-steps", "performance", "ascii", False, 1, 10),
-            ("visible-ascii-controls", "smoke", "ascii", False, 1, 10),
             ("visible-human", "performance", "human", False, 1, 10),
+            ("visible-ascii-controls", "smoke", "ascii", False, 1, 10),
             ("hidden-ascii", "performance", "ascii", True, 1, 10),
             ("hidden-human", "performance", "human", True, 1, 10),
             ("four-instances", "performance", "ascii", True, 4, 10),
@@ -154,7 +169,7 @@ def main():
         ]
         for name, profile, source, hidden, count, steps in plan:
             # First validate the actual game; don't repeat long startup failures.
-            if name != plan[0][0] and report["trials"][plan[0][0]]["status"] != "passed":
+            if name not in ("visible-ascii-steps","visible-human") and report["trials"]["visible-ascii-steps"]["status"] != "passed":
                 report["trials"][name] = dict(status="skipped", reason="Initial real-game trial failed")
             elif name in ("four-instances", "recovery") and report["trials"]["hidden-ascii"]["status"] != "passed":
                 report["trials"][name] = dict(status="skipped", reason="Hidden single-instance trial failed")

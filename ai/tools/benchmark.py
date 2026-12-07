@@ -390,6 +390,8 @@ def main(argv=None):
     p.add_argument("--checkpoint")
     p.add_argument("--device", default="auto")
     p.add_argument("--output", default=str(ROOT/"benchmarks"))
+    p.add_argument("--instances-directory", type=Path,
+                   help="Separate short game-profile root, useful on Windows")
     p.add_argument("--stop-file", type=Path)
     p.add_argument("--no-timing", action="store_true")
     args = p.parse_args(argv)
@@ -429,8 +431,10 @@ def main(argv=None):
         for index,n in enumerate(counts):
             if args.stop_file and args.stop_file.exists():
                 break
+            instance_root = (args.instances_directory.resolve() / f"{index+1:02d}"
+                             if args.instances_directory else path/"instances")
             overrides = dict(base, instance_count=n, seed_mode="sequence", fixed_layout=True,
-                             instances_directory=str(path/"instances"), restart_on_crash=args.profile=="recovery")
+                             instances_directory=str(instance_root), restart_on_crash=args.profile=="recovery")
             if args.frame_source:
                 overrides["frame_source"]=args.frame_source
             if args.offscreen is not None:
