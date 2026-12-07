@@ -630,12 +630,14 @@ void cataimgui::client::new_frame( int display_buffer_w, int display_buffer_h )
         previous_flags = ai_io.ConfigFlags & affected;
         ai_io.ConfigFlags |= ImGuiConfigFlags_NoMouse;
         ai_io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
+        ImGui_ImplSDL3_SetGamepadMode( ImGui_ImplSDL3_GamepadMode_Manual, nullptr, 0 );
         ai_io.ClearEventsQueue();
         ai_io.ClearInputKeys();
         ai_io.ClearInputMouse();
         filtered = true;
     } else if( !agent && filtered ) {
         ai_io.ConfigFlags = ( ai_io.ConfigFlags & ~affected ) | previous_flags;
+        ImGui_ImplSDL3_SetGamepadMode( ImGui_ImplSDL3_GamepadMode_AutoFirst );
         ai_io.ClearEventsQueue();
         ai_io.ClearInputKeys();
         ai_io.ClearInputMouse();
