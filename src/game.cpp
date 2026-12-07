@@ -2901,7 +2901,13 @@ bool game::is_game_over()
         return true;
     }
     if( uquit == QUIT_SUICIDE ) {
+#if defined(CDDA_AI_BRIDGE)
+        if( !cdda_ai::managed_world_active() ) {
+            bury_screen();
+        }
+#else
         bury_screen();
+#endif
         if( u.in_vehicle ) {
             here.unboard_vehicle( u.pos_bub() );
         }
