@@ -98,13 +98,13 @@ bool receive_part( void *socket, std::string &out, bool &more ) {
 }
 
 bool send_response( void *socket, const std::string &route, const json &header,
-                    const std::shared_ptr<const result> &frame = nullptr ) {
+                    const std::shared_ptr<const std::vector<std::uint8_t>> &frame = nullptr ) {
     const std::string encoded = header.dump();
     if( zmq_send( socket, route.data(), route.size(), ZMQ_SNDMORE ) < 0 ||
         zmq_send( socket, encoded.data(), encoded.size(), frame ? ZMQ_SNDMORE : 0 ) < 0 ) {
         return false;
     }
-    return !frame || zmq_send( socket, frame->data.rgb.data(), frame->data.rgb.size(), 0 ) >= 0;
+    return !frame || zmq_send( socket, frame->data(), frame->size(), 0 ) >= 0;
 }
 
 void option( void *socket, int key, int value ) {
@@ -196,7 +196,7 @@ void transport::run( std::uint16_t port, const std::string &token,
             const bool extra = more;
             while( more && receive_part( socket, discarded, more ) ) {}
             json header;
-            std::shared_ptr<const result> frame;
+            std::shared_ptr<const std::vector<std::uint8_t>> frame;
             try {
                 const json request = json::parse( payload, nullptr, false );
                 if( extra || request.is_discarded() || !request.is_object() ||
@@ -231,14 +231,28 @@ void transport::run( std::uint16_t port, const std::string &token,
                                              request["step_id"].get<std::uint64_t>(),
                                              request["action_id"].get<std::uint32_t>() };
                                 const auto r = mailbox_.submit( cmd );
-                                frame = r.value;
-                                header = frame ? describe( *frame ) : error( name( r.code ) );
+                                if( r.value ) {
+                                    frame = std::shared_ptr<const std::vector<std::uint8_t>>(
+                                                r.value, &r.value->data.rgb );
+                                }
+                                header = r.value ? describe( *r.value ) : error( name( r.code ) );
                                 header["episode_id"] = cmd.episode;
                                 header["step_id"] = cmd.step;
                             }
                         } else if( op == "observe" ) {
-                            frame = mailbox_.observe();
-                            header = frame ? describe( *frame ) : error( "not_ready" );
+                            const auto result = mailbox_.observe();
+                            if( result ) {
+                                frame = std::shared_ptr<const std::vector<std::uint8_t>>(
+                                            result, &result->data.rgb );
+                                header = describe( *result );
+                            } else {
+                                header = error( "not_ready" );
+                            }
+                        } else if( op == "frame" ) {
+                            frame = mailbox_.latest_frame();
+                            header = frame ? json{ { "status", "ok" }, { "frame_width", frame_width },
+                                { "frame_height", frame_height }, { "frame_format", "RGB24" } } :
+                                error( "not_ready" );
                         } else if( ( op == "pause" || op == "resume" || op == "set_mode" ) &&
                                    mailbox_.get_status().episode == 0 ) {
                             header = error( "not_ready" );
