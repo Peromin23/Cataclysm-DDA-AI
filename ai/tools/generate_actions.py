@@ -4,7 +4,12 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-manifest = json.loads((ROOT / "ai/config/actions.json").read_text(encoding="utf-8"))
+raw = (ROOT / "ai/config/actions.json").read_text(encoding="utf-8")
+manifest = json.loads(raw)
+digest = 2166136261
+for byte in raw.encode("utf-8"):
+    digest = ((digest ^ byte) * 16777619) & 0xFFFFFFFF
+manifest_hash = f"fnv1a32:{digest:08x}"
 actions = manifest["actions"]
 assert [a["id"] for a in actions] == list(range(len(actions)))
 assert len({a["name"] for a in actions}) == len(actions)
@@ -30,6 +35,7 @@ struct action_key {
     bool shift;
 };
 """ + f"inline constexpr unsigned action_manifest_version = {manifest['version']};\n" + \
+    f'inline constexpr std::string_view action_manifest_hash = "{manifest_hash}";\n' + \
     f"inline constexpr std::array<action_key, {len(actions)}> action_keys{{{{\n" + rows + """
 }};
 inline constexpr const action_key *action_at( std::uint32_t id ) {
