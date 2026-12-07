@@ -868,6 +868,25 @@ void overmapbuffer::add_camp( const basecamp &camp )
     om_loc.om->add_camp( omt, camp );
 }
 
+#if defined(CDDA_AI_BRIDGE)
+std::optional<std::pair<oter_id, om_vision_level>> overmapbuffer::peek_seen_terrain(
+        const tripoint_abs_omt &p ) const
+{
+    const auto [om_pos, local] = project_remain<coords::om>( p.xy() );
+    const auto it = overmaps.find( om_pos );
+    if( it == overmaps.end() || p.z() < -OVERMAP_DEPTH || p.z() > OVERMAP_HEIGHT ) {
+        return std::nullopt;
+    }
+    const overmap &om = *it->second;
+    const tripoint_om_omt tile( local, p.z() );
+    const om_vision_level vision = om.seen( tile );
+    if( vision == om_vision_level::unseen ) {
+        return std::nullopt;
+    }
+    return std::make_pair( om.ter( tile ), vision );
+}
+#endif
+
 om_vision_level overmapbuffer::seen( const tripoint_abs_omt &p )
 {
     if( const overmap_with_local_coords om_loc = get_existing_om_global( p ) ) {
