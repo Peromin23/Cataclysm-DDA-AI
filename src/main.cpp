@@ -66,6 +66,7 @@
 
 #if defined(CDDA_AI_BRIDGE)
 #include "ai_bridge/bridge.h"
+#include "ai_bridge/game_binding.h"
 #include "ai_bridge/transport.h"
 #endif
 #if defined(MACOSX) || defined(__CYGWIN__)
@@ -1002,6 +1003,7 @@ int main( int argc, const char *argv[] )
             return EXIT_FAILURE;
         }
     }
+    cdda_ai::game_binding ai_binding( ai.get() );
     run_game_loop( cli, ai.get() );
     if( ai ) {
         ai->stop();
