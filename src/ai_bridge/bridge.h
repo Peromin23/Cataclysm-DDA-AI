@@ -84,6 +84,7 @@ class bridge
             std::lock_guard<std::mutex> lock( mutex_ );
             managed_ = enabled;
             automatic_ = enabled && automatic;
+            reset_generating_ = enabled;
         }
         bool auto_restart() const {
             std::lock_guard<std::mutex> lock( mutex_ );
@@ -194,7 +195,9 @@ class bridge
             actions_ = actions;
             latest_ = std::move( next );
             if( reset_generating_ ) {
-                reset_result_ = latest_;
+                if( !reset_id_.empty() ) {
+                    reset_result_ = latest_;
+                }
                 reset_generating_ = false;
             }
             reset_error_.clear();
@@ -312,7 +315,7 @@ class bridge
                 }
                 std::unique_lock<std::mutex> lock( mutex_ );
                 if( !ready_ || stage_ == phase::stopping || control_ == mode::manual ||
-                    manual_requested_ ) {
+                    manual_requested_ || reset_pending_ ) {
                     return std::nullopt;
                 }
                 if( active_ ) {
