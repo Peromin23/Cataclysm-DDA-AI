@@ -1,5 +1,8 @@
 #if defined(TILES)
 #include "sdl_gamepad.h"
+#if defined(CDDA_AI_BRIDGE)
+#include "ai_bridge/input_controller.h"
+#endif
 
 #include <array>
 #include <cmath>
@@ -772,6 +775,11 @@ bool is_in_menu()
 
 bool is_active()
 {
+#if defined(CDDA_AI_BRIDGE)
+    if( cdda_ai::agent_controls_game() ) {
+        return false;
+    }
+#endif
     return controller != nullptr;
 }
 
