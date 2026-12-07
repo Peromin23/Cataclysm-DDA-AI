@@ -17,6 +17,7 @@ def main():
     port = tk.StringVar(value="15001")
     userdir = tk.StringVar(value="")
     ai_enabled = tk.BooleanVar(value=True)
+    ai_control = tk.BooleanVar(value=True)
     frame_source = tk.StringVar(value="ASCII (рекомендуется)")
     token = tk.StringVar()
     status = tk.StringVar(value="Выберите собранный SDL-клиент CDDA.")
@@ -52,6 +53,8 @@ def main():
                 source = "human" if frame_source.get() == "Обычная графика" else "ascii"
                 args.extend(["--ai-port", str(p), "--userdir", str(directory),
                              "--ai-frame-source", source])
+                if ai_control.get():
+                    args.append("--ai-control")
                 process = subprocess.Popen(args, cwd=exe.parent, env=env)
                 processes[p] = (process, directory)
                 token.set(key)
@@ -76,18 +79,20 @@ def main():
     ttk.Combobox(window, textvariable=frame_source, state="readonly",
                  values=("ASCII (рекомендуется)", "Обычная графика"), width=25).grid(
                      row=3, column=1, sticky="w")
-    ttk.Label(window, text="Userdir (необязательно)").grid(row=4, column=0, padx=8, pady=8, sticky="w")
-    ttk.Entry(window, textvariable=userdir).grid(row=4, column=1, sticky="ew")
-    ttk.Label(window, text="По умолчанию: instances/<порт>").grid(row=5, column=1, sticky="w")
-    ttk.Button(window, text="Запустить игру", command=launch).grid(row=6, column=1, pady=8, sticky="w")
-    ttk.Label(window, text="Токен последнего запуска").grid(row=7, column=0, padx=8, sticky="w")
-    ttk.Entry(window, textvariable=token, state="readonly").grid(row=7, column=1, sticky="ew")
+    ttk.Checkbutton(window, text="Управление ИИ после загрузки персонажа (тестовый режим)",
+                    variable=ai_control).grid(row=4, column=1, sticky="w")
+    ttk.Label(window, text="Userdir (необязательно)").grid(row=5, column=0, padx=8, pady=8, sticky="w")
+    ttk.Entry(window, textvariable=userdir).grid(row=5, column=1, sticky="ew")
+    ttk.Label(window, text="По умолчанию: instances/<порт>").grid(row=6, column=1, sticky="w")
+    ttk.Button(window, text="Запустить игру", command=launch).grid(row=7, column=1, pady=8, sticky="w")
+    ttk.Label(window, text="Токен последнего запуска").grid(row=8, column=0, padx=8, sticky="w")
+    ttk.Entry(window, textvariable=token, state="readonly").grid(row=8, column=1, sticky="ew")
     def copy_token():
         window.clipboard_clear()
         window.clipboard_append(token.get())
 
-    ttk.Button(window, text="Копировать", command=copy_token).grid(row=7, column=2, padx=8)
-    ttk.Label(window, textvariable=status, wraplength=560).grid(row=8, column=0, columnspan=3, padx=8, pady=12)
+    ttk.Button(window, text="Копировать", command=copy_token).grid(row=8, column=2, padx=8)
+    ttk.Label(window, textvariable=status, wraplength=560).grid(row=9, column=0, columnspan=3, padx=8, pady=12)
     window.mainloop()
 
 
