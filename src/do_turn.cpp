@@ -120,6 +120,24 @@ bool cleanup_at_end()
     cdda_ai::finish_game_input( g->uquit == QUIT_DIED || g->uquit == QUIT_SUICIDE );
 #endif
     avatar &u = get_avatar();
+#if defined(CDDA_AI_BRIDGE)
+    if( cdda_ai::managed_world_active() &&
+        ( g->uquit == QUIT_DIED || g->uquit == QUIT_SUICIDE ) ) {
+        // Preserve the actual last map if requested; no modal memorial or
+        // WORLD_END prompt, and no global achievements from training.
+        if( cdda_ai::managed_keep_worlds() ) {
+            for( monster &critter : g->all_monsters() ) {
+                g->despawn_monster( critter );
+            }
+            g->save_factions_missions_npcs();
+            g->save_maps();
+        }
+        get_memorial().clear();
+        const auto played = std::chrono::duration_cast<std::chrono::seconds>(
+                                std::chrono::steady_clock::now() - g->time_of_last_load );
+        get_event_bus().send<event_type::game_over>( played );
+    }
+#endif
     if( ( g->uquit == QUIT_DIED || g->uquit == QUIT_SUICIDE )
 #if defined(CDDA_AI_BRIDGE)
         && !cdda_ai::managed_world_active()
