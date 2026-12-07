@@ -1,0 +1,105 @@
+// Standalone: g++ -std=c++17 -Wall -Wextra -pedantic ai/tests/test_reward_system.cpp -o reward_test
+#include "../../src/ai_bridge/reward_system.h"
+#include <cassert>
+#include <cmath>
+#include <iostream>
+
+using namespace cdda_ai;
+static void eq( double a, double b ) {
+    assert( std::abs( a - b ) < 1e-8 );
+}
+
+int main() {
+    reward_system r;
+    r.configure( reward_config{} );
+    reward_snapshot s;
+    // At 100% in every need, +1 per hour; one zero always outweighs peers.
+    double ideal = 0;
+    for( std::size_t i = 0; i < 4; ++i ) {
+        ideal += r.state_rate( i, 100 );
+        eq( r.state_rate( i, 50 ), 0 );
+    }
+    eq( ideal, 1 );
+    for( std::size_t i = 0; i < 4; ++i ) {
+        assert( ideal - r.state_rate( i, 100 ) + r.state_rate( i, 0 ) < 0 );
+    }
+    eq( curve_value( r.config().hydration, -100 ), 100 );
+    eq( curve_value( r.config().hydration, 160 ), 62.5 );
+    eq( curve_value( r.config().nutrition, 200 ), 100 );
+    eq( curve_value( r.config().alertness, 383 ), 50 );
+    // No real game time -> zero state/survival.
+    r.begin( 100, s );
+    r.start( 100, s );
+    auto a = r.finish( 100, s, false );
+    eq( a.total, 0 );
+    r.start( 100, s );
+    a = r.finish( 3700, s, false );
+    eq( a.breakdown.at( "state" ), 1 );
+    eq( a.breakdown.at( "survival" ), .5 );
+    // Intermediate damage and healing are both counted. Blocked once.
+    r.start( 3700, s );
+    r.hp( 100, 80, 3700 );
+    r.hp( 80, 85, 3700 );
+    r.blocked();
+    r.blocked();
+    a = r.finish( 3700, s, false );
+    eq( a.total, -9.6 );
+    assert( a.events.size() == 3 );
+    // Need changes telescope without discounting.
+    s.needs[1] = 30;
+    r.start( 3700, s );
+    s.needs[1] = 70;
+    a = r.finish( 3700, s, false );
+    eq( a.total, .8 );
+    r.start( 3700, s );
+    s.needs[1] = 30;
+    a = r.finish( 3700, s, false );
+    eq( a.total, -.8 );
+    // Starting skills not rewarded, new high levels only.
+    s.skills["survival"] = { 2, 3 };
+    r.begin( 0, s );
+    r.start( 0, s );
+    r.skill( "survival", 3, 5, 0 );
+    r.skill( "survival", 1, 1, 0 );
+    r.skill( "survival", 3, 5, 0 );
+    a = r.finish( 0, s, false );
+    eq( a.total, 20 );
+    // Count complete days since episode start, across steps.
+    s.needs = { 100, 100, 100, 100 };
+    r.new_world();
+    r.begin( 90000, s );
+    r.start( 90000, s );
+    a = r.finish( 90000 + 86399, s, false );
+    eq( a.breakdown.at( "survival" ), .5 * 86399 / 3600 );
+    r.start( 90000 + 86399, s );
+    a = r.finish( 90000 + 86400, s, false );
+    eq( a.breakdown.at( "survival" ), 25 + .5 / 3600 );
+    r.start( 90000 + 86400, s );
+    a = r.finish( 90000 + 3 * 86400, s, true );
+    eq( a.breakdown.at( "survival" ), 74 );
+    eq( a.breakdown.at( "event" ), -100 );
+    eq( a.total, 48 + 74 - 100 );
+    eq( r.finish( 90000 + 3 * 86400, s, true ).total, 0 );
+    eq( r.totals().at( "survival" ), 111 );
+    // Truncation does not invent death. Bounded detail log preserves sums.
+    r.new_world();
+    r.begin( 0, s );
+    r.start( 0, s );
+    for( int i = 0; i < 300; ++i ) {
+        r.hp( 100, 99, 0 );
+    }
+    a = r.finish( 0, s, false );
+    eq( a.total, -150 );
+    assert( a.events.size() == 256 && a.omitted_events == 44 );
+    eq( r.detail_totals().at( "event.damage" ), -150 );
+    reward_config invalid;
+    invalid.healing = 1;
+    bool rejected = false;
+    try {
+        r.configure( invalid );
+    } catch( const std::invalid_argument & ) {
+        rejected = true;
+    }
+    assert( rejected );
+    std::cout << "reward core tests passed\n";
+}

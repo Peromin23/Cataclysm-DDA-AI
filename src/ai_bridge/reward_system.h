@@ -51,6 +51,9 @@ struct reward_config {
                 }
             }
         }
+        if( healing > -damage ) {
+            throw std::invalid_argument( "healing reward exceeds damage cost" );
+        }
         for( double x : { state_hour, survival_hour, day_bonus, healing, practical, theoretical,
                          -damage, -death, -blocked } ) {
             if( !std::isfinite( x ) || x < 0 ) {
@@ -102,6 +105,7 @@ class reward_system
             active_ = initialized_ = dead_ = false;
             age_ = 0;
             totals_.clear();
+            detail_totals_.clear();
             peaks_.clear();
         }
         void begin( double now, const reward_snapshot &s ) {
@@ -203,6 +207,9 @@ class reward_system
             }
             active_ = false;
             step_.needs = s.needs;
+            for( const auto &v : step_.details ) {
+                detail_totals_[v.first] += v.second;
+            }
             for( const auto &v : step_.breakdown ) {
                 step_.total += v.second;
                 totals_[v.first] += v.second;
@@ -210,6 +217,7 @@ class reward_system
             return step_;
         }
         const std::map<std::string, double> &totals() const { return totals_; }
+        const std::map<std::string, double> &detail_totals() const { return detail_totals_; }
     private:
         void add( const std::string &category, const std::string &key, double value ) {
             step_.breakdown[category] += value;
@@ -227,7 +235,7 @@ class reward_system
         }
         reward_config config_;
         reward_result step_;
-        std::map<std::string, double> totals_;
+        std::map<std::string, double> totals_, detail_totals_;
         std::map<std::string, std::pair<int, int>> peaks_;
         need_values previous_ = {};
         bool active_ = false, initialized_ = false, dead_ = false, blocked_step_ = false;

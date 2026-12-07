@@ -280,7 +280,8 @@ void run_managed_episodes( bridge &b, const episode_options &options )
                 { "version", getVersionString() }, { "steps", steps },
                 { "game_elapsed_seconds", std::max( 0.0, to_turn<double>( calendar::turn ) - start_time ) },
                 { "reason", reason }, { "reward", total_reward },
-                { "reward_version", game_rewards.config().version }, { "reward_breakdown", reward_totals } } );
+                { "reward_version", game_rewards.config().version }, { "reward_breakdown", reward_totals },
+                { "reward_details", game_rewards.detail_totals() } } );
             active_world = false;
             detach_world();
             // The terminal image remains available in Bridge while this

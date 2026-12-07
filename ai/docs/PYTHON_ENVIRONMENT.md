@@ -38,7 +38,7 @@ segment in unmanaged mode. A manually interrupted segment requires reset.
 Seed is selected at launch; reset(seed=...) explicitly raises
 NotImplementedError. A manually created game that has already consumed
 observation zero must be restarted/new segment before first attachment.
-Reward is still the engine's placeholder. No automatic synthetic transition.
+Reward is calculated in the game thread using reward-v1 (see REWARDS.md); diagnostics remain outside policy input. No automatic synthetic transition.
 
 Transport: only one outstanding request; retry identical action on TimeoutError
 or zmq.Again, keeping step ID unchanged. Any other error invalidates current

@@ -1,36 +1,66 @@
-# Reward System — проект прототипа
+# Reward System v1
 
-Согласовано: награда вычисляется из внутреннего состояния персонажа; тренер получает общий reward и его расшифровку. Вход CNN/GRU/Actor/Critic — только кадры. Конкретные формулы и коэффициенты до программирования обсуждаются отдельно.
+The game thread computes reward, diagnostics and needs. The policy and critic
+still receive images only. The previous worst-need cap was explicitly rejected.
+Each need contributes independently, with stronger penalties below 50.
 
-## Составляющие
+State per hour: sum over needs of weight * (p-50)/50, multiplied by the
+corresponding negative multiplier only when p < 50. Default weights:
+health .35, hydration .30, nutrition .20, alertness .15.
+Negative multipliers: 3, 3.5, 5, 7. Ideal state +1/hour. With every other
+need at 100 and one at 0, state rates are respectively -.40, -.35, -.20,
+-.20/hour. No max/min cap of the sum. All curves and weights are in
+ai/config/rewards.json. Health is 50% aggregate main-body HP ratio and
+50% weakest vital part ratio. Hydration uses actual thirst, nutrition uses
+stored/healthy kcal, alertness uses sleepiness. Values clamp to curve endpoints.
 
-R = R_state + R_change + R_event + R_survival.
+State is integrated trapezoidally over game calendar seconds at turn and
+input boundaries. Change is a signed delta of normalized hydration (.02),
+nutrition (.02), alertness (.01) per percentage point. No health change
+bonus (HP is handled by events). Zero game time yields no state/survival.
+Change telescopes without discounting; PPO gamma can still incentivize cycles.
+This is experimental, not a proof of absence of reward hacking.
 
-Состояние: здоровье, сытость/энергетические запасы, гидратация, бодрость; дополнительные кандидаты — выносливость, боль, температура тела. Нормировать каждую потребность в 0..100%, 100 — оптимум, 50 — нейтральная граница. Для прототипа предложено r_i=(p_i-50)/50; взвешенная сумма начисляется пропорционально игровому времени, а не количеству клавиш или реальному времени. Конкретные шкалы выводятся из механик CDDA (голод, запас kcal, жажда, сонливость, HP по частям тела); не считать сытость линейным инверсным значением голода без проверки. Не допускать компенсацию опасного критического состояния высоким значением других показателей без осознанного решения.
+Event: actual HP mutations through Character set/mod_part_hp_cur (-.5 per
+lost HP, +.1 per gained HP), first new integer practical level +10, first
+new theoretical level +5, death -100 once, blocked administrative action
+-.1 once per key. Skill peaks initialized at segment start, sampled each
+turn and at input boundaries plus practice hook. Existing levels and
+regaining old levels do not pay. Ordinary navigation is not penalized.
+HP changes bypassing the hooked setters and a skill gain/loss entirely
+between samples outside the practice hook may not be observed; audit in
+real-game integration is required.
 
-Изменение: улучшение/ухудшение потребностей; определить способ избежать циклов набора очков. События: фактический урон, восстановление HP, смерть, повышение практического/теоретического навыка (в CDDA нет общего уровня). Выживание: награда за игровое время и пересечение каждых полных 24 часов жизни от начала эпизода, не полночь календаря. Длительное действие агрегирует промежуточные состояния/события, включая урон и лечение между двумя кадрами; смерть начисляется один раз.
+Survival: +.5 per game hour, +25 per complete 86400 seconds of AI segment
+life, not calendar midnight. Human takeover starts a fresh logical AI
+segment on return. World totals aggregate completed AI actions across
+segments; no reward is accrued during manual play or initial generation.
+No synthetic RL transition for a reset/death without an active action.
+Truncation never adds death cost; cached step replies do not re-award.
 
-## Черновые коэффициенты из обсуждения
+Configuration loaded at AI-control startup from CDDA_AI_REWARDS path,
+set by launcher and InstanceManager; direct CLI without variable uses
+compiled defaults. Restart the process to change coefficients; update
+version when changing experimental settings. Invalid configuration aborts
+AI startup. Manager config reward_config selects file. No hot reload.
+Healing coefficient may not exceed magnitude of damage penalty.
 
-| Событие | Предложение |
-|---|---:|
-| Единица полученного урона | -0.5 |
-| Единица восстановленного HP | +0.1 |
-| Смерть | -100 |
-| 24 часа жизни | +25 |
-| Повышение практического навыка | +10 |
-| Повышение теоретического навыка | +5 |
-| Недопустимое действие | -0.1 |
-| Бесполезное действие интерфейса | -0.01 |
+Wire info adds reward_version, needs, reward_details (per need and event),
+reward_events (type, quantity, game calendar timestamp, reward), and
+omitted_reward_events. Event log capped at 256 per step; omitted events
+still contribute to exact aggregate reward. reward_breakdown contains
+state/change/event/survival only, summing to reward. Managed-world journal
+records total and category/detail sums at end. Process crash may lose
+unflushed world-end statistics.
 
-Это не утверждённые значения. В обсуждении модели встречались и другие веса (+100/сутки, +20 за уровень); текущий набор — рабочее предложение нашего проекта. Единица интегрирования state, веса, коэффициенты change, частота награды за выживание и определение бесполезного действия открыты. Нормальную навигацию по меню не штрафовать автоматически как бесполезную без отдельного решения.
+Standalone test:
+```sh
+g++ -std=c++17 -Wall -Wextra -pedantic ai/tests/test_reward_system.cpp -o reward_test
+./reward_test
+```
 
-## Диагностика
-
-На каждый шаг: общий reward, breakdown по категориям и отдельным потребностям, события (тип, количество, игровой timestamp, вклад), прошедшее игровое время, версия конфигурации. Хранить журнал эпизода: seed, длительность жизни, накопленные компоненты, причина окончания. Числа передавать тренеру отдельно от observation.
-
-## Защита от reward hacking и проверка
-
-Открытие/закрытие меню без игрового времени не приносит state/survival reward. Проверить циклы получения/лечения урона, еды/голодания, сна, повторных повышений навыка и намеренных смертей. Не запрещать безопасное ожидание только потому, что персонаж не двигается; выживание — цель. Отдельно оценивать продолжительность жизни, динамику потребностей и освоение навыков на разных seed. Согласовать тесты: порог 50%, ровно 24 часа, несколько суток за действие, смерть внутри длительной активности, отсутствие двойного счёта, нулевая длительность, суммирование breakdown.
-
-Все параметры должны быть доступны в rewards.json; сохранять версию конфигурации с результатами обучения.
+Actual SDL game and long action performance, direct HP mutation paths,
+skill/reading behavior, config loading with real build and end-to-end wire
+tests require integration verification. Reward weights are initial values,
+not empirically tuned. No additional reward for killing, exploration or
+inventory collection.
