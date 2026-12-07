@@ -3,6 +3,7 @@
 #include "game_binding.h"
 
 #include <algorithm>
+#include <iterator>
 #include <optional>
 #include <string_view>
 
@@ -36,7 +37,7 @@ class input_session
                    ( ( s.ready || s.in_flight ) && s.control != mode::manual );
         }
         bool paused( const bridge &b ) const {
-            return enabled_ && world_ && b.should_pause();
+            return enabled_ && world_ && !start_requested_ && b.should_pause();
         }
         void toggle_manual( bridge &b ) {
             if( !enabled_ || !world_ ) {
