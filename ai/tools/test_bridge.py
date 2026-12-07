@@ -13,7 +13,7 @@ from environment.protocol import BridgeClient
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=15001)
-    parser.add_argument("--action", type=int, help="Only for the standalone test harness")
+    parser.add_argument("--action", type=int, help="Send this action twice (experimental game control or synthetic harness)")
     args = parser.parse_args()
     token = os.environ.get("CDDA_AI_TOKEN") or getpass.getpass("Session token: ")
     with BridgeClient(args.port, token) as client:
@@ -23,12 +23,20 @@ def main():
             if hello.get("status") != "ok":
                 return 1
             if args.action is not None:
+                # The human may still be creating/loading the character.
+                import time
+                deadline = time.monotonic() + 120
+                while not hello["ready"] and time.monotonic() < deadline:
+                    time.sleep(0.25)
+                    hello, _ = client.request("status")
                 if not hello["ready"]:
                     print("Providers not ready. No keyboard input was attempted.")
                     return 2
                 for offset in range(2):
                     result, frame = client.step(hello["episode_id"], hello["next_step_id"] + offset, args.action)
                     print(result, "frame bytes:", len(frame))
+                    if result["terminated"] or result["truncated"]:
+                        break
         finally:
             if not client.outstanding:
                 try:
