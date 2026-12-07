@@ -211,6 +211,7 @@ struct drawsq_params {
         bool do_bright_light = false;
         bool do_memorize = false;
         bool do_output = true;
+        bool deterministic_symbols = false;
 
     public:
         drawsq_params() = default;
@@ -299,6 +300,16 @@ struct drawsq_params {
             return do_output;
         }
         //@}
+
+        // Diagnostic observation: do not consume the simulation RNG for
+        // cosmetic random trap/field glyphs. Default preserves native UI.
+        constexpr drawsq_params &stable_symbols( bool value ) {
+            deterministic_symbols = value;
+            return *this;
+        }
+        constexpr bool stable_symbols() const {
+            return deterministic_symbols;
+        }
 
         /**
          * Set view center.
@@ -601,6 +612,12 @@ class map
          *               be different from the player coordinate.
          */
         void draw( const catacurses::window &w, const tripoint_bub_ms &center );
+#if defined(CDDA_AI_BRIDGE)
+        // Diagnostic only: reads the already prepared player visibility cache
+        // and existing map memory, never calls prepare/memorize or redraws UI.
+        void draw_ascii_observation( const catacurses::window &w,
+                                     const tripoint_bub_ms &center ) const;
+#endif
 
         /**
          * Draw the map tile at the given coordinate. Called by `map::draw()`.
