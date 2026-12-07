@@ -7262,6 +7262,18 @@ input_event input_manager::get_input_event( const keyboard_mode preferred_keyboa
     }
 
 #if defined(CDDA_AI_BRIDGE)
+    if( cdda_ai::human_frame_enabled() ) {
+        // Read the internal composed game buffer, not the desktop/window.
+        // The normal scoped bind flushes the variant pass and restores the
+        // renderer boundary. Do not disturb targets during recovery.
+        display_buffer_draw_scope capture_scope;
+        if( capture_scope.should_draw() && unbind_sprite_shader() ) {
+            int width = 0;
+            int height = 0;
+            get_display_buffer_dims( &width, &height );
+            cdda_ai::publish_human_frame( renderer.get(), width, height );
+        }
+    }
     cdda_ai::ui_replay_dump_at_input();
 #endif
 
