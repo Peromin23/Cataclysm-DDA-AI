@@ -294,6 +294,7 @@ struct cli_opts {
     std::string ai_dump_map;
     std::string ai_dump_ui;
     bool ai_fixed_layout = false;
+    std::string ai_frame_source = "ascii";
 };
 
 cli_opts parse_commandline( int argc, const char **argv )
@@ -349,6 +350,20 @@ cli_opts parse_commandline( int argc, const char **argv )
                 [&result]( int, const char ** ) -> int {
                     result.ai_fixed_layout = true;
                     return 0;
+                }
+            },
+            {
+                "--ai-frame-source", "<ascii|human>",
+                "Select the image sent to the AI client (default: ascii)",
+                section_default,
+                1,
+                [&result]( int, const char **params ) -> int {
+                    result.ai_frame_source = params[0];
+                    if( result.ai_frame_source != "ascii" && result.ai_frame_source != "human" ) {
+                        std::cerr << "Invalid AI frame source (ascii or human)\n";
+                        std::exit( EXIT_FAILURE );
+                    }
+                    return 1;
                 }
             },
             {
@@ -1044,6 +1059,8 @@ int main( int argc, const char *argv[] )
     }
     cdda_ai::configure_native_map_dump( std::filesystem::u8path( cli.ai_dump_map ) );
     cdda_ai::configure_ui_replay( std::filesystem::u8path( cli.ai_dump_ui ) );
+    cdda_ai::configure_frame_source( cli.ai_frame_source == "human" ?
+                                     cdda_ai::frame_source::human : cdda_ai::frame_source::ascii );
     cdda_ai::game_binding ai_binding( ai.get() );
     run_game_loop( cli, ai.get() );
     if( ai ) {
