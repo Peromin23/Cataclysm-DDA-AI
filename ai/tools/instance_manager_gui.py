@@ -33,6 +33,7 @@ def main():
     manager = None
     pending = None
     task_name = ""
+    queued = None
     closing = False
     last_sample = None
     rates = []
@@ -97,10 +98,16 @@ def main():
         return rows, rgb
 
     def submit(name, fn, *args):
-        nonlocal pending, task_name
-        if pending is None and not closing:
+        nonlocal pending, task_name, queued
+        if closing:
+            return False
+        if pending is None:
             task_name = name
             pending = worker.submit(fn, *args)
+            return True
+        if name not in ("sample", "step") and (queued is None or name == "stop"):
+            queued = (name, fn, args)
+            status.set(name + " queued")
             return True
         status.set("Operation in progress")
         return False
@@ -171,7 +178,7 @@ def main():
             submit("reset", manager.vector_env.reset)
 
     def tick():
-        nonlocal pending, manager, running, task_name, last_sample
+        nonlocal pending, manager, running, task_name, last_sample, queued
         if pending is not None and pending.done():
             name = task_name
             future, pending = pending, None
@@ -180,7 +187,7 @@ def main():
                 if name == "start":
                     manager = result
                     status.set("Processes launched; waiting for initial worlds")
-                    if not closing:
+                    if not closing and queued is None:
                         initialize()
                 elif name == "sample":
                     update_rows(*result)
@@ -188,7 +195,8 @@ def main():
                     manager = None
                     last_sample = None
                     rates.clear()
-                    table.delete(*table.get_children())
+                    for iid in table.get_children():
+                        table.delete(iid)
                     image.configure(image="")
                     summary.set("")
                     status.set("Stopped")
@@ -197,6 +205,8 @@ def main():
             except Exception as exc:
                 running = False
                 status.set(str(exc))
+                if queued is not None and queued[0] != "stop":
+                    queued = None
         if closing:
             if pending is None:
                 if manager is not None:
@@ -208,6 +218,10 @@ def main():
                     return
             root.after(100,tick)
             return
+        if pending is None and queued is not None:
+            name, fn, args = queued
+            queued = None
+            submit(name, fn, *args)
         if pending is None and manager is not None:
             # Alternate actual work and resource snapshots; no second socket.
             if running and task_name != "step":
@@ -217,7 +231,7 @@ def main():
         root.after(250,tick)
 
     def start_button():
-        if manager is None:
+        if manager is None and pending is None:
             submit("start", start, config.get())
 
     def stop_button():
@@ -237,8 +251,9 @@ def main():
                     state="normal" if Image else "disabled").pack(side="left")
 
     def shutdown():
-        nonlocal closing, running
+        nonlocal closing, running, queued
         closing, running = True, False
+        queued = None
         status.set("Closing owned processes")
 
     root.protocol("WM_DELETE_WINDOW",shutdown)

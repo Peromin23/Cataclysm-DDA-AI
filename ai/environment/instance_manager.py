@@ -247,6 +247,7 @@ class InstanceManager:
         self._popen, self._port_check, self._env_factory = popen, port_check, env_factory
         self._lock = threading.RLock()
         self._stop = threading.Event()
+        self._supervisor_error = ""
         self._thread = None
         self._vector = None
         self._monitor = ProcessMonitor()
@@ -402,6 +403,8 @@ class InstanceManager:
                                 s.heartbeat_errors >= self.config["unresponsive_heartbeats"]):
                             self._quarantine(s, "idle heartbeat failed")
                             self._kill(s)
+            except Exception as exc:
+                self._supervisor_error = f"{type(exc).__name__}: {exc}"
             finally:
                 self._lock.release()
 
@@ -448,6 +451,7 @@ class InstanceManager:
                                  pid=s.process.pid if s.process is not None else None,
                                  state=state, failure=s.failure, restarts=s.restarts,
                                  seed=s.seed, directory=str(s.directory), heartbeat_errors=s.heartbeat_errors,
+                                 supervisor_error=self._supervisor_error,
                                  **s.telemetry, **(env.metrics() if env is not None else {})))
             return rows
 

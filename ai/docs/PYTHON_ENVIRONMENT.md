@@ -65,7 +65,7 @@ results and errors keyed by index. Full batches are blocked until failed
 indices are recovered via step_at/reset_at; do not replay successful
 transitions. On uncertainty discard affected rollout. call_at supports
 operator status/heartbeat/reconnect/pause/resume/render. Controller calls
-must be serialized by the caller. Process lifecycle is the next stage.
+must be serialized by the caller. Process lifecycle is provided by InstanceManager; see INSTANCE_MANAGER.md.
 
 Optional adapter: from environment.gym_adapter import GymCDDAEnv.
 Actual Gymnasium spaces; wire v0 seed limitation remains, so full
@@ -100,3 +100,5 @@ against repository Git blob SHAs. The canonical repository manifest was
 separately verified: 136 actions, fnv1a32:6f2d43bb. No full checkout or actual
 SDL game was available; Gymnasium/GUI and actual C++ transport integration
 remain unverified on the target machine.
+
+For automatically launched and supervised games, use InstanceManager (see [INSTANCE_MANAGER.md](INSTANCE_MANAGER.md)). Its vector wrapper adds generation_id to all transition info and explicit per-slot recovery.
