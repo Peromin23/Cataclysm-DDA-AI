@@ -3,6 +3,7 @@
 #if defined(CDDA_AI_BRIDGE)
 #include "ai_bridge/ui_replay.h"
 #include "ai_bridge/input_controller.h"
+#include "ai_bridge/episode_manager.h"
 #include "calendar.h"
 #endif
 
@@ -7371,8 +7372,15 @@ static input_event dispatch_ai_key( std::uint32_t id, keyboard_mode preferred )
     return event;
 }
 
+void cdda_ai::pump_episode_wait()
+{
+    CheckMessages();
+    SDL_Delay( 16 );
+}
+
 void cdda_ai::pump_game_input_boundary()
 {
+    check_managed_reset();
     if( !experimental_input_enabled() ) {
         return;
     }
@@ -7382,6 +7390,7 @@ void cdda_ai::pump_game_input_boundary()
     }
     CheckMessages();
     while( game_input_session.paused( ai ) ) {
+        check_managed_reset();
         SDL_Delay( 16 );
         CheckMessages();
     }
@@ -7466,6 +7475,7 @@ input_event input_manager::get_input_event( const keyboard_mode preferred_keyboa
     }
     bool ai_handled = false;
     if( ai && cdda_ai::experimental_input_enabled() ) {
+        cdda_ai::check_managed_reset();
         if( inputdelay == 0 ) {
             CheckMessages();
             if( session.owns_input( *ai ) || session.paused( *ai ) ) {
@@ -7477,6 +7487,7 @@ input_event input_manager::get_input_event( const keyboard_mode preferred_keyboa
             const uint32_t manual_start = GetTicks();
             bool boundary_done = false;
             for( ;; ) {
+                cdda_ai::check_managed_reset();
                 CheckMessages();
                 if( session.needs_boundary( *ai ) && !boundary_done ) {
                     auto pixels = ai->latest_frame();
