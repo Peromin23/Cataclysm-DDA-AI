@@ -1,6 +1,7 @@
 #include "game.h"
 #if defined(CDDA_AI_BRIDGE)
 #include "ai_bridge/input_controller.h"
+#include "ai_bridge/episode_manager.h"
 #endif
 #include "map_memory.h"
 
@@ -846,6 +847,11 @@ bool game::start_game()
             overmap_buffer.clear();
             overmap_buffer.init_region_layout();
 
+            #if defined(CDDA_AI_BRIDGE)
+            if( cdda_ai::managed_world_active() ) {
+                return false;
+            }
+            #endif
             if( !query_yn(
                     _( "Try again?\n\nIt may require several attempts until the game finds a valid starting location." ) ) ) {
                 return false;
@@ -2911,7 +2917,7 @@ bool game::is_game_over()
             return false;
         }
 #if defined(CDDA_AI_BRIDGE)
-        if( !cdda_ai::agent_controls_game() ) {
+        if( !cdda_ai::agent_controls_game() && !cdda_ai::managed_world_active() ) {
             bury_screen();
         }
 #else
@@ -2923,7 +2929,7 @@ bool game::is_game_over()
         }
         Messages::deactivate();
 #if defined(CDDA_AI_BRIDGE)
-        if( cdda_ai::agent_controls_game() ) {
+        if( cdda_ai::agent_controls_game() || cdda_ai::managed_world_active() ) {
             // Do not trap a terminal step in a death-camera prompt.
             // cleanup_at_end publishes the final frame before manual UI.
             uquit = QUIT_DIED;
