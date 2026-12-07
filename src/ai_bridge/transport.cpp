@@ -1,0 +1,285 @@
+#include "transport.h"
+#include "bridge.h"
+
+#include <nlohmann/json.hpp>
+#include <zmq.h>
+#include <chrono>
+#include <cerrno>
+#include <stdexcept>
+#include <utility>
+
+namespace cdda_ai
+{
+namespace
+{
+using json = nlohmann::json;
+using clock_type = std::chrono::steady_clock;
+constexpr auto lease = std::chrono::seconds( 30 );
+
+const char *name( phase p ) {
+    switch( p ) {
+        case phase::wait_client: return "wait_client";
+        case phase::wait_action: return "wait_action";
+        case phase::executing: return "executing";
+        case phase::finalizing: return "finalizing";
+        case phase::terminated: return "terminated";
+        case phase::stopping: return "stopping";
+    }
+    return "unknown";
+}
+const char *name( mode m ) {
+    switch( m ) {
+        case mode::ai: return "ai";
+        case mode::manual: return "manual";
+        case mode::paused: return "paused";
+    }
+    return "unknown";
+}
+const char *name( outcome o ) {
+    switch( o ) {
+        case outcome::accepted: return "accepted";
+        case outcome::in_progress: return "in_progress";
+        case outcome::completed: return "completed";
+        case outcome::not_ready: return "not_ready";
+        case outcome::not_connected: return "not_connected";
+        case outcome::wrong_episode: return "wrong_episode";
+        case outcome::wrong_step: return "wrong_step";
+        case outcome::conflicting_step: return "conflicting_step";
+        case outcome::invalid_action: return "invalid_action";
+        case outcome::paused: return "paused";
+        case outcome::manual: return "manual";
+        case outcome::busy: return "busy";
+        case outcome::stopped: return "stopped";
+    }
+    return "unknown";
+}
+
+json snapshot( bridge &b ) {
+    const auto s = b.get_status();
+    return { { "status", "ok" }, { "protocol_version", 0 }, { "phase", name( s.stage ) },
+        { "mode", name( s.control ) }, { "connected", s.connected },
+        { "world_loaded", s.world_loaded }, { "ready", s.ready },
+        { "episode_id", s.episode }, { "next_step_id", s.next_step },
+        { "action_count", s.action_count }, { "in_flight", s.in_flight },
+        { "frame_width", frame_width }, { "frame_height", frame_height },
+        { "frame_format", "RGB24" }, { "lease_seconds", lease.count() } };
+}
+
+json error( const char *code ) {
+    return { { "status", code } };
+}
+
+json describe( const result &r ) {
+    return { { "status", "completed" }, { "episode_id", r.request.episode },
+        { "step_id", r.request.step }, { "action_id", r.request.action },
+        { "reward", r.data.reward }, { "terminated", r.data.terminated },
+        { "truncated", r.data.truncated }, { "frame_width", frame_width },
+        { "frame_height", frame_height }, { "frame_format", "RGB24" },
+        { "info", { { "game_elapsed_seconds", r.data.elapsed_seconds },
+                    { "reward_breakdown", r.data.breakdown }, { "reason", r.data.reason },
+                    { "input_source", r.request.step == 0 ? "initial" : "ai" } } } };
+}
+
+bool receive_part( void *socket, std::string &out, bool &more ) {
+    zmq_msg_t msg;
+    if( zmq_msg_init( &msg ) != 0 ) {
+        return false;
+    }
+    const int size = zmq_msg_recv( &msg, socket, 0 );
+    if( size < 0 ) {
+        zmq_msg_close( &msg );
+        return false;
+    }
+    out.assign( static_cast<const char *>( zmq_msg_data( &msg ) ), zmq_msg_size( &msg ) );
+    more = zmq_msg_more( &msg ) != 0;
+    zmq_msg_close( &msg );
+    return true;
+}
+
+bool send_response( void *socket, const std::string &route, const json &header,
+                    const std::shared_ptr<const result> &frame = nullptr ) {
+    const std::string encoded = header.dump();
+    if( zmq_send( socket, route.data(), route.size(), ZMQ_SNDMORE ) < 0 ||
+        zmq_send( socket, encoded.data(), encoded.size(), frame ? ZMQ_SNDMORE : 0 ) < 0 ) {
+        return false;
+    }
+    return !frame || zmq_send( socket, frame->data.rgb.data(), frame->data.rgb.size(), 0 ) >= 0;
+}
+
+void option( void *socket, int key, int value ) {
+    if( zmq_setsockopt( socket, key, &value, sizeof( value ) ) != 0 ) {
+        throw std::runtime_error( zmq_strerror( zmq_errno() ) );
+    }
+}
+}
+
+transport::transport( bridge &mailbox, std::uint16_t port, std::string token ) :
+    mailbox_( mailbox )
+{
+    if( port == 0 || token.size() < 32 || token.size() > 256 ) {
+        throw std::invalid_argument( "AI port or CDDA_AI_TOKEN invalid (token: 32-256 characters)" );
+    }
+    std::promise<std::string> startup;
+    auto ready = startup.get_future();
+    worker_ = std::thread( &transport::run, this, port, std::move( token ), std::move( startup ) );
+    const std::string failure = ready.get();
+    if( !failure.empty() ) {
+        stop_ = true;
+        worker_.join();
+        throw std::runtime_error( failure );
+    }
+}
+
+transport::~transport()
+{
+    stop_ = true;
+    if( worker_.joinable() ) {
+        worker_.join();
+    }
+}
+
+void transport::run( std::uint16_t port, const std::string &token,
+                     std::promise<std::string> startup )
+{
+    void *context = nullptr;
+    void *socket = nullptr;
+    bool started = false;
+    try {
+        context = zmq_ctx_new();
+        if( !context ) {
+            throw std::runtime_error( "ZeroMQ context creation failed" );
+        }
+        socket = zmq_socket( context, ZMQ_ROUTER );
+        if( !socket ) {
+            throw std::runtime_error( "ZeroMQ ROUTER creation failed" );
+        }
+        option( socket, ZMQ_LINGER, 0 );
+        option( socket, ZMQ_RCVHWM, 16 );
+        option( socket, ZMQ_SNDHWM, 16 );
+        option( socket, ZMQ_SNDTIMEO, 100 );
+        option( socket, ZMQ_ROUTER_MANDATORY, 1 );
+        const std::int64_t max_message = 16384;
+        if( zmq_setsockopt( socket, ZMQ_MAXMSGSIZE, &max_message, sizeof( max_message ) ) != 0 ) {
+            throw std::runtime_error( "ZeroMQ message size limit failed" );
+        }
+        const std::string endpoint = "tcp://127.0.0.1:" + std::to_string( port );
+        if( zmq_bind( socket, endpoint.c_str() ) != 0 ) {
+            throw std::runtime_error( "Cannot bind " + endpoint + ": " + zmq_strerror( zmq_errno() ) );
+        }
+        startup.set_value( "" );
+        started = true;
+        std::string client;
+        auto last_seen = clock_type::now();
+        while( !stop_ ) {
+            if( !client.empty() && clock_type::now() - last_seen >= lease ) {
+                mailbox_.disconnect();
+                client.clear();
+            }
+            zmq_pollitem_t item{ socket, 0, ZMQ_POLLIN, 0 };
+            const int polled = zmq_poll( &item, 1, 50 );
+            if( polled < 0 ) {
+                if( zmq_errno() == EINTR ) {
+                    continue;
+                }
+                throw std::runtime_error( "ZeroMQ poll failed" );
+            }
+            if( polled == 0 || !( item.revents & ZMQ_POLLIN ) ) {
+                continue;
+            }
+            std::string route, payload, discarded;
+            bool more = false;
+            if( !receive_part( socket, route, more ) || !more ||
+                !receive_part( socket, payload, more ) ) {
+                continue;
+            }
+            const bool extra = more;
+            while( more && receive_part( socket, discarded, more ) ) {}
+            json header;
+            std::shared_ptr<const result> frame;
+            try {
+                const json request = json::parse( payload, nullptr, false );
+                if( extra || request.is_discarded() || !request.is_object() ||
+                    !request.contains( "token" ) || !request["token"].is_string() ||
+                    request["token"].get<std::string>() != token ) {
+                    header = error( "unauthorized_or_invalid" );
+                } else {
+                    const std::string op = request.value( "command", "" );
+                    if( op == "hello" && ( client.empty() || client == route ) ) {
+                        client = route;
+                        last_seen = clock_type::now();
+                        mailbox_.connect();
+                        header = snapshot( mailbox_ );
+                    } else if( client.empty() || client != route ) {
+                        header = error( "hello_required_or_client_busy" );
+                    } else {
+                        last_seen = clock_type::now();
+                        if( op == "status" || op == "heartbeat" ) {
+                            header = snapshot( mailbox_ );
+                        } else if( op == "step" ) {
+                            if( !request.contains( "episode_id" ) ||
+                                !request["episode_id"].is_number_unsigned() ||
+                                !request.contains( "step_id" ) ||
+                                !request["step_id"].is_number_unsigned() ||
+                                !request.contains( "action_id" ) ||
+                                !request["action_id"].is_number_unsigned() ||
+                                request["action_id"].get<std::uint64_t>() >
+                                std::numeric_limits<std::uint32_t>::max() ) {
+                                header = error( "invalid_request" );
+                            } else {
+                                command cmd{ request["episode_id"].get<std::uint64_t>(),
+                                             request["step_id"].get<std::uint64_t>(),
+                                             request["action_id"].get<std::uint32_t>() };
+                                const auto r = mailbox_.submit( cmd );
+                                frame = r.value;
+                                header = frame ? describe( *frame ) : error( name( r.code ) );
+                                header["episode_id"] = cmd.episode;
+                                header["step_id"] = cmd.step;
+                            }
+                        } else if( op == "observe" ) {
+                            frame = mailbox_.observe();
+                            header = frame ? describe( *frame ) : error( "not_ready" );
+                        } else if( op == "pause" ) {
+                            mailbox_.pause();
+                            header = snapshot( mailbox_ );
+                        } else if( op == "resume" ) {
+                            header = mailbox_.resume() ? snapshot( mailbox_ ) : error( "cannot_resume" );
+                        } else if( op == "set_mode" && request.value( "mode", "" ) == "manual" ) {
+                            mailbox_.manual();
+                            header = snapshot( mailbox_ );
+                        } else if( op == "disconnect" ) {
+                            mailbox_.disconnect();
+                            client.clear();
+                            header = snapshot( mailbox_ );
+                        } else if( op == "reset" || op == "close" || op == "set_mode" ) {
+                            // Must be wired to the game thread by the Episode/Input adapters.
+                            header = error( "not_implemented" );
+                        } else {
+                            header = error( "unknown_command" );
+                        }
+                    }
+                }
+            } catch( const std::exception & ) {
+                frame.reset();
+                header = error( "invalid_request" );
+            }
+            // A disconnected or slow client must not block game execution.
+            // Fail closed on a send error; a new session can recover the cached response.
+            if( !send_response( socket, route, header, frame ) ) {
+                mailbox_.disconnect();
+                client.clear();
+            }
+        }
+    } catch( const std::exception &e ) {
+        if( !started ) {
+            startup.set_value( e.what() );
+        }
+    }
+    mailbox_.disconnect();
+    if( socket ) {
+        zmq_close( socket );
+    }
+    if( context ) {
+        zmq_ctx_term( context );
+    }
+}
+} // namespace cdda_ai
