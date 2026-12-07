@@ -7291,6 +7291,42 @@ static std::string_view selected_ai_profile()
     return cdda_ai::human_frame_enabled() ? "human-rgb640x480-v1" : "ascii-rgb640x480-experimental";
 }
 
+// The catalogue describes a US-layout logical key, independent of the
+// operator's current physical keyboard layout or IME.
+static SDL_Scancode ai_scancode( int key )
+{
+    if( key & 0x40000000 ) {
+        return static_cast<SDL_Scancode>( key & 0xffff );
+    }
+    if( key >= 'a' && key <= 'z' ) {
+        return static_cast<SDL_Scancode>( SDL_SCANCODE_A + key - 'a' );
+    }
+    if( key >= '1' && key <= '9' ) {
+        return static_cast<SDL_Scancode>( SDL_SCANCODE_1 + key - '1' );
+    }
+    switch( key ) {
+        case '0': return SDL_SCANCODE_0;
+        case ' ': return SDL_SCANCODE_SPACE;
+        case 13: return SDL_SCANCODE_RETURN;
+        case 27: return SDL_SCANCODE_ESCAPE;
+        case 9: return SDL_SCANCODE_TAB;
+        case 8: return SDL_SCANCODE_BACKSPACE;
+        case 127: return SDL_SCANCODE_DELETE;
+        case '-': return SDL_SCANCODE_MINUS;
+        case '=': return SDL_SCANCODE_EQUALS;
+        case '[': return SDL_SCANCODE_LEFTBRACKET;
+        case ']': return SDL_SCANCODE_RIGHTBRACKET;
+        case 92: return SDL_SCANCODE_BACKSLASH;
+        case ';': return SDL_SCANCODE_SEMICOLON;
+        case 39: return SDL_SCANCODE_APOSTROPHE;
+        case ',': return SDL_SCANCODE_COMMA;
+        case '.': return SDL_SCANCODE_PERIOD;
+        case '/': return SDL_SCANCODE_SLASH;
+        case 96: return SDL_SCANCODE_GRAVE;
+        default: return SDL_SCANCODE_UNKNOWN;
+    }
+}
+
 static input_event dispatch_ai_key( std::uint32_t id, keyboard_mode preferred )
 {
     const cdda_ai::action_key *key = cdda_ai::action_at( id );
@@ -7316,9 +7352,7 @@ static input_event dispatch_ai_key( std::uint32_t id, keyboard_mode preferred )
     local.type = SDL_EVENT_KEY_DOWN;
     local.key.windowID = SDL_GetWindowID( ::window.get() );
     local.key.key = static_cast<SDL_Keycode>( key->keycode );
-    local.key.scancode = ( key->keycode & 0x40000000 ) ?
-                         static_cast<SDL_Scancode>( key->keycode & 0xffff ) :
-                         SDL_GetScancodeFromKey( local.key.key, nullptr );
+    local.key.scancode = ai_scancode( key->keycode );
     local.key.mod = key->shift ? KMOD_SHIFT : SDL_KMOD_NONE;
     local.key.down = true;
     local.key.repeat = false;
@@ -7350,6 +7384,15 @@ void cdda_ai::pump_game_input_boundary()
     while( game_input_session.paused( ai ) ) {
         SDL_Delay( 16 );
         CheckMessages();
+    }
+    if( ai.manual_pending() ) {
+        // A sleep/craft/autowalk may last many turns. Hand off at the
+        // next safe simulation boundary instead of waiting for completion.
+        ui_manager::invalidate_all_ui_adaptors();
+        ui_manager::redraw_invalidated();
+        capture_selected_ai_frame();
+        game_input_session.boundary( ai, ai.latest_frame(), to_turn<double>( calendar::turn ),
+                                      selected_ai_profile() );
     }
 }
 
