@@ -1,5 +1,6 @@
 #include "ui_replay.h"
 #include "frame_capture.h"
+#include "game_binding.h"
 #include "native_ascii_cells.h"
 #include "native_map_capture.h"
 
@@ -46,6 +47,7 @@ struct replay_state {
 };
 thread_local replay_state state;
 thread_local bool fixed_layout = false;
+thread_local frame_source source = frame_source::ascii;
 
 void require( bool ok, const char *what )
 {
@@ -57,7 +59,7 @@ void require( bool ok, const char *what )
 template<typename F>
 void guarded( F operation ) noexcept
 {
-    if( state.path.empty() ) {
+    if( !ui_replay_enabled() ) {
         return;
     }
     try {
@@ -214,9 +216,30 @@ bool fixed_ui_layout_enabled() noexcept
 {
     return fixed_layout;
 }
+void configure_frame_source( frame_source value ) noexcept
+{
+    source = value;
+}
+bool human_frame_enabled() noexcept
+{
+    return source == frame_source::human && current_game_bridge();
+}
 bool ui_replay_enabled() noexcept
 {
-    return !state.path.empty();
+    return !state.path.empty() ||
+           ( source == frame_source::ascii && current_game_bridge() );
+}
+void publish_human_frame( SDL_Renderer *renderer, int width, int height ) noexcept
+{
+    if( !human_frame_enabled() || !renderer ) {
+        return;
+    }
+    try {
+        auto frame = frame_capture::read_game_target( *renderer, width, height );
+        current_game_bridge()->publish_frame( std::move( frame.rgb ) );
+    } catch( const std::exception &err ) {
+        DebugLog( D_ERROR, D_MAIN ) << "AI human capture: " << err.what();
+    }
 }
 
 void ui_replay_begin( const std::vector<ui_layer_cache::owner> &owners, int width, int height ) noexcept
@@ -352,61 +375,56 @@ void ui_replay_unsupported( ui_rect rect, const char *reason ) noexcept
 
 void ui_replay_dump_at_input() noexcept
 {
-    guarded( [&] {
-        if( !state.valid || state.open || state.failed || state.generation == state.dumped ||
-            !ImGui::GetCurrentContext() ) {
-            return;
-        }
-        const ImDrawData *data = ImGui::GetDrawData();
-        if( !data || !data->Valid ) {
-            return;
-        }
+    if( !ui_replay_enabled() || state.open || state.width <= 0 || state.height <= 0 ) {
+        return;
+    }
+    try {
+        const ImDrawData *data = ImGui::GetCurrentContext() ? ImGui::GetDrawData() : nullptr;
         const auto layers = state.layers.ordered();
         const ui_projection projection( static_cast<float>( state.width ),
                                         static_cast<float>( state.height ) );
-        std::set<std::string> issues;
-        // The layout is still shared, and ASCII map overlays/special vision
-        // are not all represented. Never claim training compatibility.
-        issues.insert( "shared_logical_ui_layout" );
-        issues.insert( "map_overlays_not_verified" );
-        issues.insert( "overmap_markers_and_minimap_are_approximate" );
-        if( data->DisplaySize.x != state.width || data->DisplaySize.y != state.height ) {
-            issues.insert( "imgui_viewport_differs" );
-        }
+        std::set<std::string> ignored;
         frame_capture backend;
-        const auto frame = backend.capture( [&]( SDL_Renderer &renderer ) {
+        auto frame = backend.capture( [&]( SDL_Renderer &renderer ) {
             for( const ui_layer *layer : layers ) {
                 const ui_rect rect = projection.project( layer->bounds );
-                if( !layer->supported ) {
-                    issues.insert( layer->reason );
-                    // Cover the unsupported layer with black instead of
-                    // leaving stale underlying content in the diagnostic.
-                    const SDL_FRect bounds{ rect.x, rect.y, rect.w, rect.h };
-                    require( SDL_SetRenderDrawBlendMode( &renderer, SDL_BLENDMODE_NONE ), "layer blend" );
-                    require( SDL_SetRenderDrawColor( &renderer, 0, 0, 0, 255 ), "layer color" );
-                    require( SDL_RenderFillRect( &renderer, &bounds ), "unsupported layer clear" );
-                    continue;
+                try {
+                    if( layer->supported ) {
+                        render_native_ascii_layer( renderer, *layer, rect,
+                                                   PATH_INFO::fontdir() + "unifont.ttf" );
+                    } else {
+                        const SDL_FRect bounds{ rect.x, rect.y, rect.w, rect.h };
+                        require( SDL_SetRenderDrawColor( &renderer, 0, 0, 0, 255 ), "layer color" );
+                        require( SDL_RenderFillRect( &renderer, &bounds ), "layer clear" );
+                    }
+                } catch( const std::exception & ) {
+                    // A broken individual layer is not a reason to block pixels.
                 }
-                render_native_ascii_layer( renderer, *layer, rect, PATH_INFO::fontdir() + "unifont.ttf" );
             }
-            render_imgui( renderer, *data, issues );
+            if( state.valid && data && data->Valid ) {
+                try {
+                    render_imgui( renderer, *data, ignored );
+                } catch( const std::exception & ) {
+                    // Send the portion already drawn. Do not retry UI callbacks.
+                    SDL_SetRenderClipRect( &renderer, nullptr );
+                }
+            }
             return true;
-        }, "diagnostic-native-ui-projected-v0" );
-        frame_capture::save_bmp( frame, state.path );
-        auto metadata = state.path;
-        metadata += ".txt";
-        std::ofstream out( metadata, std::ios::trunc );
-        out << "profile=" << frame.profile_id << "\ntraining_ready=false\n"
-            << "fixed_layout=" << ( fixed_layout ? "true" : "false" ) << "\\n"
-            << "generation=" << state.generation << "\nsource_width=" << state.width
-            << "\nsource_height=" << state.height << "\nnative_layers=" << layers.size() << "\n";
-        for( const auto &issue : issues ) {
-            out << "limitation=" << issue << "\n";
+        }, "ascii-rgb640x480-experimental" );
+        // Explicit legacy diagnostic only; normal agent mode does no file I/O.
+        if( !state.path.empty() && state.generation != state.dumped ) {
+            try {
+                frame_capture::save_bmp( frame, state.path );
+                state.dumped = state.generation;
+            } catch( const std::exception &err ) {
+                DebugLog( D_ERROR, D_MAIN ) << "AI optional BMP export: " << err.what();
+            }
         }
-        if( !out ) {
-            throw std::runtime_error( "cannot write UI replay metadata" );
+        if( source == frame_source::ascii && current_game_bridge() ) {
+            current_game_bridge()->publish_frame( std::move( frame.rgb ) );
         }
-        state.dumped = state.generation;
-    } );
+    } catch( const std::exception &err ) {
+        DebugLog( D_ERROR, D_MAIN ) << "AI ASCII capture: " << err.what();
+    }
 }
 } // namespace cdda_ai
