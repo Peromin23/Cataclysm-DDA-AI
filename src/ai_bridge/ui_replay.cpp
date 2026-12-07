@@ -20,12 +20,10 @@
 #include <algorithm>
 #include <cmath>
 #include <exception>
-#include <fstream>
 #include <limits>
 #include <map>
 #include <memory>
 #include <ostream>
-#include <set>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -131,7 +129,7 @@ SDL_Rect clip_rect( const ImDrawCmd &cmd, const ImDrawData &data,
 // Re-rasterize the already-finalized ImGui triangles. No second NewFrame,
 // input, UI callbacks, or use of the human GPU textures. Atlas textures
 // are reconstructed from ImGui's owned CPU pixels on the private renderer.
-void render_imgui( SDL_Renderer &renderer, const ImDrawData &data, std::set<std::string> &issues )
+void render_imgui( SDL_Renderer &renderer, const ImDrawData &data )
 {
     ui_projection projection( data.DisplaySize.x, data.DisplaySize.y );
     std::map<const ImTextureData *, texture_ptr> atlases;
@@ -155,7 +153,6 @@ void render_imgui( SDL_Renderer &renderer, const ImDrawData &data, std::set<std:
         for( const ImDrawCmd &cmd : list->CmdBuffer ) {
             if( cmd.UserCallback ) {
                 // Never execute renderer-specific callbacks again.
-                issues.insert( "imgui_custom_callback" );
                 continue;
             }
             if( cmd.ElemCount == 0 ) {
@@ -169,7 +166,6 @@ void render_imgui( SDL_Renderer &renderer, const ImDrawData &data, std::set<std:
             if( !atlas || !atlas->Pixels ) {
                 // These are usually tiled item/portrait illustrations. A
                 // human GPU texture cannot be shared across SDL renderers.
-                issues.insert( "imgui_external_texture" );
                 continue;
             }
             auto texture = atlases.find( atlas );
@@ -383,7 +379,6 @@ void ui_replay_dump_at_input() noexcept
         const auto layers = state.layers.ordered();
         const ui_projection projection( static_cast<float>( state.width ),
                                         static_cast<float>( state.height ) );
-        std::set<std::string> ignored;
         frame_capture backend;
         auto frame = backend.capture( [&]( SDL_Renderer &renderer ) {
             for( const ui_layer *layer : layers ) {
@@ -403,7 +398,7 @@ void ui_replay_dump_at_input() noexcept
             }
             if( state.valid && data && data->Valid ) {
                 try {
-                    render_imgui( renderer, *data, ignored );
+                    render_imgui( renderer, *data );
                 } catch( const std::exception & ) {
                     // Send the portion already drawn. Do not retry UI callbacks.
                     SDL_SetRenderClipRect( &renderer, nullptr );
