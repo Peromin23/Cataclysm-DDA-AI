@@ -4249,14 +4249,14 @@ void cata_cursesport::curses_drawwindow( const catacurses::window &w )
                 static_cast<float>( TERRAIN_WINDOW_TERM_WIDTH * fontwidth ),
                 static_cast<float>( TERRAIN_WINDOW_TERM_HEIGHT * fontheight ) } );
         } else if( g && w == g->w_overmap && use_tiles && use_tiles_overmap ) {
-            cdda_ai::ui_replay_unsupported( { x, y,
+            cdda_ai::ui_replay_overmap( overmap_ui::redraw_info.center, { x, y,
                 static_cast<float>( OVERMAP_WINDOW_TERM_WIDTH * fontwidth ),
-                static_cast<float>( OVERMAP_WINDOW_TERM_HEIGHT * fontheight ) },
-                "tiled_overmap" );
+                static_cast<float>( OVERMAP_WINDOW_TERM_HEIGHT * fontheight ) } );
         } else if( g && w == g->w_pixel_minimap && pixel_minimap_option ) {
-            cdda_ai::ui_replay_unsupported( { x, y,
+            // Small native local-map view rather than copying the graphical minimap.
+            cdda_ai::ui_replay_local_map( *g, get_map(), { x, y,
                 static_cast<float>( win->width * font->width ),
-                static_cast<float>( win->height * font->height ) }, "pixel_minimap" );
+                static_cast<float>( win->height * font->height ) } );
         } else {
             const auto &active_font = g && w == g->w_terrain && map_font ? map_font :
                                       g && w == g->w_overmap && overmap_font ? overmap_font : font;
