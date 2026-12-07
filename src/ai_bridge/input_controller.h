@@ -1,0 +1,145 @@
+#pragma once
+#include "action_catalog.h"
+#include "game_binding.h"
+
+#include <algorithm>
+#include <optional>
+#include <string_view>
+
+namespace cdda_ai
+{
+// Explicit opt-in; regular bridge frame inspection remains manual.
+class input_session
+{
+    public:
+        void configure( bool enabled ) { enabled_ = enabled; }
+        bool enabled() const { return enabled_; }
+        bool world() const { return world_; }
+        void begin_world( bridge &b ) {
+            world_ = true;
+            start_requested_ = enabled_;
+            active_.reset();
+            b.world_loaded( true );
+        }
+        void end_world( bridge &b ) {
+            world_ = false;
+            start_requested_ = false;
+            active_.reset();
+            b.world_loaded( false );
+        }
+        bool owns_input( const bridge &b ) const {
+            if( !enabled_ || !world_ ) {
+                return false;
+            }
+            const auto s = b.get_status();
+            return start_requested_ ||
+                   ( ( s.ready || s.in_flight ) && s.control != mode::manual );
+        }
+        bool paused( const bridge &b ) const {
+            return enabled_ && world_ && b.should_pause();
+        }
+        void toggle_manual( bridge &b ) {
+            if( !enabled_ || !world_ ) {
+                return;
+            }
+            if( owns_input( b ) ) {
+                start_requested_ = false;
+                b.manual();
+            } else {
+                if( b.get_status().control == mode::paused ) {
+                    ( void )b.resume();
+                }
+                start_requested_ = true;
+            }
+        }
+        void toggle_pause( bridge &b ) {
+            if( !enabled_ || !world_ || start_requested_ ) {
+                return;
+            }
+            if( b.should_pause() ) {
+                ( void )b.resume();
+            } else {
+                b.pause();
+            }
+        }
+        bool needs_boundary( const bridge &b ) const {
+            return owns_input( b ) || active_.has_value();
+        }
+        // Only a new, real frame captured at this boundary may complete a
+        // normal transition. The caller pumps the window while retrying.
+        void boundary( bridge &b, const std::shared_ptr<const std::vector<std::uint8_t>> &pixels,
+                       double now, std::string_view profile ) {
+            if( !enabled_ || !world_ || !pixels ) {
+                return;
+            }
+            observation obs;
+            obs.rgb = *pixels;
+            obs.capture_profile_id = std::string( profile );
+            if( active_ ) {
+                obs.elapsed_seconds = std::max( 0.0, now - started_ );
+                b.finish( *active_, std::move( obs ) );
+                active_.reset();
+            } else if( start_requested_ ) {
+                b.begin_episode( static_cast<std::uint32_t>( action_keys.size() ), std::move( obs ) );
+                start_requested_ = false;
+            }
+        }
+        std::optional<command> take( bridge &b, double now ) {
+            if( !owns_input( b ) || start_requested_ || active_ ) {
+                return std::nullopt;
+            }
+            auto cmd = b.take();
+            if( cmd ) {
+                active_ = cmd;
+                started_ = now;
+            }
+            return cmd;
+        }
+        void terminal( bridge &b, const std::shared_ptr<const std::vector<std::uint8_t>> &pixels,
+                       double now, std::string_view profile, bool died ) {
+            if( active_ && pixels ) {
+                observation obs;
+                obs.rgb = *pixels;
+                obs.capture_profile_id = std::string( profile );
+                obs.elapsed_seconds = std::max( 0.0, now - started_ );
+                obs.terminated = died;
+                obs.truncated = !died;
+                obs.reason = died ? "death" : "world_exit";
+                b.finish( *active_, std::move( obs ) );
+            }
+            end_world( b );
+        }
+    private:
+        bool enabled_ = false;
+        bool world_ = false;
+        bool start_requested_ = false;
+        std::optional<command> active_;
+        double started_ = 0;
+};
+
+inline thread_local input_session game_input_session;
+
+inline bool agent_controls_game() {
+    const auto *b = current_game_bridge();
+    return b && game_input_session.owns_input( *b );
+}
+inline bool experimental_input_enabled() {
+    return current_game_bridge() && game_input_session.enabled() && game_input_session.world();
+}
+
+// Enforce semantic blocks at input-context and final gameplay dispatch.
+// Ordinary local QUIT (Escape/cancel) is intentionally not blocked.
+inline bool administrative_action( std::string_view action ) {
+    constexpr std::string_view blocked[] = {
+        "save", "quicksave", "quickload", "SUICIDE", "HELP_KEYBINDINGS",
+        "toggle_language_to_en", "help", "DISPLAY_HELP", "open_options",
+        "open_autopickup", "open_autonotes", "open_safemode", "open_color",
+        "open_world_mods", "open_distraction_manager", "debug", "debug_mode",
+        "toggle_fullscreen", "toggle_pixel_minimap", "toggle_panel_adm",
+        "panel_mgmt", "reload_tileset", "toggle_prevent_occlusion",
+        "diary", "debug_hour_timer"
+    };
+    return action.substr( 0, 6 ) == "debug_" ||
+           std::find( std::begin( blocked ), std::end( blocked ), action ) != std::end( blocked );
+}
+} // namespace cdda_ai
