@@ -7344,6 +7344,9 @@ void cdda_ai::pump_game_input_boundary()
         return;
     }
     auto &ai = *current_game_bridge();
+    if( !game_input_session.owns_input( ai ) && !game_input_session.paused( ai ) ) {
+        return;
+    }
     CheckMessages();
     while( game_input_session.paused( ai ) ) {
         SDL_Delay( 16 );
@@ -7414,6 +7417,9 @@ input_event input_manager::get_input_event( const keyboard_mode preferred_keyboa
     // A nonblocking service poll during an agent action does not make
     // an observation or consume another action.
     if( !cdda_ai::agent_controls_game() || inputdelay != 0 ) {
+        if( cdda_ai::agent_controls_game() ) {
+            ui_manager::redraw_invalidated();
+        }
         capture_selected_ai_frame();
     }
     bool ai_handled = false;
