@@ -204,7 +204,7 @@ class bridge
                 { next_episode, 0, 0 }, std::move( initial )
             } );
             previous_terminal_.reset();
-            if( latest_ && ( latest_->data.terminated || latest_->data.truncated ) ) {
+            if( reset_generating_ && latest_ && ( latest_->data.terminated || latest_->data.truncated ) ) {
                 previous_terminal_ = latest_;
             }
             terminal_notice_.reset();
