@@ -665,6 +665,10 @@ void cataimgui::client::new_frame( int display_buffer_w, int display_buffer_h )
     }
 
     ImGui::NewFrame();
+#if defined(CDDA_AI_BRIDGE)
+    ai_key_in_frame_ = ai_key_pending_;
+    ai_key_pending_ = false;
+#endif
 #if 0 and not TUI
     freetype_test.ShowFontsOptionsWindow();
 #endif
@@ -686,6 +690,14 @@ void cataimgui::client::end_frame()
         io.AddKeyEvent( cata_key_to_imgui( code ), false );
     }
     cata_input_trail.clear();
+#if defined(CDDA_AI_BRIDGE)
+    if( ai_key_in_frame_ ) {
+        // CDDA disables ImGui trickle queue: keydown+keyup in one poll
+        // would disappear before NewFrame. Release only after consumption.
+        io.ClearInputKeys();
+        ai_key_in_frame_ = false;
+    }
+#endif
 }
 
 void cataimgui::client::abort_frame()
@@ -701,6 +713,14 @@ void cataimgui::client::abort_frame()
         io.AddKeyEvent( cata_key_to_imgui( code ), false );
     }
     cata_input_trail.clear();
+#if defined(CDDA_AI_BRIDGE)
+    if( ai_key_in_frame_ ) {
+        // CDDA disables ImGui trickle queue: keydown+keyup in one poll
+        // would disappear before NewFrame. Release only after consumption.
+        io.ClearInputKeys();
+        ai_key_in_frame_ = false;
+    }
+#endif
 }
 
 bool cataimgui::clear_pending()
@@ -839,6 +859,8 @@ void cataimgui::client::clear_input_for_ai()
         io.ClearInputKeys();
         io.ClearInputMouse();
         cata_input_trail.clear();
+        ai_key_pending_ = false;
+        ai_key_in_frame_ = false;
     }
 }
 #endif
