@@ -454,6 +454,78 @@ void map::draw( const catacurses::window &w, const tripoint_bub_ms &center )
     }
 }
 
+#if defined(CDDA_AI_BRIDGE)
+void map::draw_ascii_observation( const catacurses::window &w,
+                                  const tripoint_bub_ms &center ) const
+{
+    // Do not call map::draw(): it returns immediately in tiles mode and
+    // normally updates visibility/memory and consumes cosmetic RNG.
+    const visibility_variables &cache = get_visibility_variables_cache();
+    const auto &visibility = get_cache_ref( center.z() ).visibility_cache;
+    const int width = getmaxx( w );
+    const int height = getmaxy( w );
+    const tripoint_bub_ms origin = center - tripoint_rel_ms( width / 2, height / 2, 0 );
+    const avatar &player = get_avatar();
+    drawsq_params params = drawsq_params().memorize( false ).stable_symbols( true );
+    const auto memory_symbol = [&]( const tripoint_bub_ms &p ) -> int {
+        const memorized_tile &mt = player.get_memorized_tile( get_abs( p ) );
+        // In tiles mode map memory usually has terrain/decoration IDs rather
+        // than a curses symbol. Resolve only saved IDs, never live hidden tiles.
+        const furn_str_id furn( mt.get_dec_id() );
+        if( furn.is_valid() && !furn.is_null() ) {
+            return furn->symbol();
+        }
+        const trap_str_id trap( mt.get_dec_id() );
+        if( trap.is_valid() && !trap.is_null() ) {
+            return trap->sym;
+        }
+        const ter_str_id ter( mt.get_ter_id() );
+        if( ter.is_valid() && !ter.is_null() ) {
+            return ter->symbol();
+        }
+        return mt.symbol != 0 ? static_cast<int>( mt.symbol ) : ' ';
+    };
+    for( int y = 0; y < height; ++y ) {
+        for( int x = 0; x < width; ++x ) {
+            const tripoint_bub_ms p = origin + tripoint_rel_ms( x, y, 0 );
+            wmove( w, point( x, y ) );
+            if( !inbounds( p ) ) {
+                // Out-of-bubble memory is not loaded by the diagnostic.
+                wputch( w, c_black, ' ' );
+                continue;
+            }
+            const lit_level light = visibility[p.x()][p.y()];
+            const visibility_type vis = get_visibility( light, cache );
+            switch( vis ) {
+                case visibility_type::LIT:
+                    wputch( w, c_light_gray, '#' );
+                    continue;
+                case visibility_type::BOOMER:
+                    wputch( w, c_pink, '#' );
+                    continue;
+                case visibility_type::BOOMER_DARK:
+                    wputch( w, c_magenta, '#' );
+                    continue;
+                case visibility_type::CLEAR:
+                    break;
+                default:
+                    wputch( w, c_brown, memory_symbol( p ) );
+                    continue;
+            }
+            params.low_light( light == lit_level::LOW ).bright_light( light == lit_level::BRIGHT );
+            const const_maptile tile = maptile_at_internal( p );
+            if( !draw_maptile( w, p, tile, params ) ) {
+                const tripoint_bub_ms below = p + tripoint::below;
+                if( inbounds( below ) ) {
+                    const const_maptile lower = maptile_at_internal( below );
+                    draw_from_above( w, below, lower, params );
+                }
+            }
+        }
+    }
+}
+#endif
+
 void map::drawsq( const catacurses::window &w, const tripoint_bub_ms &p,
                   const drawsq_params &params ) const
 {
@@ -542,7 +614,7 @@ bool map::draw_maptile( const catacurses::window &w, const tripoint_bub_ms &p,
     if( curr_trap.can_see( p, player_character ) ) {
         tercol = curr_trap.color;
         if( curr_trap.sym == '%' ) {
-            switch( rng( 1, 5 ) ) {
+            switch( params.stable_symbols() ? 1 : rng( 1, 5 ) ) {
                 case 1:
                     memory_sym = sym = '*';
                     break;
@@ -575,7 +647,7 @@ bool map::draw_maptile( const catacurses::window &w, const tripoint_bub_ms &p,
             // Do nothing, a '&' indicates invisible fields.
         } else if( field_symbol == "*" ) {
             // A random symbol.
-            switch( rng( 1, 5 ) ) {
+            switch( params.stable_symbols() ? 1 : rng( 1, 5 ) ) {
                 case 1:
                     memory_sym = sym = '*';
                     break;
