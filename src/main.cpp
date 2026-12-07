@@ -63,6 +63,11 @@
 #include "type_id.h"
 #include "ui_manager.h"
 #include "cata_imgui.h"
+
+#if defined(CDDA_AI_BRIDGE)
+#include "ai_bridge/bridge.h"
+#include "ai_bridge/transport.h"
+#endif
 #if defined(MACOSX) || defined(__CYGWIN__)
 #   include <unistd.h> // getpid()
 #endif
@@ -281,6 +286,7 @@ struct cli_opts {
     std::vector<std::string> opts;
     std::string world; /** if set try to load first save in this world on startup */
     bool disable_ascii_art = false;
+    int ai_port = 0;
 };
 
 cli_opts parse_commandline( int argc, const char **argv )
@@ -292,6 +298,22 @@ cli_opts parse_commandline( int argc, const char **argv )
     constexpr std::string_view section_user_directory = "User directories";
     constexpr std::string_view section_accessibility = "Accessibility";
     const std::vector<arg_handler> first_pass_arguments = {{
+            {
+                "--ai-port", "<port>",
+                "Start experimental local AI bridge (requires CMake CDDA_AI_BRIDGE=ON)",
+                section_default,
+                1,
+                [&result]( int, const char **params ) -> int {
+                    char *end = nullptr;
+                    const long port = std::strtol( params[0], &end, 10 );
+                    if( end == params[0] || *end != '\0' || port < 1 || port > 65535 ) {
+                        std::cerr << "Invalid AI port (1..65535)\n";
+                        std::exit( EXIT_FAILURE );
+                    }
+                    result.ai_port = static_cast<int>( port );
+                    return 1;
+                }
+            },
             {
                 "--seed", "<string of letters and or numbers>",
                 "Sets the random number generator's seed value",
@@ -869,7 +891,11 @@ void select_initial_language()
 #endif
 }
 
-void run_game_loop( cli_opts &cli )
+void run_game_loop( cli_opts &cli
+#if defined(CDDA_AI_BRIDGE)
+                    , cdda_ai::bridge *ai
+#endif
+                  )
 {
     main_menu::queued_world_to_load = std::move( cli.world );
 
@@ -881,7 +907,19 @@ void run_game_loop( cli_opts &cli )
 
         shared_ptr_fast<ui_adaptor> ui = g->create_or_get_main_ui_adaptor();
         get_event_bus().send<event_type::game_begin>( getVersionString() );
+#if defined(CDDA_AI_BRIDGE)
+        if( ai ) {
+            // Providers are not installed yet: expose lifecycle only, never
+            // accept AI input until a real initial ASCII observation is ready.
+            ai->world_loaded( true );
+        }
+#endif
         while( !g->do_turn() ) {}
+#if defined(CDDA_AI_BRIDGE)
+        if( ai ) {
+            ai->world_loaded( false );
+        }
+#endif
         cata_timer::print_stats();
     }
 }
@@ -950,7 +988,32 @@ int main( int argc, const char *argv[] )
     select_initial_language();
     replay_buffered_debugmsg_prompts();
 
+#if defined(CDDA_AI_BRIDGE)
+    std::unique_ptr<cdda_ai::bridge> ai;
+    std::unique_ptr<cdda_ai::transport> ai_transport;
+    if( cli.ai_port != 0 ) {
+        try {
+            ai = std::make_unique<cdda_ai::bridge>();
+            const char *token = std::getenv( "CDDA_AI_TOKEN" );
+            ai_transport = std::make_unique<cdda_ai::transport>(
+                               *ai, static_cast<std::uint16_t>( cli.ai_port ), token ? token : "" );
+        } catch( const std::exception &err ) {
+            popup( "AI Bridge startup failed: %s", err.what() );
+            return EXIT_FAILURE;
+        }
+    }
+    run_game_loop( cli, ai.get() );
+    if( ai ) {
+        ai->stop();
+    }
+    ai_transport.reset();
+#else
+    if( cli.ai_port != 0 ) {
+        popup( "AI Bridge is not built. Use CMake CDDA_AI_BRIDGE=ON." );
+        return EXIT_FAILURE;
+    }
     run_game_loop( cli );
+#endif
 
     exit_handler( -999 );
     return 0;
