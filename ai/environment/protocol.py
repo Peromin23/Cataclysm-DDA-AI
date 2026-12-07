@@ -21,21 +21,27 @@ class BridgeClient:
         self.socket.connect(f"tcp://127.0.0.1:{port}")
         self.token = token
         self.outstanding = False
+        self._request_fields = None
         self._pending_reset = None
         self._auto_ack_episode = None
 
     def request(self, command, **fields):
         # A timed-out receive still owns its outstanding request. Drain it
         # before sending anything else; never mistake an old reply for a new one.
+        payload = {"command": command, "token": self.token, **fields}
         if self.outstanding:
-            raise BridgeError("Previous request timed out; call receive() or reconnect.")
-        self.socket.send_json({"command": command, "token": self.token, **fields})
+            if payload != self._request_fields:
+                raise BridgeError("A different request is outstanding; retry the original request.")
+            return self.receive()
+        self.socket.send_json(payload)
+        self._request_fields = payload
         self.outstanding = True
         return self.receive()
 
     def receive(self):
         parts = self.socket.recv_multipart()
         self.outstanding = False
+        self._request_fields = None
         if not 1 <= len(parts) <= 2:
             raise BridgeError("Invalid multipart reply")
         header = json.loads(parts[0])
@@ -62,14 +68,19 @@ class BridgeClient:
         """First managed world starts automatically; obtain observation 0."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            status, _ = self.request("status")
-            if status.get("generation_error"):
-                raise BridgeError(status["generation_error"])
-            if status.get("ready"):
+            observing = self.outstanding and self._request_fields["command"] == "observe"
+            if not observing:
+                status, _ = self.request("status")
+                if status.get("status") != "ok" or status.get("generation_error"):
+                    raise BridgeError(status.get("generation_error") or str(status))
+                observing = status.get("ready")
+            if observing:
                 header, frame = self.request("observe")
-                if frame is not None and header.get("step_id") == 0:
+                if (header.get("status") == "completed" and frame is not None
+                        and header.get("step_id") == 0
+                        and not header.get("terminated") and not header.get("truncated")):
                     return header, frame
-                raise BridgeError("Initial observation already consumed; use reset()")
+                raise BridgeError("Initial observation unavailable; use reset() or a new segment")
             time.sleep(0.1)
         raise TimeoutError("Initial observation not ready")
 
@@ -91,7 +102,7 @@ class BridgeClient:
             self._pending_reset = fields
         deadline = time.monotonic() + timeout
         while True:
-            header, frame = self.receive() if self.outstanding else self.request("reset", **fields)
+            header, frame = self.request("reset", **fields)
             state = header.get("status")
             if header.get("request_id") != fields["request_id"]:
                 raise BridgeError(f"Unmatched reset response: {header}")
@@ -156,8 +167,15 @@ class BridgeClient:
             time.sleep(0.02)
 
     def close(self):
-        self.socket.close()
-        self.context.term()
+        if not self.socket.closed:
+            try:
+                if not self.outstanding:
+                    self.request("disconnect")
+            except (BridgeError, zmq.ZMQError):
+                pass
+            finally:
+                self.socket.close()
+                self.context.term()
 
     def __enter__(self):
         return self

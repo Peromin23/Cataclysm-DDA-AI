@@ -1,0 +1,103 @@
+"""Parallel independent CDDA environments, each socket owned by one worker."""
+from concurrent.futures import ThreadPoolExecutor
+import numpy as np
+
+from .env import CDDAEnv
+
+
+class VectorError(RuntimeError):
+    def __init__(self, results, errors):
+        super().__init__("Vector operation failed at indices " + str(sorted(errors)))
+        self.results = results
+        self.errors = errors
+
+
+class VectorCDDAEnv:
+    def __init__(self, endpoints, *, env_factory=CDDAEnv, **kwargs):
+        endpoints = list(endpoints)
+        if not endpoints or len({p for p, _ in endpoints}) != len(endpoints):
+            raise ValueError("Provide unique (port, token) endpoints")
+        self.num_envs = len(endpoints)
+        self._workers = [ThreadPoolExecutor(max_workers=1) for _ in endpoints]
+        self._envs = [None] * self.num_envs
+        self._closed = False
+        futures = [w.submit(env_factory, port=p, token=t, **kwargs)
+                   for w, (p, t) in zip(self._workers, endpoints)]
+        errors = {}
+        for i, future in enumerate(futures):
+            try:
+                self._envs[i] = future.result()
+            except Exception as exc:
+                errors[i] = exc
+        if errors:
+            self.close()
+            raise VectorError({}, errors)
+        self.action_space = self._envs[0].action_space
+        self.observation_space = self._envs[0].observation_space
+
+    def _batch(self, method, args):
+        if self._closed:
+            raise RuntimeError("Vector environment is closed")
+        futures = {i: self._workers[i].submit(getattr(self._envs[i], method), *a)
+                   for i, a in args.items()}
+        results, errors = {}, {}
+        for i, future in futures.items():
+            try:
+                results[i] = future.result()
+            except Exception as exc:
+                errors[i] = exc
+        if errors:
+            # Successful transitions remain available; never replay whole batch.
+            raise VectorError(results, errors)
+        return results
+
+    def reset(self):
+        rows = self._batch("reset", {i: () for i in range(self.num_envs)})
+        return np.stack([r[0] for r in rows.values()]), [r[1] for r in rows.values()]
+
+    def _index(self, index):
+        if not 0 <= index < self.num_envs:
+            raise IndexError(index)
+        return index
+
+    def reset_at(self, index):
+        i = self._index(index)
+        return self._batch("reset", {i: ()})[i]
+
+    def step_at(self, index, action):
+        i = self._index(index)
+        return self._batch("step", {i: (action,)})[i]
+
+    def step(self, actions):
+        actions = list(actions)
+        if len(actions) != self.num_envs:
+            raise ValueError("One action per environment required")
+        if not all(self.action_space.contains(a) for a in actions):
+            raise ValueError("Action outside manifest")
+        rows = list(self._batch("step", {i: (a,) for i, a in enumerate(actions)}).values())
+        return (np.stack([r[0] for r in rows]),
+                np.asarray([r[1] for r in rows], dtype=np.float32),
+                np.asarray([r[2] for r in rows], dtype=bool),
+                np.asarray([r[3] for r in rows], dtype=bool),
+                [r[4] for r in rows])
+
+    def heartbeat(self):
+        return self._batch("heartbeat", {i: () for i in range(self.num_envs)})
+
+    def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        futures = [w.submit(e.close) for w, e in zip(self._workers, self._envs) if e is not None]
+        try:
+            for future in futures:
+                future.result()
+        finally:
+            for worker in self._workers:
+                worker.shutdown(wait=True)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()

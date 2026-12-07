@@ -1,0 +1,3 @@
+-r requirements-bridge.txt
+numpy>=1.24
+# Optional: gymnasium (GymCDDAEnv); Pillow (environment_viewer.py)

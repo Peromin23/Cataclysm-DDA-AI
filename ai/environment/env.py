@@ -1,0 +1,217 @@
+"""Single trusted CDDA environment; one owner thread per connection."""
+from dataclasses import dataclass
+import json
+import math
+import operator
+import os
+from pathlib import Path
+
+import numpy as np
+import zmq
+
+from .frame_buffer import FrameBuffer, SHAPE, rgb_array
+from .protocol import BridgeClient, BridgeError
+
+
+@dataclass(frozen=True)
+class Discrete:
+    n: int
+
+    def sample(self):
+        return int(np.random.default_rng().integers(self.n))
+
+    def contains(self, value):
+        try:
+            return not isinstance(value, (bool, np.bool_)) and 0 <= operator.index(value) < self.n
+        except TypeError:
+            return False
+
+
+@dataclass(frozen=True)
+class ObservationSpace:
+    shape: tuple = SHAPE
+    dtype: object = np.dtype(np.uint8)
+    low: int = 0
+    high: int = 255
+
+    def contains(self, value):
+        return isinstance(value, np.ndarray) and value.shape == self.shape and value.dtype == self.dtype
+
+
+def load_manifest(path=None):
+    path = Path(path) if path else Path(__file__).resolve().parents[1] / "config/actions.json"
+    raw = path.read_text(encoding="utf-8")
+    manifest = json.loads(raw)
+    actions = manifest["actions"]
+    if not actions or [a["id"] for a in actions] != list(range(len(actions))):
+        raise ValueError("Invalid action manifest")
+    digest = 2166136261
+    for byte in raw.encode("utf-8"):
+        digest = ((digest ^ byte) * 16777619) & 0xFFFFFFFF
+    return actions, manifest["version"], f"fnv1a32:{digest:08x}"
+
+
+class CDDAEnv:
+    """Gym-like API without a mandatory Gymnasium installation.
+
+    Reset first; do not share the socket between threads. A timed-out step
+    must be retried with the same action. No invented terminal transition.
+    """
+    def __init__(self, port, token=None, *, timeout_ms=3000, step_timeout=120,
+                 reset_timeout=300, manifest_path=None, client_factory=BridgeClient):
+        self.port = port
+        token = token if token is not None else os.environ.get("CDDA_AI_TOKEN")
+        if not token:
+            raise ValueError("CDDA_AI_TOKEN or explicit token is required")
+        self.actions, self.manifest_version, self.manifest_hash = load_manifest(manifest_path)
+        self.action_space = Discrete(len(self.actions))
+        self.observation_space = ObservationSpace()
+        self._client = client_factory(port=port, token=token, timeout_ms=timeout_ms)
+        self._fifo = FrameBuffer()
+        self._hello = None
+        self._closed = False
+        self._pending = None
+        self._needs_reset = True
+        self._resetting = False
+        self._step_timeout = step_timeout
+        self._reset_timeout = reset_timeout
+        self.episode_id = None
+        self.next_step_id = 1
+        self.capture_profile_id = None
+
+    def _connect(self):
+        if self._closed:
+            raise BridgeError("Environment is closed")
+        if self._hello is None:
+            header, _ = self._client.request("hello")
+            if (header.get("status") != "ok" or header.get("protocol_version") != 0
+                    or header.get("frame_width") != 640 or header.get("frame_height") != 480
+                    or header.get("frame_format") != "RGB24"
+                    or header.get("action_manifest_version") != self.manifest_version
+                    or header.get("action_manifest_hash") != self.manifest_hash
+                    or header.get("action_count") not in (0, self.action_space.n)):
+                raise BridgeError("Incompatible bridge or action manifest: " + str(header))
+            self._hello = header
+        return self._hello
+
+    def _command(self, command):
+        self._connect()
+        header, _ = self._client.request(command)
+        if header.get("status") != "ok":
+            raise BridgeError(str(header))
+        return header
+
+    def status(self):
+        return self._command("status")
+
+    def heartbeat(self):
+        return self._command("heartbeat")
+
+    def pause(self):
+        return self._command("pause")
+
+    def resume(self):
+        return self._command("resume")
+
+    def _check(self, header, pixels):
+        if (header.get("status") != "completed" or pixels is None
+                or header.get("instance_id") != str(self.port)):
+            raise BridgeError("Invalid or foreign observation")
+        for key in ("episode_id", "step_id"):
+            if type(header.get(key)) is not int or header[key] < 0:
+                raise BridgeError("Invalid " + key)
+        if type(header.get("terminated")) is not bool or type(header.get("truncated")) is not bool:
+            raise BridgeError("Invalid terminal flags")
+        if not isinstance(header.get("info"), dict):
+            raise BridgeError("Invalid observation info")
+        reward = header.get("reward")
+        if type(reward) not in (int, float) or not math.isfinite(reward):
+            raise BridgeError("Invalid reward")
+        rgb_array(pixels)
+
+    def _info(self, header):
+        return dict(header["info"], instance_id=header["instance_id"],
+                    episode_id=header["episode_id"], step_id=header["step_id"],
+                    capture_profile_id=header.get("capture_profile_id", ""),
+                    action_manifest_hash=self.manifest_hash)
+
+    def reset(self, *, seed=None, options=None):
+        if seed is not None:
+            raise NotImplementedError("Set seed at game launch (--ai-episode-seed); wire v0 cannot set it")
+        if options:
+            raise ValueError("No reset options are supported by wire v0")
+        if self._pending is not None:
+            raise BridgeError("Retry the pending step before reset")
+        hello = self._connect()
+        self._needs_reset = True
+        self._resetting = True
+        try:
+            if self.episode_id is None or not hello.get("managed_episodes"):
+                header, pixels = self._client.wait_initial(timeout=self._reset_timeout)
+            else:
+                header, pixels = self._client.reset(episode_id=self.episode_id, timeout=self._reset_timeout)
+            self._check(header, pixels)
+            if (header["step_id"] != 0 or header["terminated"] or header["truncated"]
+                    or header["episode_id"] == self.episode_id):
+                raise BridgeError("Reset did not produce a new initial observation")
+            self._fifo.reset(pixels)
+            self.episode_id = header["episode_id"]
+            self.next_step_id = 1
+            self.capture_profile_id = header.get("capture_profile_id", "")
+            self._needs_reset = False
+            self._resetting = False
+            return self._fifo.observation(), self._info(header)
+        except (TimeoutError, zmq.Again):
+            # Preserve the reset identity and block actions until retried.
+            raise
+        except Exception:
+            self._resetting = False
+            raise
+
+    def step(self, action_id):
+        if self._closed or self._needs_reset or self._resetting:
+            raise BridgeError("Reset required before step")
+        if not self.action_space.contains(action_id):
+            raise ValueError("Action outside manifest")
+        action_id = operator.index(action_id)
+        if self._pending is not None and action_id != self._pending:
+            raise BridgeError("Retry the same action after timeout")
+        self._pending = action_id
+        try:
+            header, pixels = self._client.step(self.episode_id, self.next_step_id, action_id,
+                                               timeout=self._step_timeout)
+            self._check(header, pixels)
+            if (header["episode_id"] != self.episode_id or header["step_id"] != self.next_step_id
+                    or header.get("action_id") != action_id
+                    or header.get("capture_profile_id", "") != self.capture_profile_id):
+                raise BridgeError("Observation identity or capture profile changed")
+            if header["info"].get("input_source") != "ai":
+                raise BridgeError("Non-AI transition")
+            self._fifo.append(pixels)
+            self.next_step_id += 1
+            self._pending = None
+            self._needs_reset = header["terminated"] or header["truncated"]
+            return (self._fifo.observation(), float(header["reward"]),
+                    header["terminated"], header["truncated"], self._info(header))
+        except (TimeoutError, zmq.Again):
+            raise
+        except Exception:
+            self._pending = None
+            self._needs_reset = True
+            raise
+
+    def render(self):
+        self._connect()
+        pixels = self._client.frame()
+        return None if pixels is None else rgb_array(pixels).copy()
+
+    def close(self):
+        if not self._closed:
+            self._closed = True
+            self._client.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
