@@ -61,7 +61,8 @@ json snapshot( bridge &b ) {
         { "mode", name( s.control ) }, { "connected", s.connected },
         { "world_loaded", s.world_loaded }, { "ready", s.ready },
         { "episode_id", s.episode }, { "next_step_id", s.next_step },
-        { "action_count", s.action_count }, { "action_manifest_version", action_manifest_version },
+        { "auto_restart", b.auto_restart() }, { "managed_episodes", b.managed_episodes() },
+        { "generation_error", b.generation_error() }, { "action_count", s.action_count }, { "action_manifest_version", action_manifest_version },
         { "action_manifest_hash", std::string( action_manifest_hash ) },
         { "in_flight", s.in_flight },
         { "frame_width", frame_width }, { "frame_height", frame_height },
@@ -271,7 +272,27 @@ void transport::run( std::uint16_t port, const std::string &token,
                             mailbox_.disconnect();
                             client.clear();
                             header = snapshot( mailbox_ );
-                        } else if( op == "reset" || op == "close" || op == "set_mode" ) {
+                        } else if( op == "reset" ) {
+                            if( !request.contains( "episode_id" ) ||
+                                !request["episode_id"].is_number_unsigned() ||
+                                !request.contains( "request_id" ) || !request["request_id"].is_string() ) {
+                                header = error( "invalid_request" );
+                            } else {
+                                const auto id = request["request_id"].get<std::string>();
+                                const auto r = mailbox_.request_reset( id, request["episode_id"].get<std::uint64_t>() );
+                                if( r.value ) {
+                                    frame = std::shared_ptr<const std::vector<std::uint8_t>>(
+                                                r.value, &r.value->data.rgb );
+                                    header = describe( *r.value );
+                                } else {
+                                    header = { { "status", r.status } };
+                                    if( !r.error.empty() ) {
+                                        header["error"] = r.error;
+                                    }
+                                }
+                                header["request_id"] = id;
+                            }
+                        } else if( op == "close" || op == "set_mode" ) {
                             // Must be wired to the game thread by the Episode/Input adapters.
                             header = error( "not_implemented" );
                         } else {
@@ -286,6 +307,9 @@ void transport::run( std::uint16_t port, const std::string &token,
             // A disconnected or slow client must not block game execution.
             // Fail closed on a send error; a new session can recover the cached response.
             header["instance_id"] = std::to_string( port );
+            if( header.value( "terminated", false ) || header.value( "truncated", false ) ) {
+                header["auto_restart"] = mailbox_.auto_restart() && header.value( "terminated", false );
+            }
             if( !send_response( socket, route, header, frame ) ) {
                 mailbox_.disconnect();
                 client.clear();
