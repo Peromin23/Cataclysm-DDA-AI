@@ -18,6 +18,7 @@ int main( int argc, char **argv ) {
     cdda_ai::transport t( b, static_cast<std::uint16_t>( port ), std::getenv( "CDDA_AI_TOKEN" ) );
     cdda_ai::observation initial;
     initial.rgb.resize( cdda_ai::frame_bytes );
+    b.publish_frame( std::vector<std::uint8_t>( cdda_ai::frame_bytes, 77 ) );
     b.begin_episode( 128, std::move( initial ) );
     std::cout << "Synthetic fixture ready; Ctrl+C to stop.\n";
     for( ;; ) {
