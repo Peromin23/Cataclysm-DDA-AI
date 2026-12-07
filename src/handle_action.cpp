@@ -234,7 +234,9 @@ class user_turn
 
         int moves_elapsed() {
 #if defined(CDDA_AI_BRIDGE)
-            if( cdda_ai::agent_controls_game() ) {
+            if( cdda_ai::experimental_input_enabled() ) {
+                // The wall clock may include a long agent wait before a
+                // manual takeover. Disable real-time charging for this session.
                 return 0;
             }
 #endif
