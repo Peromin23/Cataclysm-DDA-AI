@@ -1,4 +1,7 @@
 #include "cata_imgui.h"
+#if defined(CDDA_AI_BRIDGE)
+#include "ai_bridge/ui_replay.h"
+#endif
 
 #include <cmath>
 
@@ -139,6 +142,9 @@ void cataimgui::client::new_frame( int display_buffer_w, int display_buffer_h )
 
 void cataimgui::client::abort_frame()
 {
+#if defined(CDDA_AI_BRIDGE)
+    cdda_ai::ui_replay_abort();
+#endif
     // EndFrame finalizes the drawlist without painting it. Drain
     // cata_input_trail like end_frame() so events do not pile up.
     ImGui::EndFrame();
@@ -617,6 +623,9 @@ void cataimgui::client::new_frame( int display_buffer_w, int display_buffer_h )
 void cataimgui::client::end_frame()
 {
     ImGui::Render();
+#if defined(CDDA_AI_BRIDGE)
+    cdda_ai::ui_replay_finish( ImGui::GetDrawData() );
+#endif
     // A watcher write can land after the outer-boundary drain passed but before
     // this paint. The draw list is finalized; skip only the backend paint.
     if( !renderer_should_abort_frame() && unbind_sprite_shader() ) {
@@ -631,6 +640,9 @@ void cataimgui::client::end_frame()
 
 void cataimgui::client::abort_frame()
 {
+#if defined(CDDA_AI_BRIDGE)
+    cdda_ai::ui_replay_abort();
+#endif
     // EndFrame finalizes the drawlist without painting it. Drain
     // cata_input_trail like end_frame() so events do not pile up.
     ImGui::EndFrame();
