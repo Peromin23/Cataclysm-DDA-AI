@@ -126,7 +126,8 @@ void await_reset( bridge &b )
 bool create_world( const episode_storage &storage, std::uint64_t number,
                    std::uint32_t seed, const character_profile &p )
 {
-    rng_set_engine_seed( seed );
+    // The usual CLI seed helper ignores zero; managed worlds support it.
+    rng_get_engine().seed( seed );
     storage.reserve( number );
     const std::string name = storage.name( number );
     if( world_generator->has_world( name ) ) {
@@ -249,7 +250,7 @@ void run_managed_episodes( bridge &b, const episode_options &options )
                             reason = "reset_save_failed";
                         }
                     }
-                    g->uquit = QUIT_SAVED;
+                    g->uquit = get_avatar().is_dead_state() ? QUIT_DIED : QUIT_SAVED;
                     turn_handler::cleanup_at_end();
                 }
             }
