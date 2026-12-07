@@ -60,11 +60,11 @@ terminated — естественное завершение (смерть, в �
 
 ## Текущая версия wire v0
 
-В каждом JSON запросе обязательно поле token, выдаваемое launcher (CDDA_AI_TOKEN). Первый запрос hello. Пример команды содержит поля command, token, episode_id, step_id, action_id; первый шаг = 1, наблюдение reset = 0. instance_id в ответе — строка порта. Ответы accepted/in_progress не содержат кадра; повторять точно тот же step до completed. Completed и observe содержат JSON status=completed и RGB24. Реализованы status, heartbeat, observe, step, pause/resume, set_mode(manual), disconnect на уровне моста. Полный reset, игровой ввод, reward_events, action manifest/hash и Gymnasium-обёртка пока не готовы. При ready=false реальные шаги запрещены. Низкоуровневый Python клиент: ai/environment/protocol.py. Синхронный step скрывает polling.
+В каждом JSON запросе обязательно поле token, выдаваемое launcher (CDDA_AI_TOKEN). Первый запрос hello. Пример команды содержит поля command, token, episode_id, step_id, action_id; первый шаг = 1, наблюдение reset = 0. instance_id в ответе — строка порта. Ответы accepted/in_progress не содержат кадра; повторять точно тот же step до completed. Completed и observe содержат JSON status=completed и RGB24. Реализованы status, heartbeat, observe, step, pause/resume, set_mode(manual), disconnect на уровне моста. Экспериментальный игровой ввод и action manifest/hash реализованы; полный reset, reward_events и Gymnasium-обёртка пока не готовы. При ready=false реальные шаги запрещены. Низкоуровневый Python клиент: ai/environment/protocol.py. Синхронный step скрывает polling.
 
 ## Визуальный профиль
 
-Completed/observe могут содержать capture_profile_id. При установленном нативном ASCII provider это cdda-ascii-rgb640x480-v1 (версия меняется при несовместимых визуальных изменениях). Пустой ID допустим для отдельного тестового harness, не для обучения на настоящей игре. См. FRAME_CAPTURE.md. Пока полный ASCII UI не подключён, реальная игра остаётся ready=false.
+Completed/observe могут содержать capture_profile_id. При установленном нативном ASCII provider это cdda-ascii-rgb640x480-v1 (версия меняется при несовместимых визуальных изменениях). Пустой ID допустим для отдельного тестового harness, не для обучения на настоящей игре. См. FRAME_CAPTURE.md. При --ai-control готовность определяется первым реально захваченным кадром и началом сегмента, полнота UI не является условием.
 
 
 ## Получение текущего кадра (реализовано в коде)
@@ -77,6 +77,11 @@ with BridgeClient(port=15001, token=token) as client:
     pixels = client.frame()  # bytes либо None до первого кадра
 ```
 
-Получение кадра не является RL-переходом. В режиме ручного управления кадры обновляются на запросах игрового ввода; повторный frame может вернуть тот же последний кадр. Он доступен даже при ready=false. Observe и step сохраняют прежнюю семантику кэша завершённых шагов; реальное управление и награды ещё предстоит подключить. Использовать текущий клиент агента, не второй управляющий сеанс на тот же порт. Просмотр принятого изображения — задача агента. Автоматического сохранения BMP/PNG/метаданных нет.
+Получение кадра не является RL-переходом. В режиме ручного управления кадры обновляются на запросах игрового ввода; повторный frame может вернуть тот же последний кадр. Он доступен даже при ready=false. Observe и step сохраняют прежнюю семантику кэша завершённых шагов; экспериментальное реальное управление подключено, награда пока 0. Использовать текущий клиент агента, не второй управляющий сеанс на тот же порт. Просмотр принятого изображения — задача агента. Автоматического сохранения BMP/PNG/метаданных нет.
 
 --ai-frame-source ascii (по умолчанию) или human. В human читается внутренний составной SDL display_buffer (как в штатном screenshot), масштабируется до 640×480; рабочий стол не захватывается. При смене режима требуется перезапуск процесса. Для обучения не смешивать источники в одной истории. Сборка SDL и сетевой тест пока не выполнены.
+
+
+## Экспериментальное управление
+
+Включить --ai-control или checkbox launcher; вручную загрузить персонажа. Hello/status сообщают ready, episode_id, next_step_id, action_count=136 после начала сегмента, action_manifest_version=1, action_manifest_hash=fnv1a32:6f2d43bb. ai/config/actions.json — canonical manifest. Первое observation через observe имеет step_id=0. Далее BridgeClient.step(episode_id, step_id, action_id) возвращает существующий JSON и RGB bytes, reward пока 0, game_elapsed_seconds берётся из игрового времени. Повтор того же action_id с новым step_id допустим. Ctrl+F10 переключает управление (возврат — новый segment/episode_id), Ctrl+F11 — pause/resume. Не смешивать ручные действия с on-policy rollout. После смерти terminal result доступен до следующего ручного запуска мира; автоматический reset ещё не реализован. SDL/ImGui/ZeroMQ интеграция не проверена на собранной игре, см. INPUT_CONTROLLER.md.
