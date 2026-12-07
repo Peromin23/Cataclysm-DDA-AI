@@ -102,3 +102,5 @@ SDL game was available; Gymnasium/GUI and actual C++ transport integration
 remain unverified on the target machine.
 
 For automatically launched and supervised games, use InstanceManager (see [INSTANCE_MANAGER.md](INSTANCE_MANAGER.md)). Its vector wrapper adds generation_id to all transition info and explicit per-slot recovery.
+
+Диагностика: call_at(index, "verify_last_step") проверяет точный кэш последнего нетерминального действия, без append и без изменения step_id; call_at(index, "verify_disconnect") проверяет disconnect/reconnect и resume на существующем эпизоде. Только для доверенного оператора. Инструменты испытаний: [BENCHMARK.md](BENCHMARK.md).
