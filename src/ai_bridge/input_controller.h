@@ -120,6 +120,11 @@ class input_session
 
 inline thread_local input_session game_input_session;
 
+// SDL adapter: capture/finalize before world cleanup, and pump pause at
+// simulation boundaries. Only called on the game thread.
+void finish_game_input( bool died );
+void pump_game_input_boundary();
+
 inline bool agent_controls_game() {
     const auto *b = current_game_bridge();
     return b && game_input_session.owns_input( *b );
