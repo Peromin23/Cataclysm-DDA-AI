@@ -99,7 +99,7 @@ def stop_trial_tree(proc):
     proc.wait(timeout=10)
 
 
-def run_trial(exe, root, name, profile, source, hidden, count, steps):
+def run_trial(exe, root, name, profile, source, hidden, count, steps, model=False):
     directory = root / name
     directory.mkdir()
     config = json.loads((ROOT / "ai/config/environment.json").read_text(encoding="utf-8"))
@@ -114,7 +114,9 @@ def run_trial(exe, root, name, profile, source, hidden, count, steps):
                "--config", str(path), "--output", str(directory / "runs"),
                "--profile", profile, "--frame-source", source,
                "--offscreen" if hidden else "--visible", "--instances", str(count),
-               "--steps", str(steps), "--scripted"]
+               "--steps", str(steps)]
+    command += (["--model", "cdda_agent:create_model", "--device", "cpu"]
+                if model else ["--scripted"])
     print("TRIAL:", name, flush=True)
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
     # Never block on a pipe kept open by a hung descendant.
@@ -178,20 +180,25 @@ def main():
     p.add_argument("--exe", required=True, type=Path)
     p.add_argument("--output", required=True, type=Path)
     p.add_argument("--binary-commit", required=True)
+    p.add_argument("--model-smoke", action="store_true",
+                   help="Two concurrent game instances; model inference only")
     args = p.parse_args()
     exe = args.exe.resolve(strict=True)
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     report = dict(binary_commit=args.binary_commit, binary_sha256=hashlib.sha256(exe.read_bytes()).hexdigest(),
-                  trials={}, limitations=["No physical GPU benchmark", "No external trained model",
-                                          "No frame files or screenshots"])
+                  model_smoke=args.model_smoke, trials={}, limitations=["No physical GPU benchmark",
+                  "Random initial weights; no training", "No frame files or screenshots"])
     def save():
         write_json(output / "ci-summary.json", report)
     try:
-        try:
-            report["ordinary"] = ordinary_start(exe, output)
-        except Exception as exc:
-            report["ordinary"] = dict(status="failed", error=str(exc), traceback=traceback.format_exc())
+        if args.model_smoke:
+            report["ordinary"] = dict(status="skipped", note="Dedicated two-instance model integration")
+        else:
+            try:
+                report["ordinary"] = ordinary_start(exe, output)
+            except Exception as exc:
+                report["ordinary"] = dict(status="failed", error=str(exc), traceback=traceback.format_exc())
         print("ORDINARY:", report["ordinary"], flush=True)
         save()
         plan = [
@@ -203,15 +210,21 @@ def main():
             ("four-instances", "performance", "ascii", True, 4, 10),
             ("recovery", "recovery", "ascii", True, 2, 10),
         ]
+        if args.model_smoke:
+            plan = [
+                ("two-ascii-model-recovery", "recovery", "ascii", True, 2, 20),
+                ("two-human-model-controls", "smoke", "human", False, 2, 20),
+            ]
         for name, profile, source, hidden, count, steps in plan:
             # First validate the actual game; don't repeat long startup failures.
-            if name not in ("visible-ascii-steps","visible-human") and report["trials"]["visible-ascii-steps"]["status"] != "passed":
+            if not args.model_smoke and name not in ("visible-ascii-steps","visible-human") and report["trials"]["visible-ascii-steps"]["status"] != "passed":
                 report["trials"][name] = dict(status="skipped", reason="Initial real-game trial failed")
             elif name in ("four-instances", "recovery") and report["trials"]["hidden-ascii"]["status"] != "passed":
                 report["trials"][name] = dict(status="skipped", reason="Hidden single-instance trial failed")
             else:
                 try:
-                    report["trials"][name] = run_trial(exe, output, name, profile, source, hidden, count, steps)
+                    report["trials"][name] = run_trial(exe, output, name, profile, source, hidden, count, steps,
+                                                       model=args.model_smoke)
                 except Exception as exc:
                     report["trials"][name] = dict(status="failed", error=str(exc), traceback=traceback.format_exc())
             save()

@@ -143,6 +143,34 @@ class ManagerTests(unittest.TestCase):
             self.assertEqual(len(m.snapshot()),2)
         self.assertTrue(all(p.poll() is not None for p in self.processes))
 
+    def test_peer_lease_renewed_during_single_slot_reset_and_recovery(self):
+        class SlowEnv(FakeEnv):
+            def reset(self):
+                # Longer than several configured keepalive intervals.
+                if self.index == 0:
+                    time.sleep(.25)
+                return super().reset()
+
+        with InstanceManager(self.config, root=self.root, popen=self.popen,
+                             port_check=lambda port: None, env_factory=SlowEnv) as m:
+            vec = m.vector_env
+            vec.reset()
+            # Hold the supervisor lock to ensure only vector keepalive can pulse.
+            with m._lock:
+                peer = m._vector._envs[1]
+                before = peer.pulses
+                vec.reset_at(0)
+                self.assertGreater(peer.pulses, before)
+                before = peer.pulses
+                generation = peer.generation_id
+                m.slots[0].process.kill()
+                m.recover_at(0)
+                self.assertGreater(peer.pulses, before)
+                self.assertEqual(peer.generation_id, generation)
+                self.assertEqual(peer.steps, 0)
+                _, _, _, _, infos = vec.step([1, 2])
+                self.assertEqual([i["step_id"] for i in infos], [1, 1])
+
     def test_visible_launch_and_sound(self):
         with self.manager(offscreen=False, fixed_layout=True, sound=True):
             for args, _ in self.calls:

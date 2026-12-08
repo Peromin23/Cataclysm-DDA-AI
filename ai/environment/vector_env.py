@@ -51,9 +51,13 @@ class VectorCDDAEnv:
                 _, pending = wait(futures.values(), timeout=self._idle_keepalive_sec)
                 if not pending:
                     break
+                # A single-slot reset/recovery also holds the manager lock.
+                # Renew leases of healthy slots outside this operation as well.
                 pulses = [self._workers[i].submit(self._envs[i].idle_heartbeat)
-                          for i, f in futures.items()
-                          if f.done() and f.exception() is None]
+                          for i in range(self.num_envs)
+                          if self._envs[i] is not None and i not in self._failed
+                          and (i not in futures or
+                               (futures[i].done() and futures[i].exception() is None))]
                 for pulse in pulses:
                     try:
                         pulse.result()

@@ -170,6 +170,22 @@ def trial(args, cfg, directory, label, reference=None, stop=None):
                 if args.profile == "deterministic":
                     fingerprints.append(("initial", i, digest(o[-1]), info.get("seed")))
             summary["checks"]["initial_fifo_isolation"] = "passed"
+            model = None
+            if args.model:
+                from environment.model_adapter import ModelAdapter
+                model = ModelAdapter(args.model, env.action_space.n, args.device, args.checkpoint, args.action_seed)
+                summary["model_device"] = str(model.device)
+                summary["torch_version"] = model.torch.__version__
+                summary["model_parameters"] = sum(p.numel() for p in model.model.parameters())
+                def weight_digest():
+                    h = hashlib.sha256()
+                    for name, tensor in model.model.state_dict().items():
+                        h.update(name.encode("utf-8"))
+                        h.update(tensor.detach().cpu().contiguous().reshape(-1).view(model.torch.uint8).numpy().tobytes())
+                    return h.hexdigest()
+                initial_weights = weight_digest()
+                summary["initial_weights_sha256"] = initial_weights
+                require(not model.model.training, "Model must be in eval mode")
             if args.profile in ("smoke", "recovery"):
                 idle_check(env, 0)
                 summary["checks"]["idle_identity_pause"] = "passed"
@@ -177,13 +193,23 @@ def trial(args, cfg, directory, label, reference=None, stop=None):
                 summary["checks"]["disconnect_reconnect"] = "passed"
                 summary["checks"]["visibility"] = visibility_check(env, 0)
                 old_id = infos[0]["episode_id"]
+                peer_status = [env.call_at(i, "status") for i in range(1, n)]
                 batch[0], infos[0] = env.reset_at(0)
                 initial_check(batch[0], infos[0])
                 require(infos[0]["episode_id"] != old_id, "Reset did not change episode")
                 summary["checks"]["explicit_reset"] = "passed"
+                for i, before in enumerate(peer_status, 1):
+                    after = env.call_at(i, "status")
+                    require(after["connected"] and after["mode"] == before["mode"] and
+                            (after["episode_id"], after["next_step_id"]) ==
+                            (before["episode_id"], before["next_step_id"]),
+                            "Healthy peer changed or lost lease during reset")
+                if peer_status:
+                    summary["checks"]["peer_lease_during_reset"] = "passed"
             if args.profile == "recovery":
                 # Only a child created/owned by this manager, while idle.
                 previous = [i["generation_id"] for i in infos]
+                peer_status = [env.call_at(i, "status") for i in range(1, n)]
                 with manager._lock:
                     manager.slots[0].process.kill()
                     manager.slots[0].process.wait(timeout=10)
@@ -198,6 +224,14 @@ def trial(args, cfg, directory, label, reference=None, stop=None):
                 require(infos[0]["generation_id"] != previous[0], "Generation not changed")
                 require(all(s.generation_id == previous[i] for i,s in enumerate(manager.slots) if i), "Healthy slot replaced")
                 summary["checks"]["owned_process_recovery"] = "passed"
+                for i, before in enumerate(peer_status, 1):
+                    after = env.call_at(i, "status")
+                    require(after["connected"] and after["mode"] == before["mode"] and
+                            (after["episode_id"], after["next_step_id"]) ==
+                            (before["episode_id"], before["next_step_id"]),
+                            "Healthy peer changed or lost lease during recovery")
+                if peer_status:
+                    summary["checks"]["peer_lease_during_recovery"] = "passed"
             rng = [np.random.default_rng(args.action_seed + i) for i in range(n)]
             scripted = None
             if getattr(args, "scripted", False):
@@ -206,11 +240,6 @@ def trial(args, cfg, directory, label, reference=None, stop=None):
                 names = [".", ".", "i", "ESCAPE", "UP", "ESCAPE", "DOWN", "ESCAPE", ".", "."]
                 scripted = [ids[name] for name in names]
                 summary["scripted_actions"] = names
-            model = None
-            if args.model:
-                from environment.model_adapter import ModelAdapter
-                model = ModelAdapter(args.model, env.action_space.n, args.device, args.checkpoint, args.action_seed)
-                summary["model_device"] = str(model.device)
             accum = [dict(steps=0, reward=0., game_seconds=0.) for _ in range(n)]
             per_slot = [0]*n
             start = time.perf_counter()
@@ -298,6 +327,12 @@ def trial(args, cfg, directory, label, reference=None, stop=None):
                     print(label, "steps", summary["steps"], "rate", round(summary["steps"]/max(.001,elapsed),2), flush=True)
             if args.profile in ("smoke", "recovery") and "duplicate_step" not in summary["checks"]:
                 summary["checks"]["duplicate_step"] = "not exercised"
+            if model:
+                summary["final_weights_sha256"] = weight_digest()
+                require(initial_weights == summary["final_weights_sha256"], "Model weights changed during inference")
+                require(not model.model.training, "Model switched to training mode")
+                summary["checks"]["model_weights_unchanged"] = "passed"
+                summary["checks"]["batched_model_inference"] = "passed" if inference and summary["steps"] else "not exercised"
             summary["checks"]["fifo_reward_step_sequence"] = "passed" if summary["steps"] else "not exercised"
             summary["checks"]["natural_death_or_truncation"] = "observed" if summary["episodes"] else "not exercised"
             if reference is not None:
