@@ -39,3 +39,5 @@ instance_manager_gui.py остаётся доступен как отдельн�
 python -m unittest discover -s ai/tests -p test_agent_session.py -v
 python ai/tools/agent_gui.py --ui-check
 ```
+
+CI marker [ai-gui-smoke] uses the existing Windows workflow and previously built EXE. It checks GUI construction, controller regressions, and actual two-instance inference/reset/restart/visibility/cleanup, with a CPU PyTorch model. This is not a full interactive GUI acceptance test. No new C++ build is necessary.

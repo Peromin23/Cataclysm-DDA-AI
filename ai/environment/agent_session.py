@@ -54,9 +54,9 @@ class AgentSession:
         # Load the model before launching games; avoid spending their lease on imports.
         self.model = self.model_factory(factory, len(self.actions), device, checkpoint, seed) if policy == "model" else None
         self.device = str(self.model.device) if self.model is not None else "random"
-        manager = self.manager_factory(config)
-        self.manager = manager
         try:
+            manager = self.manager_factory(config)
+            self.manager = manager
             manager.start()
             env = manager.vector_env
             if env.action_space.n != len(self.actions):
