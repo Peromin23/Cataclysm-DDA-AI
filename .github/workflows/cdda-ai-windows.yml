@@ -67,7 +67,7 @@ jobs:
   game-smoke:
     # For a combined request, test the new binary, never the older artifact.
     needs: build
-    if: always() && github.ref == 'refs/heads/feature/ai-environment' && (contains(github.event.head_commit.message, '[ai-smoke]') || contains(github.event.head_commit.message, '[ai-model-smoke]') || contains(github.event.head_commit.message, '[ai-gui-smoke]') || contains(github.event.head_commit.message, '[ai-stress]')) && (needs.build.result == 'success' || needs.build.result == 'skipped')
+    if: always() && github.ref == 'refs/heads/feature/ai-environment' && (contains(github.event.head_commit.message, '[ai-smoke]') || contains(github.event.head_commit.message, '[ai-model-smoke]') || contains(github.event.head_commit.message, '[ai-gui-smoke]') || contains(github.event.head_commit.message, '[ai-stress]') || contains(github.event.head_commit.message, '[ai-replay]')) && (needs.build.result == 'success' || needs.build.result == 'skipped')
     runs-on: windows-2022
     timeout-minutes: 45
     permissions:
@@ -129,8 +129,18 @@ jobs:
           $binaryCommit = if ('${{ needs.build.result }}' -eq 'success') { $env:GITHUB_SHA } else { 'b0d3168e772376a83940b641abb872a47a3a6fb9' }
           python -u ai/tools/ci_agent_gui_smoke.py --exe "$($exe.FullName)" --output build/ai-smoke-report --binary-commit "$binaryCommit" --stress-steps 1000
           exit $LASTEXITCODE
+      - name: Replay exact stress failure
+        if: contains(github.event.head_commit.message, '[ai-replay]')
+        timeout-minutes: 20
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem build/ai-install -Recurse -Filter cataclysm-tiles.exe | Select-Object -First 1
+          if (-not $exe) { throw "Compiled executable not found" }
+          $binaryCommit = if ('${{ needs.build.result }}' -eq 'success') { $env:GITHUB_SHA } else { 'b0d3168e772376a83940b641abb872a47a3a6fb9' }
+          python -u ai/tools/replay_stress.py --exe "$($exe.FullName)" --output build/ai-smoke-report --binary-commit "$binaryCommit"
+          exit $LASTEXITCODE
       - name: Run real game integration trials
-        if: "!contains(github.event.head_commit.message, '[ai-gui-smoke]') && !contains(github.event.head_commit.message, '[ai-stress]')"
+        if: "!contains(github.event.head_commit.message, '[ai-gui-smoke]') && !contains(github.event.head_commit.message, '[ai-stress]') && !contains(github.event.head_commit.message, '[ai-replay]')"
         shell: pwsh
         run: |
           $exe = Get-ChildItem build/ai-install -Recurse -Filter cataclysm-tiles.exe | Select-Object -First 1
@@ -170,6 +180,9 @@ jobs:
             build/ai-smoke-report/ordinary.log
             build/ai-smoke-report/**/debug.log
             build/ai-smoke-report/**/ai-startup.log
+            build/ai-smoke-report/**/ai-input.log
+            build/ai-smoke-report/**/native-stack.log
+            build/ai-smoke-report/**/windows.json
             !build/ai-smoke-report/**/save/**
           if-no-files-found: warn
           retention-days: 3

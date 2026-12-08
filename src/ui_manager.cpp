@@ -2,6 +2,7 @@
 #if defined(CDDA_AI_BRIDGE)
 #include "ai_bridge/ui_replay.h"
 #include "ai_bridge/input_controller.h"
+#include "ai_bridge/input_trace.h"
 #endif
 
 #include <functional>
@@ -386,6 +387,7 @@ void ui_adaptor::redraw_invalidated( )
 {
 #if defined(CDDA_AI_BRIDGE)
     cdda_ai::scoped_step_timing timer( cdda_ai::scoped_step_timing::kind::ui );
+    cdda_ai::trace_input( "ui.redraw.enter" );
 #endif
     if( test_mode || ui_stack.empty() ) {
         return;
@@ -525,11 +527,13 @@ void ui_adaptor::redraw_invalidated( )
                     if( ui.redraw_cb ) {
                         ui.default_cursor();
 #if defined(CDDA_AI_BRIDGE)
+                        cdda_ai::trace_input( "ui.callback.enter", ui.is_imgui ? "imgui" : "curses" );
                         cdda_ai::ui_replay_begin_owner( &ui );
 #endif
                         ui.redraw_cb( ui );
 #if defined(CDDA_AI_BRIDGE)
                         cdda_ai::ui_replay_end_owner();
+                        cdda_ai::trace_input( "ui.callback.exit", ui.is_imgui ? "imgui" : "curses" );
 #endif
                         if( ui.cursor_type == cursor::last ) {
                             ui.record_term_cursor();

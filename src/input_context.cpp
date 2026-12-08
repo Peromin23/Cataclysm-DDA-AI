@@ -1,6 +1,7 @@
 #include "input_context.h"
 #if defined(CDDA_AI_BRIDGE)
 #include "ai_bridge/input_controller.h"
+#include "ai_bridge/input_trace.h"
 #endif
 
 #include <algorithm>
@@ -488,6 +489,9 @@ const std::string &input_context::handle_input( const int timeout )
     const std::string *result = &CATA_ERROR;
     while( true ) {
 
+#if defined(CDDA_AI_BRIDGE)
+        cdda_ai::trace_input( "context.wait", category );
+#endif
         next_action = inp_mngr.get_input_event( preferred_keyboard_mode );
         if( next_action.type == input_event_t::timeout ) {
             result = &TIMEOUT;
@@ -496,6 +500,7 @@ const std::string &input_context::handle_input( const int timeout )
 
         const std::string &action = input_to_action( next_action );
 #if defined(CDDA_AI_BRIDGE)
+        cdda_ai::trace_input( "context.action", category + ":" + action );
         if( cdda_ai::agent_controls_game() && cdda_ai::administrative_action( action ) ) {
             cdda_ai::game_rewards.blocked();
             // Complete this input at the next decision boundary, without

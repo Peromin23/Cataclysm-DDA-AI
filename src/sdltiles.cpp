@@ -3,6 +3,7 @@
 #if defined(CDDA_AI_BRIDGE)
 #include "ai_bridge/ui_replay.h"
 #include "ai_bridge/input_controller.h"
+#include "ai_bridge/input_trace.h"
 #include "ai_bridge/character_state.h"
 #include "ai_bridge/episode_manager.h"
 #include "calendar.h"
@@ -7509,11 +7510,17 @@ input_event input_manager::get_input_event( const keyboard_mode preferred_keyboa
         throw std::runtime_error( "input_manager::get_input_event called in test mode" );
     }
 
+#if defined(CDDA_AI_BRIDGE)
+    cdda_ai::trace_input( "input.enter", inputdelay == 0 ? "poll" : "wait" );
+#endif
     // Pump so a just-queued reset reaches the inbox via the event watch, then
     // drain before the pre-poll draw path. Pumping does not consume input; the
     // CheckMessages poll below still reads it.
     SDL_PumpEvents();
     drain_renderer_recovery();
+#if defined(CDDA_AI_BRIDGE)
+    cdda_ai::trace_input( "input.pumped" );
+#endif
 
 #if !defined(__ANDROID__) && !(defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE == 1)
     if( actual_keyboard_mode( preferred_keyboard_mode ) == keyboard_mode::keychar ) {
@@ -7545,14 +7552,17 @@ input_event input_manager::get_input_event( const keyboard_mode preferred_keyboa
 #if defined(CDDA_AI_BRIDGE)
     auto *ai = cdda_ai::current_game_bridge();
     auto &session = cdda_ai::game_input_session;
+    cdda_ai::trace_input( "input.after_refresh" );
     auto previous_frame = ai ? ai->latest_frame() : nullptr;
     // A nonblocking service poll during an agent action does not make
     // an observation or consume another action.
     if( !cdda_ai::agent_controls_game() || inputdelay != 0 ) {
+        cdda_ai::trace_input( "input.before_capture" );
         if( cdda_ai::agent_controls_game() ) {
             ui_manager::redraw_invalidated();
         }
         capture_selected_ai_frame();
+        cdda_ai::trace_input( "input.after_capture" );
     }
     bool ai_handled = false;
     if( ai && cdda_ai::experimental_input_enabled() ) {
@@ -7607,7 +7617,9 @@ input_event input_manager::get_input_event( const keyboard_mode preferred_keyboa
                         if( const auto cmd = session.take( *ai, to_turn<double>( calendar::turn ) ) ) {
                             cdda_ai::game_rewards.start( to_turn<double>( calendar::turn ),
                                                         cdda_ai::read_character_state() );
+                            cdda_ai::trace_input( "input.dispatch", std::to_string( cmd->action ) );
                             last_input = dispatch_ai_key( cmd->action, preferred_keyboard_mode );
+                            cdda_ai::trace_input( "input.dispatched" );
                             ai_handled = true;
                             break;
                         }

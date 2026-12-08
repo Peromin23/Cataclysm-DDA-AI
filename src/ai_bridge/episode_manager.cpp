@@ -1,6 +1,9 @@
 #include "episode_manager.h"
 #include "episode_storage.h"
 #include "input_controller.h"
+#include "input_trace.h"
+#include <cstdlib>
+#include <set>
 
 #include "../avatar.h"
 #include "../calendar.h"
@@ -32,6 +35,35 @@
 
 namespace cdda_ai
 {
+void trace_input( std::string_view stage, std::string_view detail ) noexcept
+{
+    static const bool enabled = [] {
+        const char *v = std::getenv( "CDDA_AI_TRACE_INPUT" );
+        return v && std::string_view( v ) == "1";
+    }();
+    if( !enabled || !game_input_session.world() ) {
+        return;
+    }
+    try {
+        static thread_local std::ofstream out( fs::u8path( PATH_INFO::user_dir() ) / "ai-input.log",
+                                               std::ios::app );
+        static thread_local std::uint64_t last_step = 0;
+        static thread_local std::set<std::string> seen;
+        const auto step = game_input_session.world_steps();
+        if( step != last_step ) {
+            seen.clear();
+            last_step = step;
+        }
+        // Avoid unbounded output from nonblocking polls and idle redraw loops.
+        std::string line = std::string( stage ) + " " + std::string( detail );
+        if( seen.size() < 96 && seen.insert( line ).second ) {
+            out << step << " " << line << std::endl;
+        }
+    } catch( ... ) {
+        // Diagnostics must not change game input behavior.
+    }
+}
+
 // Only the managed episode adapter may invoke the private game start path.
 class managed_game_start
 {
