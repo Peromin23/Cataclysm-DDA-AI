@@ -110,11 +110,20 @@ void append_record( const fs::path &log, const json &record )
     }
 }
 
+// Character's constructor queries profession::has_initialized(), which
+// deliberately skips data-driven profession options while new_game is true.
+// Managed startup bypasses the normal menu's initialization sequence.
+void reset_avatar_for_new_world()
+{
+    g->new_game = true;
+    get_avatar() = avatar();
+}
+
 void detach_world()
 {
     // Do not retain references to an old WORLD while deleting its directory.
     // game::setup will also clear simulation objects and reload core data.
-    get_avatar() = avatar();
+    reset_avatar_for_new_world();
     MAPBUFFER.clear();
     overmap_buffer.clear();
     world_generator->set_active_world( nullptr );
@@ -170,8 +179,10 @@ bool create_world( const episode_storage &storage, std::uint64_t number,
     if( !world->save() ) {
         return false;
     }
+    generation_stage( "activate_world" );
     world_generator->set_active_world( world );
-    get_avatar() = avatar();
+    generation_stage( "reset_avatar" );
+    reset_avatar_for_new_world();
     generation_stage( "load_world_data" );
     g->setup();
     generation_stage( "create_character" );
