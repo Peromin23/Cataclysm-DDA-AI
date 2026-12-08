@@ -1,0 +1,150 @@
+"""Визуальная модель CDDA: CNN + GRU + Actor-Critic.
+
+Восстановлено из последней версии исходника в диалоге
+«Обучение нейросети играм (2)». Архитектура и имена слоёв сохранены.
+"""
+import torch
+import torch.nn as nn
+
+
+class CNNEncoder(nn.Module):
+    """Преобразует одно RGB-изображение в вектор признаков."""
+
+    def __init__(
+        self,
+        input_channels=3,                  # RGB
+        conv_channels=(32, 64, 128),       # Каналы трёх свёрток
+        kernel_sizes=(5, 3, 3),            # Размеры ядер
+        strides=(2, 1, 1),                 # Шаги свёрток
+        pool_size=2,                      # Окно MaxPool2d
+        adaptive_pool_size=(4, 4),         # Итоговый размер карт признаков
+        feature_size=256                   # Размер вектора признаков
+    ):
+        super().__init__()
+
+        # Три свёрточных блока с общими весами для всех кадров.
+        self.features = nn.Sequential(
+            nn.Conv2d(
+                input_channels, conv_channels[0],
+                kernel_size=kernel_sizes[0], stride=strides[0],
+                padding=kernel_sizes[0] // 2
+            ),
+            nn.ReLU(),
+            nn.MaxPool2d(pool_size),
+
+            nn.Conv2d(
+                conv_channels[0], conv_channels[1],
+                kernel_size=kernel_sizes[1], stride=strides[1],
+                padding=kernel_sizes[1] // 2
+            ),
+            nn.ReLU(),
+            nn.MaxPool2d(pool_size),
+
+            nn.Conv2d(
+                conv_channels[1], conv_channels[2],
+                kernel_size=kernel_sizes[2], stride=strides[2],
+                padding=kernel_sizes[2] // 2
+            ),
+            nn.ReLU(),
+            nn.MaxPool2d(pool_size),
+
+            nn.AdaptiveAvgPool2d(adaptive_pool_size)
+        )
+
+        # Преобразуем карты признаков в компактный вектор.
+        self.projection = nn.Sequential(
+            nn.Flatten(),
+            nn.Linear(
+                conv_channels[2] * adaptive_pool_size[0] * adaptive_pool_size[1],
+                feature_size
+            ),
+            nn.ReLU()
+        )
+
+    def forward(self, x):
+        x = self.features(x)
+        x = self.projection(x)
+        return x
+
+
+class TemporalEncoder(nn.Module):
+    """Обрабатывает последовательность векторов признаков."""
+
+    def __init__(self, input_size=256, hidden_size=256, num_layers=1):
+        super().__init__()
+        self.gru = nn.GRU(
+            input_size=input_size,
+            hidden_size=hidden_size,
+            num_layers=num_layers,
+            batch_first=True
+        )
+
+    def forward(self, x):
+        # [Batch, Sequence, Features] -> [Batch, Hidden].
+        # Начальное состояние GRU нулевое для каждого окна.
+        output, hidden = self.gru(x)
+        last_output = output[:, -1, :]
+        return last_output
+
+
+class ActorCriticHead(nn.Module):
+    """Actor оценивает действия, Critic оценивает состояние."""
+
+    def __init__(self, input_size=256, num_actions=20):
+        super().__init__()
+        self.actor = nn.Linear(input_size, num_actions)
+        self.critic = nn.Linear(input_size, 1)
+
+    def forward(self, x):
+        # Logits без Softmax: распределение строится снаружи модели.
+        action_logits = self.actor(x)
+        state_value = self.critic(x)
+        return action_logits, state_value
+
+
+class CDDAAgent(nn.Module):
+    """Принимает последовательность кадров, возвращает logits и value."""
+
+    def __init__(
+        self,
+        num_actions=20,
+        cnn_feature_size=256,
+        gru_hidden_size=256,
+        gru_num_layers=1
+    ):
+        super().__init__()
+        self.cnn = CNNEncoder(feature_size=cnn_feature_size)
+        self.temporal = TemporalEncoder(
+            input_size=cnn_feature_size,
+            hidden_size=gru_hidden_size,
+            num_layers=gru_num_layers
+        )
+        self.actor_critic = ActorCriticHead(
+            input_size=gru_hidden_size,
+            num_actions=num_actions
+        )
+
+    def forward(self, x):
+        # [Batch, Sequence, Channels, Height, Width], float RGB in [0, 1].
+        batch_size, sequence_length, channels, height, width = x.shape
+        # Один вызов CNN для всех кадров с общими весами.
+        x = x.reshape(batch_size * sequence_length, channels, height, width)
+        x = self.cnn(x)
+        x = x.reshape(batch_size, sequence_length, -1)
+        x = self.temporal(x)
+        action_logits, state_value = self.actor_critic(x)
+        return action_logits, state_value
+
+
+def create_model(action_count):
+    """Factory для ModelAdapter; число действий берётся из manifest среды."""
+    return CDDAAgent(num_actions=action_count)
+
+
+if __name__ == "__main__":
+    # Исходная проверка из диалога, но без создания модели при импорте.
+    model = CDDAAgent(num_actions=20).eval()
+    with torch.inference_mode():
+        action_logits, state_value = model(torch.rand(2, 10, 3, 480, 640))
+    print("Action logits:", action_logits.shape)
+    print("State value:", state_value.shape)
