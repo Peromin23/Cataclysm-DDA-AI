@@ -20,6 +20,7 @@ from .ppo import PPOConfig, PPOTrainer
 from .checkpoint import CheckpointManager
 from .autonomy import Autonomy, AutonomyConfig, StopRequested
 from .replay import ReplayRecorder
+from .evaluation import EvaluationConfig, summarize, better
 from datetime import datetime
 import uuid
 from .vector_env import VectorError
@@ -58,6 +59,15 @@ class AgentSession:
         self.checkpoint_interval = 1
         self.autonomy = None
         self.recorder = None
+        self.evaluation = None
+        self.eval_config = None
+        self.eval_history = deque(maxlen=2000)
+        self.best_eval = None
+        self.last_evaluated = 0
+        self.eval_batches = 0
+        self.deterministic_actions = False
+        self.eval_model_options = {}
+        self.eval_factory = ""
 
     def _event(self, message):
         self.events.append(f"{time.strftime('%H:%M:%S')}  {message}")
@@ -65,7 +75,8 @@ class AgentSession:
     def start(self, config, *, policy="model", device="auto", checkpoint=None, seed=123,
               factory="cdda_agent:create_model", inference_options=None, training_options=None,
               resume=None, checkpoint_directory=None, checkpoint_interval=1, checkpoint_keep=5,
-              autonomy_options=None, replay_options=None):
+              autonomy_options=None, replay_options=None, evaluation_options=None,
+              deterministic_actions=False):
         if self.manager is not None:
             raise RuntimeError("Session already started")
         if policy not in ("model", "random", "training"):
@@ -86,6 +97,15 @@ class AgentSession:
         self.checkpoints = None
         self.autonomy = None
         self.recorder = None
+        self.evaluation = None
+        self.eval_history.clear()
+        self.best_eval = None
+        self.last_evaluated = 0
+        self.eval_batches = 0
+        self.deterministic_actions = deterministic_actions
+        self.eval_config = EvaluationConfig(**(evaluation_options or {})) if policy == "training" else None
+        self.eval_model_options = dict(inference_options or {})
+        self.eval_factory = factory
         self.checkpoint_error = ""
         if resume and (policy != "training" or checkpoint):
             raise ValueError("Resume requires training mode and no separate weights file")
@@ -160,6 +180,7 @@ class AgentSession:
         return dict(total_steps=self.total_steps, no_time_steps=self.no_time_steps,
                     game_seconds=self.game_seconds, action_counts=dict(self.action_counts),
                     reward_totals=dict(self.reward_totals), episode_history=list(self.episode_history),
+                    eval_history=list(self.eval_history), best_eval=self.best_eval, last_evaluated=self.last_evaluated,
                     records=[{k:r[k] for k in ("steps","episodes","crashes","total_reward")}
                              for r in self.records])
 
@@ -172,6 +193,9 @@ class AgentSession:
         self.action_counts.update({int(k):v for k,v in statistics["action_counts"].items()})
         self.reward_totals.update(statistics["reward_totals"])
         self.episode_history.extend(statistics["episode_history"])
+        self.eval_history.extend(statistics.get("eval_history",[]))
+        self.best_eval = statistics.get("best_eval")
+        self.last_evaluated = statistics.get("last_evaluated",0)
         for record, saved in zip(self.records, statistics["records"]):
             record.update({k:saved[k] for k in ("steps","episodes","crashes","total_reward")})
 
@@ -194,9 +218,11 @@ class AgentSession:
         target = path or self.checkpoints.last_path
         if not target:
             raise RuntimeError("No valid checkpoint")
+        self._close_evaluation()
         self.trainer.discard()
         try:
-            self.checkpoints.restore(target, self.trainer, self.rng)
+            statistics = self.checkpoints.restore(target, self.trainer, self.rng)
+            self.last_evaluated = statistics.get("last_evaluated",0)
         except Exception:
             self.trainer.failed = True
             raise
@@ -204,6 +230,73 @@ class AgentSession:
         self.checkpoint_error = ""
         self._event(f"Откат PPO #{self.trainer.updates}: {target}")
         return target
+
+    def _close_evaluation(self):
+        e, self.evaluation = self.evaluation, None
+        if e is not None:
+            e.close()
+
+    def _evaluation_due(self):
+        c = self.eval_config
+        return (c is not None and c.interval > 0 and self.trainer.updates > 0
+                and self.trainer.updates % c.interval == 0
+                and self.last_evaluated != self.trainer.updates)
+
+    def _evaluation_step(self):
+        c = self.eval_config
+        update = self.trainer.updates
+        try:
+            if self.evaluation is None:
+                cfg = dict(self.manager.config)
+                cfg.update(instance_count=c.slots, base_port=cfg["base_port"]+len(self.records),
+                           instances_directory=Path(cfg["instances_directory"])/"evaluation",
+                           seed_mode="sequence", seed=c.seed, keep_worlds=False)
+                # Isolate evaluation worlds and policy. Model initialization seeds
+                # torch globally; fork_rng restores the training RNG afterwards.
+                e = AgentSession(self.manager_factory, self.model_factory)
+                self.evaluation = e
+                torch = self.model.torch
+                devices = list(range(torch.cuda.device_count())) if self.model.device.type=="cuda" else []
+                with torch.random.fork_rng(devices=devices):
+                    e.start(cfg,policy="model",device=self.device,seed=c.seed,
+                            factory=self.eval_factory,inference_options=self.eval_model_options,
+                            deterministic_actions=True)
+                    e.model.model.load_state_dict(self.model.model.state_dict(),strict=True)
+                    e.model.clear_cache()
+                self.eval_batches = 0
+                self._event(f"Оценка PPO #{update}: начало")
+                return {}
+            self.evaluation.step()
+            self.eval_batches += 1
+            if self.eval_batches < c.steps:
+                return {}
+            result = summarize(self.evaluation,update,c)
+            self._close_evaluation()
+        except Exception as exc:
+            self._event(f"Оценка PPO #{update} не завершена: {exc}")
+            try:
+                self._close_evaluation()
+            except Exception as close_error:
+                self._event("Ошибка завершения оценки: "+str(close_error))
+            self.last_evaluated = update
+            self.eval_history.append(dict(update=update,error=str(exc)))
+            return {}
+        self.last_evaluated = update
+        self.eval_history.append(result)
+        if better(result,self.best_eval):
+            previous = self.best_eval
+            best_path = str(self.checkpoints.directory / "best.pt")
+            self.best_eval = dict(result,checkpoint=best_path)
+            try:
+                self.save_checkpoint(best_path)
+            except Exception:
+                self.best_eval = previous
+                raise
+            self._event(f"Лучшая модель PPO #{update}")
+        # Persist evaluation history even when the regular interval is larger.
+        self.save_checkpoint()
+        self._event(f"Оценка PPO #{update}: {result['mean_observed_survival_seconds']:.1f} с")
+        return {}
 
     def supervised_step(self):
         """One GUI batch, or bounded recovery; never retry an uncertain action."""
@@ -218,6 +311,8 @@ class AgentSession:
                 raise RuntimeError("Previous PPO update failed")
             elif self.faults:
                 raise RuntimeError("Faulted slots require recovery")
+            elif self.evaluation is not None or self._evaluation_due():
+                return self._evaluation_step()
             else:
                 result = self.step()
                 a.note_update(self.trainer.updates)
@@ -346,7 +441,7 @@ class AgentSession:
             raise RuntimeError("Recover or restart failed slots before continuing")
         t = time.perf_counter()
         if self.model is not None:
-            actions, values, probs = (self.model.select(np.stack(self.observations), self.infos)
+            actions, values, probs = (self.model.select(np.stack(self.observations), self.infos, deterministic=self.deterministic_actions)
                                       if isinstance(self.model, ModelAdapter) else self.model.select(np.stack(self.observations)))
         else:
             actions = self.rng.integers(env.action_space.n, size=env.num_envs)
@@ -406,6 +501,7 @@ class AgentSession:
         return self.last_transitions
 
     def reset(self, index):
+        self._close_evaluation()
         env = self._active()
         if index in self.faults:
             raise RuntimeError("Failed slot: use restart or recover")
@@ -421,6 +517,7 @@ class AgentSession:
     def recover(self, index, force=False, automatic=False):
         self._active()
         if self.trainer is not None and not automatic:
+            self._close_evaluation()
             self.trainer.discard()
         try:
             self._initial(index, *self.manager.recover_at(index, force=force))
@@ -476,6 +573,8 @@ class AgentSession:
                     training=None if self.trainer is None else dict(self.trainer.status(),
                         checkpoint=None if self.checkpoints is None else self.checkpoints.last_path,
                         checkpoint_error=self.checkpoint_error,
+                        evaluation=dict(active=self.evaluation is not None,batches=self.eval_batches,
+                            target=self.eval_config.steps,history=list(self.eval_history),best=self.best_eval),
                         autonomy=None if self.autonomy is None else dict(enabled=self.autonomy.config.enabled,
                             failures=self.autonomy.failures, retries=self.autonomy.config.retries)),
                     statistics=dict(actions=[(self.actions[i]["name"], n) for i,n in self.action_counts.most_common()],
@@ -485,8 +584,11 @@ class AgentSession:
     def close(self):
         m, self.manager = self.manager, None
         try:
-            if m is not None:
-                m.close()
+            try:
+                self._close_evaluation()
+            finally:
+                if m is not None:
+                    m.close()
         finally:
             self.trainer = None
             self.checkpoints = None

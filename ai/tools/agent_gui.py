@@ -15,6 +15,7 @@ from environment.agent_session import AgentSession
 from environment.ppo import PPOConfig
 from environment.autonomy import AutonomyConfig, StopRequested
 from environment.replay import load_replay
+from environment.evaluation import EvaluationConfig
 from dataclasses import asdict
 from environment.instance_manager import ROOT
 from studio_panels import StudioPanels
@@ -264,6 +265,27 @@ def main():
         show(0)
     ttk.Button(replay_tab,text="Открыть запись…",command=open_replay).grid(row=5,column=0,sticky="w",padx=8,pady=10)
     ttk.Label(replay_tab,text="Записи содержат кадры, реально переданные агенту. При краше нового кадра нет.").grid(row=6,column=0,columnspan=2,sticky="w",padx=8)
+    eval_tab=ttk.Frame(tabs,padding=12)
+    tabs.add(eval_tab,text="Оценка поколений")
+    eval_defaults=asdict(EvaluationConfig())
+    eval_vars={}
+    for i,(key,value) in enumerate(eval_defaults.items()):
+        var=tk.StringVar(value=str(value))
+        eval_vars[key]=var
+        ttk.Label(eval_tab,text={"interval":"Обновлений PPO между оценками (0 — отключить)",
+                  "slots":"Тестовых экземпляров","steps":"Шагов на тестовый экземпляр",
+                  "seed":"Начальный тестовый seed"}[key]).grid(row=i,column=0,sticky="w",padx=8,pady=4)
+        w=ttk.Entry(eval_tab,textvariable=var,width=16)
+        w.grid(row=i,column=1,sticky="w")
+        settings_widgets.append((w,"normal"))
+    eval_text=tk.StringVar(value="Оценки ещё не проведены")
+    ttk.Label(eval_tab,textvariable=eval_text,wraplength=1050).grid(row=4,column=0,columnspan=3,sticky="w",pady=8)
+    eval_table=ttk.Treeview(eval_tab,columns=("update","mean","max","crash","reward"),show="headings",height=9)
+    for col,label in zip(("update","mean","max","crash","reward"),("PPO","Среднее, с","Максимум, с","Вылеты","Награда")):
+        eval_table.heading(col,text=label)
+        eval_table.column(col,width=120,anchor="center")
+    eval_table.grid(row=5,column=0,columnspan=3,sticky="nsew")
+    ttk.Label(eval_tab,text="Незавершённые жизни учитываются по наблюдаемой длительности; это не итоговая продолжительность жизни.").grid(row=6,column=0,columnspan=3,sticky="w",pady=8)
     body = ttk.Panedwindow(instances, orient="horizontal")
     body.pack(fill="both", expand=True)
     left = ttk.Frame(body)
@@ -350,7 +372,8 @@ def main():
                    checkpoint_directory=checkpoint_dir.get().strip() or None,
                    checkpoint_interval=int(checkpoint_interval.get()), checkpoint_keep=int(checkpoint_keep.get()),
                    autonomy_options={k:type(v)(auto_vars[k].get()) for k,v in auto_defaults.items()},
-                   replay_options={k:type(v)(replay_vars[k].get()) for k,v in replay_defaults.items()})
+                   replay_options={k:type(v)(replay_vars[k].get()) for k,v in replay_defaults.items()},
+                   evaluation_options={k:int(eval_vars[k].get()) for k in eval_defaults})
         except Exception as exc:
             status.set(str(exc))
 
@@ -405,6 +428,13 @@ def main():
         if tr is not None:
             train_progress.configure(maximum=tr["target"],value=tr["collected"])
             checkpoint_status.set(tr.get("checkpoint_error") or tr.get("checkpoint") or "Ожидание первого обновления")
+            e=tr.get("evaluation") or {}
+            best=e.get("best")
+            eval_text.set((f"Оценка: {e.get('batches',0)}/{e.get('target',0)} | " if e.get("active") else "") + (f"Лучшая PPO #{best['update']}: {best['mean_observed_survival_seconds']:.1f} с | {best['checkpoint']}" if best else "Нет лучшей модели"))
+            if tabs.select()==str(eval_tab):
+                eval_table.delete(*eval_table.get_children())
+                for r in reversed(e.get("history",[])[-200:]):
+                    eval_table.insert("","end",values=(r["update"],fmt(r.get("mean_observed_survival_seconds")),fmt(r.get("max_observed_survival_seconds")),r.get("crashes","—"),fmt(r.get("total_reward"))))
             a=tr.get("autonomy") or {}
             auto_status.set(f"Автовосстановление: {a.get('enabled',False)} | использовано попыток: {a.get('failures',0)}/{a.get('retries',0)}")
             train_status.set(f"Rollout: {tr['collected']}/{tr['target']} | обновлений: {tr['updates']} | обучено переходов: {tr['trained_steps']} | RAM буфера: {tr['buffer_bytes']/1048576:.1f} МиБ\n" + "\n".join(f"{k}: {tr[k]:.5g}" for k in ("actor_loss","value_loss","entropy","approx_kl","clip_fraction","update_seconds") if k in tr) + ("\nОшибка обновления; перезапустите сессию" if tr["failed"] else ""))

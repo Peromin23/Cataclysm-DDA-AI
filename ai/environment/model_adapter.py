@@ -110,10 +110,10 @@ class ModelAdapter:
                 raise ValueError("Model output not finite")
             return logits, value
 
-    def select(self, pixels, infos=None):
+    def select(self, pixels, infos=None, deterministic=False):
         with self.torch.inference_mode():
             logits, value = self.predict(pixels, infos)
             distribution = self.torch.distributions.Categorical(logits=logits)
-            actions = distribution.sample()
+            actions = logits.argmax(dim=-1) if deterministic else distribution.sample()
             return (actions.cpu().numpy(), value.reshape(len(pixels)).cpu().numpy(),
                     distribution.log_prob(actions).cpu().numpy())
