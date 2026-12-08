@@ -68,7 +68,11 @@ class AgentSession:
             self.auto_recover_crashes = cfg.get("restart_on_crash", True)
             self.crash_penalty = -100.0
             if cfg.get("reward_config"):
-                self.crash_penalty = float(json.loads(Path(cfg["reward_config"]).read_text(encoding="utf-8"))["death"])
+                rewards = json.loads(Path(cfg["reward_config"]).read_text(encoding="utf-8"))
+                penalty = rewards.get("crash", -100.0)
+                if type(penalty) not in (int, float):
+                    raise ValueError("Invalid crash penalty")
+                self.crash_penalty = float(penalty)
             if not math.isfinite(self.crash_penalty) or self.crash_penalty > 0:
                 raise ValueError("Invalid crash penalty")
             self.last_transitions = {}

@@ -1,5 +1,7 @@
 """Headless tests of the unified GUI's single-owner inference controller."""
 import sys
+import json
+import tempfile
 from pathlib import Path
 import unittest
 
@@ -129,6 +131,21 @@ class SessionTests(unittest.TestCase):
         self.s.step()
         self.assertEqual([x["step_id"] for x in self.s.infos], [1, 2])
         self.assertEqual(self.s.records[0]["crashes"], 1)
+
+    def test_crash_penalty_independent_of_death(self):
+        for penalty in (0, -1000):
+            with self.subTest(penalty=penalty), tempfile.TemporaryDirectory() as d:
+                path = Path(d) / "rewards.json"
+                path.write_text(json.dumps({"death": -25, "crash": penalty}), encoding="utf-8")
+                self.s.close()
+                self.s.start({"reward_config": str(path)}, policy="model")
+                self.s.manager.fail = 0
+                self.s.manager.crash = True
+                rows = self.s.step()
+                self.assertEqual(rows[0][1], penalty)
+                self.assertEqual(self.s.records[0]["total_reward"], penalty)
+                self.assertEqual(self.s.records[0]["crashes"], 1)
+                self.assertTrue(self.s.ready)
 
     def test_terminal_and_explicit_reset(self):
         self.s.manager.terminal=0

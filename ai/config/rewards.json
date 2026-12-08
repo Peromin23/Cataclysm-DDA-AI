@@ -90,6 +90,7 @@
     "damage": -0.5,
     "healing": 0.1,
     "death": -100,
+    "crash": -100,
     "practical": 10,
     "theoretical": 5,
     "blocked": -0.1,
