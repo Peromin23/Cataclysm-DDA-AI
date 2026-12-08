@@ -137,7 +137,8 @@ def main():
     cfg = json.loads((ROOT / "ai/config/environment.json").read_text(encoding="utf-8"))
     cfg.update(executable=str(args.exe.resolve(strict=True)), instance_count=2,
                instances_directory=str(game_root), keep_worlds=False, offscreen=True,
-               fixed_layout=True, frame_source="ascii", startup_timeout_sec=180,
+               fixed_layout=True, frame_source="ascii", restart_on_crash=False,
+               startup_timeout_sec=180,
                socket_timeout_ms=5000, step_timeout_sec=90)
     report = dict(status="failed", checks={}, binary_commit=args.binary_commit,
                   binary_sha256=hashlib.sha256(args.exe.read_bytes()).hexdigest(),
