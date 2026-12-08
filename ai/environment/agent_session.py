@@ -19,6 +19,7 @@ from .model_adapter import ModelAdapter
 from .ppo import PPOConfig, PPOTrainer
 from .checkpoint import CheckpointManager
 from .autonomy import Autonomy, AutonomyConfig, StopRequested
+from .replay import ReplayRecorder
 from datetime import datetime
 import uuid
 from .vector_env import VectorError
@@ -56,6 +57,7 @@ class AgentSession:
         self.checkpoint_error = ""
         self.checkpoint_interval = 1
         self.autonomy = None
+        self.recorder = None
 
     def _event(self, message):
         self.events.append(f"{time.strftime('%H:%M:%S')}  {message}")
@@ -63,7 +65,7 @@ class AgentSession:
     def start(self, config, *, policy="model", device="auto", checkpoint=None, seed=123,
               factory="cdda_agent:create_model", inference_options=None, training_options=None,
               resume=None, checkpoint_directory=None, checkpoint_interval=1, checkpoint_keep=5,
-              autonomy_options=None):
+              autonomy_options=None, replay_options=None):
         if self.manager is not None:
             raise RuntimeError("Session already started")
         if policy not in ("model", "random", "training"):
@@ -83,6 +85,7 @@ class AgentSession:
         self.trainer = None
         self.checkpoints = None
         self.autonomy = None
+        self.recorder = None
         self.checkpoint_error = ""
         if resume and (policy != "training" or checkpoint):
             raise ValueError("Resume requires training mode and no separate weights file")
@@ -144,6 +147,9 @@ class AgentSession:
                 self.autonomy.guard(self, force=True)
                 # A known-good initial snapshot also permits recovery from the first update.
                 self.save_checkpoint()
+                replay = dict(replay_options or {})
+                if replay.pop("enabled", True):
+                    self.recorder = ReplayRecorder(self.checkpoints.directory / "replays", **replay)
             self.started = time.monotonic()
             self._event(f"Запущено экземпляров: {n}; режим: {self.device}")
         except BaseException:
@@ -248,6 +254,8 @@ class AgentSession:
             self.close()
 
     def _initial(self, i, obs, info):
+        if self.recorder is not None:
+            self.recorder.reset(i)
         if (obs.shape != SHAPE or obs.dtype != np.uint8 or info["step_id"] != 0
                 or info["input_source"] != "initial"
                 or not all(np.array_equal(obs[0], frame) for frame in obs[1:])):
@@ -298,6 +306,14 @@ class AgentSession:
             self.no_time_steps += int(elapsed == 0)
         self.game_seconds += elapsed
         record["episode_game_seconds"] += elapsed
+        if self.recorder is not None:
+            try:
+                saved = self.recorder.record(i, old, row, action, self.actions[int(action)]["name"], record["episode_game_seconds"])
+                if saved:
+                    self._event("Replay: " + saved)
+            except Exception as exc:
+                self._event("Запись replay отключена: " + str(exc))
+                self.recorder = None
         if terminated or truncated:
             record["episodes"] += 1
             self.episode_history.append(dict(slot=i+1, episode=info["episode_id"],
@@ -475,6 +491,7 @@ class AgentSession:
             self.trainer = None
             self.checkpoints = None
             self.autonomy = None
+            self.recorder = None
             self.model = None
             self.observations.clear()
             self.infos.clear()

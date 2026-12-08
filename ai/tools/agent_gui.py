@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from environment.agent_session import AgentSession
 from environment.ppo import PPOConfig
 from environment.autonomy import AutonomyConfig, StopRequested
+from environment.replay import load_replay
 from dataclasses import asdict
 from environment.instance_manager import ROOT
 from studio_panels import StudioPanels
@@ -221,6 +222,48 @@ def main():
         settings_widgets.append((w,"normal"))
     auto_status=tk.StringVar(value="0 — отключить соответствующий лимит. Только training.")
     ttk.Label(auto_tab,textvariable=auto_status,wraplength=950,justify="left").grid(row=9,column=0,columnspan=2,sticky="w",pady=8)
+    replay_tab=ttk.Frame(tabs,padding=12)
+    tabs.add(replay_tab,text="Записи эпизодов")
+    replay_defaults=dict(enabled=True,frames=32,keep=50,reward_threshold=25.0)
+    replay_vars={}
+    for i,(key,value) in enumerate(replay_defaults.items()):
+        var=tk.BooleanVar(value=value) if type(value) is bool else tk.StringVar(value=str(value))
+        replay_vars[key]=var
+        ttk.Label(replay_tab,text={"enabled":"Записывать события при training","frames":"Кадров до события",
+                  "keep":"Хранить последних записей","reward_threshold":"Порог большой награды (0 — отключить)"}[key]).grid(row=i,column=0,sticky="w",padx=8,pady=5)
+        w=ttk.Checkbutton(replay_tab,variable=var) if type(value) is bool else ttk.Entry(replay_tab,textvariable=var,width=16)
+        w.grid(row=i,column=1,sticky="w")
+        settings_widgets.append((w,"normal"))
+    def open_replay():
+        path=filedialog.askopenfilename(initialdir=checkpoint_dir.get(),filetypes=[("Replay","*.npz")])
+        if not path:
+            return
+        try:
+            frames,meta=load_replay(path)
+        except Exception as exc:
+            messagebox.showerror("Replay",str(exc))
+            return
+        window=tk.Toplevel(root)
+        window.title("Replay | "+", ".join(meta["tags"]))
+        caption=tk.StringVar()
+        ttk.Label(window,textvariable=caption,wraplength=680).pack(fill="x")
+        image=ttk.Label(window,anchor="center")
+        image.pack(fill="both",expand=True)
+        def show(value):
+            i=max(0,min(len(frames)-1,int(float(value))))
+            photo=ImageTk.PhotoImage(Image.fromarray(frames[i].transpose(1,2,0)))
+            image.configure(image=photo)
+            image.photo=photo
+            caption.set(f"Игра {meta['slot']} | эпизод {meta['episode']} | кадр {i+1}/{len(frames)}\n"+json.dumps(meta["events"][i],ensure_ascii=False))
+        scale=ttk.Scale(window,from_=0,to=len(frames)-1,command=show)
+        scale.pack(fill="x",padx=8,pady=8)
+        row=ttk.Frame(window)
+        row.pack(fill="x")
+        ttk.Button(row,text="←",command=lambda:scale.set(max(0,int(scale.get())-1))).pack(side="left")
+        ttk.Button(row,text="→",command=lambda:scale.set(min(len(frames)-1,int(scale.get())+1))).pack(side="left")
+        show(0)
+    ttk.Button(replay_tab,text="Открыть запись…",command=open_replay).grid(row=5,column=0,sticky="w",padx=8,pady=10)
+    ttk.Label(replay_tab,text="Записи содержат кадры, реально переданные агенту. При краше нового кадра нет.").grid(row=6,column=0,columnspan=2,sticky="w",padx=8)
     body = ttk.Panedwindow(instances, orient="horizontal")
     body.pack(fill="both", expand=True)
     left = ttk.Frame(body)
@@ -306,7 +349,8 @@ def main():
                    training_options=train_opts, resume=resume_path.get().strip() or None,
                    checkpoint_directory=checkpoint_dir.get().strip() or None,
                    checkpoint_interval=int(checkpoint_interval.get()), checkpoint_keep=int(checkpoint_keep.get()),
-                   autonomy_options={k:type(v)(auto_vars[k].get()) for k,v in auto_defaults.items()})
+                   autonomy_options={k:type(v)(auto_vars[k].get()) for k,v in auto_defaults.items()},
+                   replay_options={k:type(v)(replay_vars[k].get()) for k,v in replay_defaults.items()})
         except Exception as exc:
             status.set(str(exc))
 
