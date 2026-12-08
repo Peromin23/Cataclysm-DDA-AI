@@ -209,6 +209,29 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(client.socket.send_json.call_args_list[0],
                          client.socket.send_json.call_args_list[1])
 
+    def test_step_deadline_reports_action_and_drains_diagnostic(self):
+        from unittest.mock import patch
+        client = BridgeClient.__new__(BridgeClient)
+        client.socket = Mock()
+        client.token = "test"
+        client.outstanding = False
+        client._request_fields = None
+        client.socket.recv_multipart.side_effect = [
+            [b'{"status":"in_progress","episode_id":1,"step_id":894}'],
+            zmq.Again(),
+            [b'{"status":"ok","phase":"executing"}'],
+            [b'{"status":"in_progress","episode_id":1,"step_id":894}'],
+            [b'{"status":"ok","phase":"executing"}']]
+        with self.assertRaisesRegex(TimeoutError, "step=894 action=7"):
+            client.step(1,894,7,timeout=0)
+        self.assertTrue(client.outstanding)
+        with self.assertRaisesRegex(TimeoutError, "executing"):
+            client.step(1,894,7,timeout=0)
+        self.assertFalse(client.outstanding)
+        sent = client.socket.send_json.call_args_list
+        self.assertEqual(len(sent),4)
+        self.assertEqual(sent[0],sent[2])
+
     def test_initial_observe_timeout(self):
         import json
         client = BridgeClient.__new__(BridgeClient)

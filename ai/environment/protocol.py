@@ -154,6 +154,8 @@ class BridgeClient:
         # The next intentional press must use a NEW step_id.
         deadline = time.monotonic() + timeout
         fields = dict(episode_id=episode_id, step_id=step_id, action_id=action_id)
+        if self.outstanding and self._request_fields["command"] == "status":
+            self.request("status")
         while True:
             header, frame = self.request("step", **fields)
             state = header.get("status")
@@ -173,7 +175,23 @@ class BridgeClient:
             if state not in ("accepted", "in_progress"):
                 raise BridgeError(str(header))
             if time.monotonic() >= deadline:
-                raise TimeoutError("Step still pending; retry the same IDs, not a new step.")
+                # The last step reply was received, so no outstanding request
+                # is being displaced. A read-only status query helps distinguish
+                # queued vs executing vs paused, without replaying another key.
+                diagnostic = {"last_step_reply": header}
+                try:
+                    status, _ = self.request("status")
+                    diagnostic["bridge_status"] = status
+                except zmq.Again:
+                    # An optional diagnostic must not leave the caller with a
+                    # different outstanding command. Its reply is drained by
+                    # retrying status before the original step below.
+                    diagnostic["status_error"] = "status receive timed out"
+                except Exception as exc:
+                    diagnostic["status_error"] = f"{type(exc).__name__}: {exc}"
+                raise TimeoutError(
+                    f"Step still pending; retry the same IDs, not a new step. "
+                    f"episode={episode_id} step={step_id} action={action_id}; {diagnostic}")
             time.sleep(0.02)
 
     def close(self):

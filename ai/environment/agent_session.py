@@ -35,6 +35,7 @@ class AgentSession:
         self.started = 0.0
         self.total_steps = 0
         self.rng = None
+        self.last_attempt = []
 
     def _event(self, message):
         self.events.append(f"{time.strftime('%H:%M:%S')}  {message}")
@@ -48,6 +49,7 @@ class AgentSession:
         self.faults.clear()
         self.events.clear()
         self.total_steps = 0
+        self.last_attempt = []
         self.inference_ms = self.game_ms = 0.0
         self.rng = np.random.default_rng(seed)
         self.policy = policy
@@ -134,6 +136,12 @@ class AgentSession:
             actions = self.rng.integers(env.action_space.n, size=env.num_envs)
             values = probs = [None] * env.num_envs
         self.inference_ms = (time.perf_counter() - t) * 1000
+        self.last_attempt = [
+            dict(slot=i, instance_id=info["instance_id"], generation_id=info["generation_id"],
+                 episode_id=info["episode_id"], step_id=info["step_id"]+1,
+                 action=int(actions[i]), action_name=self.actions[int(actions[i])]["name"])
+            for i, info in enumerate(self.infos)
+        ]
         t = time.perf_counter()
         failures = {}
         try:

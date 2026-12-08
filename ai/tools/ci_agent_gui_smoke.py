@@ -17,6 +17,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "ai"))
 from environment.agent_session import AgentSession
+from environment.vector_env import VectorError
 
 
 def check(ok, message):
@@ -218,11 +219,30 @@ def main():
         mark("owned_process_cleanup")
         report["status"] = "passed"
     except Exception as exc:
-        report.update(error=str(exc), traceback=traceback.format_exc())
+        report.update(error=str(exc), traceback=traceback.format_exc(),
+                      last_attempt=session.last_attempt)
+        if isinstance(exc, VectorError):
+            report["slot_errors"] = {
+                str(i): dict(type=type(e).__name__, message=str(e),
+                             traceback="".join(traceback.format_exception(type(e), e, e.__traceback__)))
+                for i, e in exc.errors.items()
+            }
+            report["successful_slots"] = list(exc.results)
+            print("LAST ATTEMPT:", json.dumps(session.last_attempt, ensure_ascii=False), flush=True)
+            print("SLOT ERRORS:", json.dumps(report["slot_errors"], ensure_ascii=False), flush=True)
+        if session.manager is not None:
+            try:
+                snap = session.snapshot()
+                report["failure_snapshot"] = {k:v for k,v in snap.items() if k != "rgb"}
+            except Exception as err:
+                report["failure_snapshot_error"] = str(err)
         print(report["traceback"], flush=True)
     finally:
         if trace is not None:
             trace.close()
+            if session.model is not None and report.get("initial_weights_sha256"):
+                report["final_weights_sha256"] = weights()
+                report["weights_unchanged"] = report["initial_weights_sha256"] == report["final_weights_sha256"]
             report["actual_steps"] = session.total_steps
             report["actual_steps_per_slot"] = [r["steps"] for r in session.records] if session.records else report.get("actual_steps_per_slot", [])
         try:
