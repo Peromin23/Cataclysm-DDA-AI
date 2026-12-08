@@ -45,3 +45,7 @@ python ai/tools/benchmark.py --profile model --model cdda_agent:create_model --d
 ```
 
 Перед benchmark укажите путь к собранному EXE в ai/config/environment.json. Без checkpoint используются случайные веса; это проверка inference, не обучение. Для весов используйте --checkpoint с совместимым state_dict; старый выход на 20 действий несовместим с текущим manifest без переобучения/явной миграции.
+
+## Варианты развития
+
+[MODEL_VARIANTS.md](MODEL_VARIANTS.md) — предложения по кэшу CNN, precision/microbatch, увеличению пространственной сетки, MLP-головам, Stateful GRU, residual CNN и attention, с фрагментами кода и планом сравнения. Архитектура A0 пока неизменна.
