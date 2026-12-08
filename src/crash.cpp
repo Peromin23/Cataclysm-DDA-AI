@@ -35,6 +35,18 @@
 #include "get_version.h"
 #include "path_info.h"
 
+namespace
+{
+// Configured on the main thread before managed game startup. Read from
+// fatal handlers without locking or consulting the bridge mailbox.
+volatile std::sig_atomic_t noninteractive_crash = 0;
+}
+
+void set_noninteractive_crash_reporting( bool enabled ) noexcept
+{
+    noninteractive_crash = enabled ? 1 : 0;
+}
+
 // signal handlers are expected to have C linkage, and only use the
 // common subset of C & C++
 extern "C" {
@@ -62,7 +74,11 @@ extern "C" {
         // But it should usually work in practice, unless for example the
         // program segfaults inside malloc.
 #if defined(_WIN32)
-        dump_to( ".core" );
+        // The default .core path is shared by processes using the same EXE.
+        // Managed AI runs only retain their isolated text crash diagnostics.
+        if( !noninteractive_crash ) {
+            dump_to( ".core" );
+        }
 #endif
         const std::string crash_log_file = PATH_INFO::crash();
         std::ostringstream log_text;
@@ -79,13 +95,14 @@ extern "C" {
                  << "\nVERSION: " << getVersionString()
                  << "\nTYPE: " << type
                  << "\nMESSAGE: " << msg;
-#if defined(TILES)
-        if( SDL_ShowSimpleMessageBox( SDL_MESSAGEBOX_ERROR, "Error",
-                                      log_text.str().c_str(), nullptr ) != 0 ) {
-            log_text << "\nError creating SDL message box: " << SDL_GetError();
+#endif
+        // Persist the primary failure before symbolization or any UI interaction.
+        // Even if backtrace collection fails, the cause is available.
+        if( FILE *early = fopen( crash_log_file.c_str(), "w" ) ) {
+            const std::string primary = log_text.str();
+            fwrite( primary.data(), 1, primary.size(), early );
+            fclose( early );
         }
-#endif
-#endif
         log_text << "\nSTACK TRACE:\n";
         debug_write_backtrace( log_text );
         std::cerr << log_text.str();
@@ -99,6 +116,12 @@ extern "C" {
                 std::cerr << "Error: closing log file failed: " << strerror( errno ) << "\n";
             }
         }
+#if defined(TILES) && !defined(__ANDROID__)
+        if( !noninteractive_crash ) {
+            SDL_ShowSimpleMessageBox( SDL_MESSAGEBOX_ERROR, "Error",
+                                      log_text.str().c_str(), nullptr );
+        }
+#endif
 #if defined(__ANDROID__)
         // Create a placeholder dummy file "config/crash.log.prompt"
         // to let the app show a dialog box at next start
@@ -143,8 +166,11 @@ extern "C" {
 #if !(defined(WIN32) || defined(TILES)) && !defined(CYGWIN)
         endwin();
 #endif
-        if( !isDebuggerActive() ) {
+        if( noninteractive_crash || !isDebuggerActive() ) {
             log_crash( "Signal", msg );
+        }
+        if( noninteractive_crash ) {
+            std::_Exit( EXIT_FAILURE );
         }
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunknown-pragmas"
@@ -169,11 +195,14 @@ extern "C" {
             type = msg = "Unexpected termination";
         }
     } catch( const std::exception &e ) {
-        if( !isDebuggerActive() ) {
+        if( noninteractive_crash || !isDebuggerActive() ) {
             type = typeid( e ).name();
             msg = e.what();
             // call here to avoid `msg = e.what()` going out of scope
             log_crash( type, msg );
+        }
+        if( noninteractive_crash ) {
+            std::_Exit( EXIT_FAILURE );
         }
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunknown-pragmas"
@@ -186,8 +215,11 @@ extern "C" {
         type = "Unknown exception";
         msg = "Not derived from std::exception";
     }
-    if( !isDebuggerActive() ) {
+    if( noninteractive_crash || !isDebuggerActive() ) {
         log_crash( type, msg );
+    }
+    if( noninteractive_crash ) {
+        std::_Exit( EXIT_FAILURE );
     }
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunknown-pragmas"
@@ -220,6 +252,10 @@ void init_crash_handlers()
 }
 
 #else // !BACKTRACE
+
+void set_noninteractive_crash_reporting( bool ) noexcept
+{
+}
 
 void init_crash_handlers()
 {

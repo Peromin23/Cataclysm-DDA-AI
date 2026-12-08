@@ -2,6 +2,7 @@
 #if defined(CDDA_AI_BRIDGE)
 #include "ai_bridge/ui_replay.h"
 #include "ai_bridge/input_controller.h"
+#include "ai_bridge/input_trace.h"
 #endif
 
 #include <cmath>
@@ -682,14 +683,25 @@ void cataimgui::client::new_frame( int display_buffer_w, int display_buffer_h )
 
 void cataimgui::client::end_frame()
 {
+#if defined(CDDA_AI_BRIDGE)
+    cdda_ai::trace_input( "imgui.before_render" );
+#endif
     ImGui::Render();
 #if defined(CDDA_AI_BRIDGE)
+    cdda_ai::trace_input( "imgui.after_render" );
     cdda_ai::ui_replay_finish( ImGui::GetDrawData() );
+    cdda_ai::trace_input( "imgui.after_replay_finish" );
 #endif
     // A watcher write can land after the outer-boundary drain passed but before
     // this paint. The draw list is finalized; skip only the backend paint.
     if( !renderer_should_abort_frame() && unbind_sprite_shader() ) {
+#if defined(CDDA_AI_BRIDGE)
+        cdda_ai::trace_input( "imgui.before_backend_draw" );
+#endif
         ImGui_ImplSDLRenderer3_RenderDrawData( ImGui::GetDrawData(), sdl_renderer.get() );
+#if defined(CDDA_AI_BRIDGE)
+        cdda_ai::trace_input( "imgui.after_backend_draw" );
+#endif
     }
     ImGuiIO &io = ImGui::GetIO();
     for( const int &code : cata_input_trail ) {

@@ -33,12 +33,30 @@ jobs:
           "VCPKG_ROOT=$env:RUNNER_TEMP/vcpkg" >> $env:GITHUB_ENV
           "VCPKG_INSTALLATION_ROOT=$env:RUNNER_TEMP/vcpkg" >> $env:GITHUB_ENV
       - name: Configure
-        run: cmake --preset windows-tiles-sounds-x64-msvc -DCDDA_AI_BRIDGE=ON -DTESTS=OFF -DLOCALIZE=OFF -DCMAKE_INSTALL_PREFIX=${{ github.workspace }}/build/ai-install
+        shell: pwsh
+        run: |
+          $extra = @()
+          if ('${{ contains(github.event.head_commit.message, '[ai-symbols]') }}' -eq 'true') {
+            # Same Release optimization, with embedded compiler debug info and a full link PDB.
+            $extra += '-DCMAKE_CXX_FLAGS_RELEASE=/O2 /Ob2 /DNDEBUG /Z7'
+            $extra += '-DCMAKE_C_FLAGS_RELEASE=/O2 /Ob2 /DNDEBUG /Z7'
+            $extra += '-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/DEBUG:FULL /OPT:REF /OPT:ICF /INCREMENTAL:NO'
+          }
+          cmake --preset windows-tiles-sounds-x64-msvc -DCDDA_AI_BRIDGE=ON -DTESTS=OFF -DLOCALIZE=OFF -DCMAKE_INSTALL_PREFIX=${{ github.workspace }}/build/ai-install @extra
+          exit $LASTEXITCODE
       - name: Build
         run: cmake --build --preset windows-tiles-sounds-x64-msvc --config Release --target cataclysm-tiles --parallel 2
       - name: Install
         id: install
         run: cmake --install out/build/windows-tiles-sounds-x64-msvc --config Release
+      - name: Preserve matching executable debug symbols
+        if: contains(github.event.head_commit.message, '[ai-symbols]')
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem build/ai-install -Recurse -Filter cataclysm-tiles.exe | Select-Object -First 1
+          $pdb = Get-ChildItem out/build/windows-tiles-sounds-x64-msvc -Recurse -Filter cataclysm-tiles.pdb | Select-Object -First 1
+          if (-not $exe -or -not $pdb) { throw "Missing EXE or matching PDB" }
+          Copy-Item $pdb.FullName -Destination $exe.DirectoryName
       - name: Verify executable and game data
         id: verify
         shell: pwsh
@@ -90,8 +108,8 @@ jobs:
         if: needs.build.result == 'skipped'
         uses: actions/download-artifact@v4
         with:
-          name: cdda-ai-windows-b0d3168e772376a83940b641abb872a47a3a6fb9
-          run-id: 47980573560
+          name: cdda-ai-windows-98d6fd2d66f691f14141eaaf242213ea72ee121b
+          run-id: 47997888012
           github-token: ${{ github.token }}
           path: build/ai-install
       - name: Install test dependencies
@@ -116,7 +134,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $exe = Get-ChildItem build/ai-install -Recurse -Filter cataclysm-tiles.exe | Select-Object -First 1
           if (-not $exe) { throw "Compiled executable not found" }
-          $binaryCommit = if ('${{ needs.build.result }}' -eq 'success') { $env:GITHUB_SHA } else { 'b0d3168e772376a83940b641abb872a47a3a6fb9' }
+          $binaryCommit = if ('${{ needs.build.result }}' -eq 'success') { $env:GITHUB_SHA } else { '98d6fd2d66f691f14141eaaf242213ea72ee121b' }
           python -u ai/tools/ci_agent_gui_smoke.py --exe "$($exe.FullName)" --output build/ai-smoke-report --binary-commit "$binaryCommit"
           exit $LASTEXITCODE
       - name: Stress-test GUI controller with two model-driven games
@@ -126,26 +144,32 @@ jobs:
         run: |
           $exe = Get-ChildItem build/ai-install -Recurse -Filter cataclysm-tiles.exe | Select-Object -First 1
           if (-not $exe) { throw "Compiled executable not found" }
-          $binaryCommit = if ('${{ needs.build.result }}' -eq 'success') { $env:GITHUB_SHA } else { 'b0d3168e772376a83940b641abb872a47a3a6fb9' }
+          $binaryCommit = if ('${{ needs.build.result }}' -eq 'success') { $env:GITHUB_SHA } else { '98d6fd2d66f691f14141eaaf242213ea72ee121b' }
           python -u ai/tools/ci_agent_gui_smoke.py --exe "$($exe.FullName)" --output build/ai-smoke-report --binary-commit "$binaryCommit" --stress-steps 1000
           exit $LASTEXITCODE
       - name: Replay exact stress failure
         if: contains(github.event.head_commit.message, '[ai-replay]')
-        timeout-minutes: 20
+        timeout-minutes: 30
         shell: pwsh
         run: |
           $exe = Get-ChildItem build/ai-install -Recurse -Filter cataclysm-tiles.exe | Select-Object -First 1
           if (-not $exe) { throw "Compiled executable not found" }
-          $binaryCommit = if ('${{ needs.build.result }}' -eq 'success') { $env:GITHUB_SHA } else { 'b0d3168e772376a83940b641abb872a47a3a6fb9' }
+          $binaryCommit = if ('${{ needs.build.result }}' -eq 'success') { $env:GITHUB_SHA } else { '98d6fd2d66f691f14141eaaf242213ea72ee121b' }
           python -u ai/tools/replay_stress.py --exe "$($exe.FullName)" --output build/ai-smoke-report --binary-commit "$binaryCommit"
-          exit $LASTEXITCODE
+          $baseline = $LASTEXITCODE
+          if ($baseline -ne 0 -and '${{ contains(github.event.head_commit.message, '[ai-renderer-compare]') }}' -eq 'true') {
+            Write-Host "Baseline failed; independent alternate-renderer replay"
+            python -u ai/tools/replay_stress.py --exe "$($exe.FullName)" --output build/ai-smoke-report/direct3d11 --binary-commit "$binaryCommit" --renderer direct3d11
+            Write-Host "Alternative renderer exit: $LASTEXITCODE"
+          }
+          exit $baseline
       - name: Run real game integration trials
         if: "!contains(github.event.head_commit.message, '[ai-gui-smoke]') && !contains(github.event.head_commit.message, '[ai-stress]') && !contains(github.event.head_commit.message, '[ai-replay]')"
         shell: pwsh
         run: |
           $exe = Get-ChildItem build/ai-install -Recurse -Filter cataclysm-tiles.exe | Select-Object -First 1
           if (-not $exe) { throw "Compiled executable not found" }
-          $binaryCommit = if ('${{ needs.build.result }}' -eq 'success') { $env:GITHUB_SHA } else { 'b0d3168e772376a83940b641abb872a47a3a6fb9' }
+          $binaryCommit = if ('${{ needs.build.result }}' -eq 'success') { $env:GITHUB_SHA } else { '98d6fd2d66f691f14141eaaf242213ea72ee121b' }
           $extra = @()
           if ('${{ contains(github.event.head_commit.message, '[ai-model-smoke]') }}' -eq 'true') { $extra += '--model-smoke' }
           python -u ai/tools/ci_game_smoke.py --exe "$($exe.FullName)" --output build/ai-smoke-report --binary-commit "$binaryCommit" @extra
@@ -167,7 +191,7 @@ jobs:
         with:
           name: cdda-ai-game-smoke-${{ github.sha }}
           path: |
-            build/ai-smoke-report/ci-summary.json
+            build/ai-smoke-report/**/ci-summary.json
             build/ai-smoke-report/**/*.csv
             build/ai-smoke-report/**/summary.json
             build/ai-smoke-report/**/result.json
@@ -179,6 +203,7 @@ jobs:
             build/ai-smoke-report/**/benchmark.log
             build/ai-smoke-report/ordinary.log
             build/ai-smoke-report/**/debug.log
+            build/ai-smoke-report/**/crash.log
             build/ai-smoke-report/**/ai-startup.log
             build/ai-smoke-report/**/ai-input.log
             build/ai-smoke-report/**/native-stack.log

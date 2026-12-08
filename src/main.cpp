@@ -1113,6 +1113,7 @@ int main( int argc, const char *argv[] )
         return EXIT_FAILURE;
     }
 #endif
+    set_noninteractive_crash_reporting( cli.ai_control && cli.ai_auto_episode && cli.ai_port != 0 );
     cdda_ai::offscreen_start = cli.ai_offscreen;
     cdda_ai::ai_no_sound = cli.ai_no_sound;
 #if !defined(__ANDROID__) && !defined(EMSCRIPTEN)

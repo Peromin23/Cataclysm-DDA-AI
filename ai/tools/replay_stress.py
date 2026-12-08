@@ -87,7 +87,11 @@ def main():
     p.add_argument("--output", required=True, type=Path)
     p.add_argument("--binary-commit", required=True)
     p.add_argument("--fixture", type=Path, default=ROOT/"ai/tests/fixtures/stress_894.json")
+    p.add_argument("--renderer", choices=("default", "direct3d11", "software"), default="default",
+                   help="Diagnostic override of SDL_RENDER_DRIVER, not an automatic fallback")
     args = p.parse_args()
+    if args.renderer != "default":
+        os.environ["SDL_RENDER_DRIVER"] = args.renderer
     fixture, streams, actions = load_replay(args.fixture)
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -100,6 +104,7 @@ def main():
                step_timeout_sec=90)
     os.environ["CDDA_AI_TRACE_INPUT"] = "1"
     report = dict(status="failed", binary_commit=args.binary_commit, fixture=fixture["source_run"],
+                  renderer_requested=args.renderer,
                   expected_batches=len(streams[0]), completed_batches=0, actual_steps=[0,0],
                   game_seconds=[0.,0.], failed_action=None)
     manager = None
@@ -169,7 +174,7 @@ def main():
             except Exception as exc:
                 report.update(status="failed",cleanup_error=str(exc))
         for log in game_root.rglob("*"):
-            if log.is_file() and log.name in ("process.log","debug.log","episodes.jsonl","ai-startup.log","ai-input.log"):
+            if log.is_file() and log.name in ("process.log","debug.log","crash.log","episodes.jsonl","ai-startup.log","ai-input.log"):
                 dest=output/"game-logs"/log.relative_to(game_root)
                 dest.parent.mkdir(parents=True,exist_ok=True)
                 shutil.copyfile(log,dest)
