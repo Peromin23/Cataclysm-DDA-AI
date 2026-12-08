@@ -3,7 +3,7 @@
 All methods are called on one application worker. InstanceManager keeps
 each ZeroMQ socket on its own worker. No learning or separate viewer socket.
 """
-from collections import deque
+from collections import Counter, deque
 import math
 import json
 from pathlib import Path
@@ -41,6 +41,11 @@ class AgentSession:
         self.crash_penalty = -100.0
         self.auto_recover_crashes = True
         self.last_transitions = {}
+        self.action_counts = Counter()
+        self.reward_totals = Counter()
+        self.episode_history = deque(maxlen=2000)
+        self.no_time_steps = 0
+        self.game_seconds = 0.0
 
     def _event(self, message):
         self.events.append(f"{time.strftime('%H:%M:%S')}  {message}")
@@ -53,6 +58,11 @@ class AgentSession:
             raise ValueError("Invalid policy")
         self.faults.clear()
         self.events.clear()
+        self.action_counts.clear()
+        self.reward_totals.clear()
+        self.episode_history.clear()
+        self.no_time_steps = 0
+        self.game_seconds = 0.0
         self.total_steps = 0
         self.last_attempt = []
         self.inference_ms = self.game_ms = 0.0
@@ -102,7 +112,7 @@ class AgentSession:
             raise ValueError("Invalid initial observation/FIFO")
         self.observations[i], self.infos[i] = obs, dict(info)
         self.records[i].update(episode_reward=0.0, reward=None, action=None,
-                               value=None, probability=None, episode_steps=0)
+                               value=None, probability=None, episode_steps=0, episode_game_seconds=0.0)
         self.faults.pop(i, None)
 
     @property
@@ -135,8 +145,20 @@ class AgentSession:
                       value=None if value is None else float(value),
                       probability=None if log_prob is None else math.exp(float(log_prob)))
         self.total_steps += 1
+        self.action_counts[int(action)] += 1
+        for key, amount in info.get("reward_breakdown", {}).items():
+            self.reward_totals[key] += float(amount)
+        elapsed = float(info.get("game_elapsed_seconds", 0.0))
+        if not info.get("synthetic_terminal"):
+            self.no_time_steps += int(elapsed == 0)
+        self.game_seconds += elapsed
+        record["episode_game_seconds"] += elapsed
         if terminated or truncated:
             record["episodes"] += 1
+            self.episode_history.append(dict(slot=i+1, episode=info["episode_id"],
+                generation=info["generation_id"], steps=record["episode_steps"],
+                seconds=record["episode_game_seconds"], reward=record["episode_reward"],
+                reason=info.get("reason") or ("terminated" if terminated else "truncated")))
             self._event(f"#{i+1}: эпизод завершён ({info.get('reason') or 'terminal'}), "
                         f"награда {record['episode_reward']:+.3f}")
             return True
@@ -277,7 +299,10 @@ class AgentSession:
                     ready=self.ready, total_steps=self.total_steps,
                     elapsed=time.monotonic()-self.started, policy=self.policy, device=self.device,
                     inference_ms=self.inference_ms, game_ms=self.game_ms,
-                    events=list(self.events), **resources)
+                    events=list(self.events),
+                    statistics=dict(actions=[(self.actions[i]["name"], n) for i,n in self.action_counts.most_common()],
+                                    rewards=dict(self.reward_totals), episodes=list(self.episode_history),
+                                    no_time_steps=self.no_time_steps, game_seconds=self.game_seconds), **resources)
 
     def close(self):
         m, self.manager = self.manager, None

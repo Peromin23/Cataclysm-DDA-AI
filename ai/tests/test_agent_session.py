@@ -131,6 +131,11 @@ class SessionTests(unittest.TestCase):
         self.s.step()
         self.assertEqual([x["step_id"] for x in self.s.infos], [1, 2])
         self.assertEqual(self.s.records[0]["crashes"], 1)
+        stats = self.s.snapshot()["statistics"]
+        self.assertEqual(sum(n for _, n in stats["actions"]), 4)
+        self.assertEqual(stats["episodes"][0]["reason"], "crash")
+        self.assertEqual(stats["episodes"][0]["reward"], -100)
+        self.assertEqual(stats["no_time_steps"], 3)
 
     def test_crash_penalty_independent_of_death(self):
         for penalty in (0, -1000):

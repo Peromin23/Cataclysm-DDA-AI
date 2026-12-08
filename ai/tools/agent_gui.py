@@ -13,6 +13,7 @@ from PIL import Image, ImageTk
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from environment.agent_session import AgentSession
 from environment.instance_manager import ROOT
+from studio_panels import StudioPanels
 
 
 def main():
@@ -21,7 +22,7 @@ def main():
     parser.add_argument("--ui-check", action="store_true", help="Build and close the UI without launching games")
     args = parser.parse_args()
     root = tk.Tk()
-    root.title("CDDA AI | Управление агентом")
+    root.title("CDDA AI Studio | Управление агентом")
     root.geometry("1320x880")
     root.minsize(1000, 680)
     session = AgentSession()
@@ -73,6 +74,8 @@ def main():
                 if on_select:
                     on_select(value)
                 var.set(value)
+                if var is config:
+                    panels.reload_rewards()
             except Exception as exc:
                 messagebox.showerror("Конфигурация", str(exc))
 
@@ -116,8 +119,13 @@ def main():
         buttons[name] = b
 
     ttk.Label(root, textvariable=metrics, padding=(12, 4)).pack(fill="x")
-    body = ttk.Panedwindow(root, orient="horizontal")
-    body.pack(fill="both", expand=True, padx=8, pady=4)
+    tabs = ttk.Notebook(root)
+    tabs.pack(fill="both", expand=True, padx=8, pady=4)
+    instances = ttk.Frame(tabs)
+    tabs.add(instances, text="Экземпляры")
+    panels = StudioPanels(tabs, ROOT, config, status, settings_widgets)
+    body = ttk.Panedwindow(instances, orient="horizontal")
+    body.pack(fill="both", expand=True)
     left = ttk.Frame(body)
     right = ttk.Frame(body)
     body.add(left, weight=3)
@@ -238,6 +246,7 @@ def main():
         metrics.set(f"{s['device']} | {len(s['rows'])} игр | {s['total_steps']} действий | {rate:.2f} действий/с"
                     f" | inference {s['inference_ms']:.1f} мс | игра {s['game_ms']:.1f} мс"
                     f" | RAM игр {ram:.0f} МиБ + агент {fmt(s['agent_rss_mib'],0)} МиБ" + cuda)
+        panels.update(s, rate, ram)
         for r in s["rows"]:
             iid = str(r["index"])
             state = "Ошибка" if r["fault"] else (r.get("bridge_mode") or r["state"])
@@ -290,6 +299,7 @@ def main():
         last_snapshot = previous = photo = None
         last_sample = rate = 0.0
         graph_points.clear()
+        panels.clear()
         for iid in table.get_children():
             table.delete(iid)
         preview.configure(image="")
@@ -382,6 +392,7 @@ def main():
     root.protocol("WM_DELETE_WINDOW",shutdown)
     try:
         read_config(config.get(), initial=True)
+        panels.reload_rewards()
     except Exception as exc:
         status.set(f"Конфигурация: {exc}")
     if args.ui_check:
