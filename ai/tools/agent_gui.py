@@ -1,4 +1,4 @@
-"""Unified desktop GUI for CDDA inference. No PPO or training."""
+"""Unified desktop GUI for inference and explicitly selected PPO training."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -12,6 +12,8 @@ from PIL import Image, ImageTk
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from environment.agent_session import AgentSession
+from environment.ppo import PPOConfig
+from dataclasses import asdict
 from environment.instance_manager import ROOT
 from studio_panels import StudioPanels
 
@@ -39,7 +41,7 @@ def main():
 
     config = tk.StringVar(value=args.config)
     exe = tk.StringVar()
-    count = tk.StringVar(value="2")
+    count = tk.StringVar(value="4")
     port = tk.StringVar(value="15001")
     source = tk.StringVar(value="ascii")
     hidden = tk.BooleanVar(value=True)
@@ -61,7 +63,7 @@ def main():
         nonlocal data
         data = json.loads(Path(path).read_text(encoding="utf-8"))
         exe.set(str(data.get("executable", "cataclysm-tiles.exe")))
-        count.set(str(2 if initial else data.get("instance_count", 2)))
+        count.set(str(data.get("instance_count", 4)))
         port.set(str(data.get("base_port", 15001)))
         source.set(data.get("frame_source", "ascii"))
         hidden.set(data.get("offscreen", True))
@@ -101,14 +103,14 @@ def main():
     entry("Экземпляров", count, 0, 3)
     entry("Первый порт", port, 1, 3)
     entry("Источник кадров", source, 2, 3, choices=("ascii", "human"))
-    entry("Агент", policy, 0, 6, choices=("model", "random"))
+    entry("Агент", policy, 0, 6, choices=("model", "random", "training"))
     entry("Устройство", device, 1, 6, choices=("auto", "cpu", "cuda", "cuda:0"))
     entry("Seed агента", seed, 2, 6)
     for col, text, var in [(0, "Скрытые окна игры", hidden), (3, "Сохранять игровые миры", keep)]:
         w = ttk.Checkbutton(settings, text=text, variable=var)
         w.grid(row=3, column=col, columnspan=3, sticky="w", padx=4)
         settings_widgets.append((w, "normal"))
-    ttk.Label(settings, text="Пустые веса = случайная инициализация. Только inference.").grid(row=3, column=6, columnspan=2, sticky="w")
+    ttk.Label(settings, text="model = inference; training = PPO.").grid(row=3, column=6, columnspan=2, sticky="w")
 
     controls = ttk.Frame(root, padding=(8, 4))
     controls.pack(fill="x")
@@ -146,7 +148,23 @@ def main():
         w = ttk.Checkbutton(model_tab,text=label,variable=var)
         w.grid(row=i,column=0,columnspan=2,sticky="w",pady=4)
         settings_widgets.append((w,"normal"))
-    ttk.Label(model_tab,text="Изменение сетки, GRU или голов требует совместимых весов. FIFO: 10 кадров.\nНастройки применяются при запуске. Обучение отключено.").grid(row=7,column=0,columnspan=2,sticky="w",pady=10)
+    ttk.Label(model_tab,text="Изменение сетки, GRU или голов требует совместимых весов. FIFO: 10 кадров.\nНастройки применяются при запуске.").grid(row=7,column=0,columnspan=2,sticky="w",pady=10)
+    train_tab = ttk.Frame(tabs, padding=12)
+    tabs.add(train_tab, text="Обучение PPO")
+    ppo_vars = {}
+    defaults = asdict(PPOConfig())
+    for i,(key,value) in enumerate(defaults.items()):
+        row,col = divmod(i,2)
+        ttk.Label(train_tab,text=key).grid(row=row,column=col*2,sticky="w",padx=8,pady=4)
+        var = tk.StringVar(value=str(value))
+        ppo_vars[key] = var
+        w = ttk.Entry(train_tab,textvariable=var,width=16)
+        w.grid(row=row,column=col*2+1,sticky="w",padx=8)
+        settings_widgets.append((w,"normal"))
+    train_status = tk.StringVar(value="Выберите training для обучения. По умолчанию inference.")
+    ttk.Label(train_tab,textvariable=train_status,justify="left",wraplength=1000).grid(row=8,column=0,columnspan=4,sticky="w",pady=12)
+    train_progress = ttk.Progressbar(train_tab,mode="determinate",length=500)
+    train_progress.grid(row=9,column=0,columnspan=4,sticky="ew",pady=8)
     body = ttk.Panedwindow(instances, orient="horizontal")
     body.pack(fill="both", expand=True)
     left = ttk.Frame(body)
@@ -223,8 +241,13 @@ def main():
                         precision=model_vars["precision"].get(), max_frames=int(model_vars["microbatch"].get()),
                         model_options=dict(adaptive_pool_size=pool, gru_hidden_size=int(model_vars["hidden"].get()),
                                            mlp_heads=model_vars["mlp"].get()))
+            train_opts = None
+            if policy.get() == "training":
+                train_opts = {k:type(v)(ppo_vars[k].get()) for k,v in defaults.items()}
+                PPOConfig(**train_opts)
             submit("start", session.start, cfg, policy=policy.get(), device=device.get(),
-                   checkpoint=checkpoint, seed=action_seed, inference_options=opts)
+                   checkpoint=checkpoint, seed=action_seed, inference_options=opts,
+                   training_options=train_opts)
         except Exception as exc:
             status.set(str(exc))
 
@@ -275,6 +298,13 @@ def main():
                     f" | inference {s['inference_ms']:.1f} мс | игра {s['game_ms']:.1f} мс"
                     f" | RAM игр {ram:.0f} МиБ + агент {fmt(s['agent_rss_mib'],0)} МиБ" + cuda)
         panels.update(s, rate, ram)
+        tr = s.get("training")
+        if tr is not None:
+            train_progress.configure(maximum=tr["target"],value=tr["collected"])
+            train_status.set(f"Rollout: {tr['collected']}/{tr['target']} | обновлений: {tr['updates']} | обучено переходов: {tr['trained_steps']} | RAM буфера: {tr['buffer_bytes']/1048576:.1f} МиБ\n" + "\n".join(f"{k}: {tr[k]:.5g}" for k in ("actor_loss","value_loss","entropy","approx_kl","clip_fraction","update_seconds") if k in tr) + ("\nОшибка обновления; перезапустите сессию" if tr["failed"] else ""))
+        else:
+            train_status.set("Inference: веса не обновляются")
+            train_progress.configure(value=0)
         for r in s["rows"]:
             iid = str(r["index"])
             state = "Ошибка" if r["fault"] else (r.get("bridge_mode") or r["state"])
@@ -328,6 +358,8 @@ def main():
         last_sample = rate = 0.0
         graph_points.clear()
         panels.clear()
+        train_progress.configure(value=0)
+        train_status.set("Сессия остановлена")
         for iid in table.get_children():
             table.delete(iid)
         preview.configure(image="")

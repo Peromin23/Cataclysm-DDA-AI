@@ -1,7 +1,7 @@
 """Single-owner inference session used by the desktop operator GUI.
 
 All methods are called on one application worker. InstanceManager keeps
-each ZeroMQ socket on its own worker. No learning or separate viewer socket.
+each ZeroMQ socket on its own worker. Optional PPO on the same controller worker; no separate viewer socket.
 """
 from collections import Counter, deque
 import math
@@ -16,6 +16,7 @@ from .env import load_manifest
 from .frame_buffer import SHAPE
 from .instance_manager import InstanceManager, InstanceLost
 from .model_adapter import ModelAdapter
+from .ppo import PPOConfig, PPOTrainer
 from .vector_env import VectorError
 
 
@@ -46,15 +47,16 @@ class AgentSession:
         self.episode_history = deque(maxlen=2000)
         self.no_time_steps = 0
         self.game_seconds = 0.0
+        self.trainer = None
 
     def _event(self, message):
         self.events.append(f"{time.strftime('%H:%M:%S')}  {message}")
 
     def start(self, config, *, policy="model", device="auto", checkpoint=None, seed=123,
-              factory="cdda_agent:create_model", inference_options=None):
+              factory="cdda_agent:create_model", inference_options=None, training_options=None):
         if self.manager is not None:
             raise RuntimeError("Session already started")
-        if policy not in ("model", "random"):
+        if policy not in ("model", "random", "training"):
             raise ValueError("Invalid policy")
         self.faults.clear()
         self.events.clear()
@@ -68,8 +70,10 @@ class AgentSession:
         self.inference_ms = self.game_ms = 0.0
         self.rng = np.random.default_rng(seed)
         self.policy = policy
+        self.trainer = None
+        ppo_config = PPOConfig(**(training_options or {})) if policy == "training" else None
         # Load the model before launching games; avoid spending their lease on imports.
-        self.model = self.model_factory(factory, len(self.actions), device, checkpoint, seed, **(inference_options or {})) if policy == "model" else None
+        self.model = self.model_factory(factory, len(self.actions), device, checkpoint, seed, **(inference_options or {})) if policy in ("model", "training") else None
         self.device = str(self.model.device) if self.model is not None else "random"
         try:
             manager = self.manager_factory(config)
@@ -91,6 +95,8 @@ class AgentSession:
             if env.action_space.n != len(self.actions):
                 raise ValueError("Action manifest mismatch")
             n = env.num_envs
+            if ppo_config is not None:
+                self.trainer = PPOTrainer(self.model, ppo_config, n, seed)
             self.observations = [None] * n
             self.infos = [None] * n
             self.records = [dict(steps=0, episodes=0, crashes=0, total_reward=0.0) for _ in range(n)]
@@ -117,7 +123,8 @@ class AgentSession:
 
     @property
     def ready(self):
-        return self.manager is not None and bool(self.observations) and not self.faults
+        return (self.manager is not None and bool(self.observations) and not self.faults
+                and not (self.trainer is not None and self.trainer.failed))
 
     def _active(self):
         if self.manager is None:
@@ -135,6 +142,8 @@ class AgentSession:
                 or not math.isfinite(float(reward))
                 or (terminated and truncated)):
             raise ValueError("Invalid completed transition")
+        if self.trainer is not None:
+            self.trainer.record(i, old, prev, row, action, value, log_prob)
         self.observations[i], self.infos[i] = obs, dict(info)
         record = self.records[i]
         record["steps"] += 1
@@ -226,21 +235,28 @@ class AgentSession:
                 try:
                     row = self._crash_transition(i, exc, actions[i], values[i], probs[i])
                     self.last_transitions[i] = row
-                    self.recover(i)
+                    self.recover(i, automatic=True)
                     del failures[i]
                 except Exception as recovery_error:
                     failures[i] = recovery_error
         if failures:
+            if self.trainer is not None:
+                self.trainer.discard()
             for i, exc in failures.items():
                 self.faults[i] = str(exc)
                 self._event(f"#{i+1}: {type(exc).__name__}: {exc}")
             raise VectorError(self.last_transitions, failures)
+        if self.trainer is not None and self.trainer.due:
+            self.trainer.update()
+            self._event(f"PPO #{self.trainer.updates}: обновление завершено")
         return self.last_transitions
 
     def reset(self, index):
         env = self._active()
         if index in self.faults:
             raise RuntimeError("Failed slot: use restart or recover")
+        if self.trainer is not None:
+            self.trainer.discard()
         try:
             self._initial(index, *env.reset_at(index))
             self._event(f"#{index+1}: новый эпизод")
@@ -248,8 +264,10 @@ class AgentSession:
             self.faults[index] = str(exc)
             raise
 
-    def recover(self, index, force=False):
+    def recover(self, index, force=False, automatic=False):
         self._active()
+        if self.trainer is not None and not automatic:
+            self.trainer.discard()
         try:
             self._initial(index, *self.manager.recover_at(index, force=force))
             self._event(f"#{index+1}: восстановлен новый экземпляр")
@@ -301,6 +319,7 @@ class AgentSession:
                     elapsed=time.monotonic()-self.started, policy=self.policy, device=self.device,
                     inference_ms=self.inference_ms, game_ms=self.game_ms,
                     events=list(self.events),
+                    training=None if self.trainer is None else self.trainer.status(),
                     statistics=dict(actions=[(self.actions[i]["name"], n) for i,n in self.action_counts.most_common()],
                                     rewards=dict(self.reward_totals), episodes=list(self.episode_history),
                                     no_time_steps=self.no_time_steps, game_seconds=self.game_seconds), **resources)
@@ -311,6 +330,7 @@ class AgentSession:
             if m is not None:
                 m.close()
         finally:
+            self.trainer = None
             self.model = None
             self.observations.clear()
             self.infos.clear()

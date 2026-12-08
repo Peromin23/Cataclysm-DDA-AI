@@ -1,0 +1,257 @@
+"""On-policy PPO for the fixed-window visual agent. No game ownership here."""
+from dataclasses import dataclass, asdict
+import math
+import time
+
+import numpy as np
+
+
+@dataclass(frozen=True)
+class PPOConfig:
+    horizon: int = 256
+    learning_rate: float = .0003
+    gamma: float = .99
+    gae_lambda: float = .95
+    clip: float = .2
+    epochs: int = 4
+    minibatch: int = 16
+    entropy_coef: float = .01
+    value_coef: float = .5
+    max_grad_norm: float = .5
+    microbatch: int = 1  # transition windows per backward pass
+
+    def __post_init__(self):
+        for key in ("horizon", "epochs", "minibatch", "microbatch"):
+            n = getattr(self, key)
+            if type(n) is not int or n < 1:
+                raise ValueError(f"{key} must be a positive integer")
+        if self.microbatch > self.minibatch:
+            raise ValueError("microbatch must not exceed minibatch")
+        for key in ("learning_rate", "gamma", "gae_lambda", "clip", "entropy_coef",
+                    "value_coef", "max_grad_norm"):
+            x = getattr(self, key)
+            if type(x) not in (int, float) or not math.isfinite(x) or x < 0:
+                raise ValueError(f"invalid {key}")
+        if not (0 < self.gamma <= 1 and 0 <= self.gae_lambda <= 1 and 0 < self.clip < 1
+                and self.learning_rate > 0 and self.max_grad_norm > 0):
+            raise ValueError("invalid PPO range")
+
+
+def identity(info):
+    return tuple(info[k] for k in ("instance_id", "generation_id", "episode_id",
+                                   "capture_profile_id", "step_id"))
+
+
+@dataclass
+class Transition:
+    slot: int
+    key: tuple
+    next_key: tuple
+    window: tuple
+    next_window: tuple
+    action: int
+    reward: float
+    value: float
+    log_prob: float
+    terminated: bool
+    truncated: bool
+    game_seconds: float
+
+
+class RolloutBuffer:
+    """One copied frame per sequential transition; frame indices never cross episodes."""
+    def __init__(self):
+        self.clear()
+
+    def clear(self):
+        self.frames = []
+        self.rows = []
+        self.tails = {}
+
+    def _frame(self, rgb):
+        self.frames.append(np.array(rgb, dtype=np.uint8, copy=True))
+        return len(self.frames)-1
+
+    def add(self, slot, obs, info, row, action, value, log_prob):
+        nxt, reward, terminated, truncated, next_info = row
+        key, next_key = identity(info), identity(next_info)
+        if key[:-1] != next_key[:-1] or next_key[-1] != key[-1]+1:
+            raise ValueError("transition identity mismatch")
+        if obs.dtype != np.uint8 or nxt.dtype != np.uint8 or obs.shape != nxt.shape:
+            raise ValueError("invalid pixels")
+        elapsed = float(next_info.get("game_elapsed_seconds", 0.0))
+        if not all(math.isfinite(float(v)) for v in (reward, value, log_prob, elapsed)) or elapsed < 0:
+            raise ValueError("nonfinite rollout")
+        if terminated and truncated:
+            raise ValueError("ambiguous terminal")
+        tail = self.tails.get(slot)
+        if tail is not None and tail[0] == key:
+            window = tail[1]
+        elif all(np.array_equal(obs[0], f) for f in obs[1:]):
+            window = (self._frame(obs[0]),)*len(obs)
+        else:
+            window = tuple(self._frame(f) for f in obs)
+        # Terminal observations are never bootstrapped, including crash placeholders.
+        next_window = () if terminated else window[1:] + (self._frame(nxt[-1]),)
+        self.rows.append(Transition(slot, key, next_key, window, next_window, int(action),
+                                    float(reward), float(value), float(log_prob),
+                                    bool(terminated), bool(truncated), elapsed))
+        if terminated or truncated:
+            self.tails.pop(slot, None)
+        else:
+            self.tails[slot] = (next_key, next_window)
+
+    def pixels(self, windows):
+        return np.stack([np.stack([self.frames[i] for i in window]) for window in windows])
+
+    @property
+    def nbytes(self):
+        return sum(f.nbytes for f in self.frames)
+
+
+def advantages(rows, next_values, gamma, lam):
+    """GAE per slot and contiguous episode; truncation bootstraps but cuts trace."""
+    if len(rows) != len(next_values):
+        raise ValueError("bootstrap count mismatch")
+    adv = np.zeros(len(rows), dtype=np.float64)
+    following = {}
+    for i in reversed(range(len(rows))):
+        r = rows[i]
+        bootstrap = 0.0 if r.terminated else next_values[i]
+        delta = r.reward + gamma*bootstrap - r.value
+        successor = following.get(r.slot)
+        if not (r.terminated or r.truncated) and successor is not None and successor[0] == r.next_key:
+            delta += gamma*lam*successor[1]
+        adv[i] = delta
+        following[r.slot] = (r.key, delta)
+    returns = adv + np.array([r.value for r in rows], dtype=np.float64)
+    return adv, returns
+
+
+class PPOTrainer:
+    def __init__(self, adapter, config, slots, seed=123):
+        self.adapter, self.config, self.slots = adapter, config, slots
+        self.torch = torch = adapter.torch
+        self.model = adapter.model
+        self.optimizer = torch.optim.Adam(self.model.parameters(), lr=config.learning_rate)
+        self.scaler = torch.amp.GradScaler("cuda", enabled=adapter.precision == "fp16")
+        self.rng = np.random.default_rng(seed)
+        self.buffer = RolloutBuffer()
+        self.updates = 0
+        self.trained_steps = 0
+        self.metrics = {}
+        self.failed = False
+
+    def record(self, *args):
+        if self.failed:
+            raise RuntimeError("Trainer failed; restart session")
+        self.buffer.add(*args)
+
+    def discard(self):
+        self.buffer.clear()
+        self.adapter.clear_cache()
+
+    def _forward(self, windows):
+        torch = self.torch
+        x = torch.from_numpy(self.buffer.pixels(windows)).to(self.adapter.device, dtype=torch.float32).div_(255)
+        with torch.autocast(device_type=self.adapter.device.type,
+                            dtype=torch.bfloat16 if self.adapter.precision == "bf16" else torch.float16,
+                            enabled=self.adapter.precision != "fp32"):
+            logits, values = self.model(x)
+        return logits.float(), values.float().reshape(-1)
+
+    def _bootstrap(self):
+        rows = self.buffer.rows
+        result = np.zeros(len(rows), dtype=np.float64)
+        values = {(r.slot, r.key): r.value for r in rows}
+        pending = []
+        for i,r in enumerate(rows):
+            if r.terminated:
+                continue
+            if not r.truncated and (r.slot,r.next_key) in values:
+                result[i] = values[r.slot,r.next_key]
+            else:
+                pending.append(i)
+        with self.torch.no_grad():
+            for start in range(0,len(pending),self.config.microbatch):
+                ids = pending[start:start+self.config.microbatch]
+                _, v = self._forward([rows[i].next_window for i in ids])
+                result[ids] = v.cpu().numpy()
+        if not np.isfinite(result).all():
+            raise ValueError("nonfinite bootstrap")
+        return result
+
+    @property
+    def due(self):
+        return len(self.buffer.rows) >= self.slots*self.config.horizon
+
+    def update(self):
+        if self.failed or not self.due:
+            raise RuntimeError("Trainer not ready")
+        cfg, torch = self.config, self.torch
+        rows = self.buffer.rows
+        started = time.monotonic()
+        # Eval mode matches the rollout policy (no dropout or batch-stat changes).
+        # Autograd remains enabled during optimization.
+        self.model.eval()
+        try:
+            adv, returns = advantages(rows, self._bootstrap(), cfg.gamma, cfg.gae_lambda)
+            adv = (adv-adv.mean())/(adv.std()+1e-8)
+            if not np.isfinite(adv).all() or not np.isfinite(returns).all():
+                raise ValueError("nonfinite GAE")
+            metrics = np.zeros(5, dtype=np.float64)
+            samples = 0
+            optimizer_steps = 0
+            for _ in range(cfg.epochs):
+                order = self.rng.permutation(len(rows))
+                for start in range(0,len(order),cfg.minibatch):
+                    ids = order[start:start+cfg.minibatch]
+                    self.optimizer.zero_grad(set_to_none=True)
+                    for sub in range(0,len(ids),cfg.microbatch):
+                        ix = ids[sub:sub+cfg.microbatch]
+                        logits, v = self._forward([rows[i].window for i in ix])
+                        dist = torch.distributions.Categorical(logits=logits)
+                        def tensor(data, dtype=torch.float32):
+                            return torch.as_tensor(data, dtype=dtype, device=self.adapter.device)
+                        logp = dist.log_prob(tensor([rows[i].action for i in ix], torch.long))
+                        old = tensor([rows[i].log_prob for i in ix])
+                        logratio = logp-old
+                        ratio = logratio.exp()
+                        a = tensor(adv[ix])
+                        actor = -torch.minimum(ratio*a, ratio.clamp(1-cfg.clip,1+cfg.clip)*a).mean()
+                        critic = .5*(v-tensor(returns[ix])).square().mean()
+                        entropy = dist.entropy().mean()
+                        loss = actor + cfg.value_coef*critic - cfg.entropy_coef*entropy
+                        if not torch.isfinite(loss):
+                            raise ValueError("nonfinite PPO loss")
+                        self.scaler.scale(loss*(len(ix)/len(ids))).backward()
+                        with torch.no_grad():
+                            kl = ((ratio-1)-logratio).mean()
+                            clipfrac = ((ratio-1).abs()>cfg.clip).float().mean()
+                            metrics += len(ix)*np.array([actor.item(),critic.item(),entropy.item(),kl.item(),clipfrac.item()])
+                            samples += len(ix)
+                    self.scaler.unscale_(self.optimizer)
+                    torch.nn.utils.clip_grad_norm_(self.model.parameters(),cfg.max_grad_norm,error_if_nonfinite=True)
+                    self.scaler.step(self.optimizer)
+                    self.scaler.update()
+                    optimizer_steps += 1
+            self.updates += 1
+            self.trained_steps += len(rows)
+            names = ("actor_loss","value_loss","entropy","approx_kl","clip_fraction")
+            self.metrics = dict(zip(names,(metrics/samples).tolist()))
+            self.metrics.update(update_seconds=time.monotonic()-started, optimizer_steps=optimizer_steps,
+                                rollout_reward=float(np.mean([r.reward for r in rows])))
+        except BaseException:
+            # Partial optimizer updates cannot be safely retried using this rollout.
+            self.failed = True
+            raise
+        finally:
+            self.optimizer.zero_grad(set_to_none=True)
+            self.discard()
+        return dict(self.metrics)
+
+    def status(self):
+        return dict(config=asdict(self.config), collected=len(self.buffer.rows),
+                    target=self.slots*self.config.horizon, buffer_bytes=self.buffer.nbytes,
+                    updates=self.updates, trained_steps=self.trained_steps,
+                    failed=self.failed, **self.metrics)
