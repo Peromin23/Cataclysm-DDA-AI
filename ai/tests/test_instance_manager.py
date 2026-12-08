@@ -125,10 +125,15 @@ class ManagerTests(unittest.TestCase):
             old_process = m.slots[0].process
             healthy = m.slots[1].process
             old_process.returncode = 9
-            with self.assertRaises(VectorError):
+            with self.assertRaises(VectorError) as caught:
                 vec.step([1,2])
-            # Healthy index can continue while the broken one is quarantined.
-            self.assertEqual(vec.step_at(1,2)[-1]["step_id"],2)
+            self.assertEqual(set(caught.exception.errors), {0})
+            self.assertEqual(set(caught.exception.results), {1})
+            self.assertEqual(caught.exception.errors[0].exit_code, 9)
+            self.assertEqual(caught.exception.errors[0].generation_id, old[0]["generation_id"])
+            # Healthy index advances exactly once even in a partial batch.
+            self.assertEqual(caught.exception.results[1][-1]["step_id"], 2)
+            self.assertEqual(vec.step_at(1,2)[-1]["step_id"],3)
             deadline = time.monotonic()+2
             while m.slots[0].process is old_process and time.monotonic()<deadline:
                 time.sleep(.01)
@@ -139,7 +144,7 @@ class ManagerTests(unittest.TestCase):
             self.assertTrue(old_dir.exists())
             _,_,_,_, now = vec.step([1,2])
             self.assertEqual(now[0]["step_id"],1)
-            self.assertEqual(now[1]["step_id"],3)
+            self.assertEqual(now[1]["step_id"],4)
             self.assertEqual(len(m.snapshot()),2)
         self.assertTrue(all(p.poll() is not None for p in self.processes))
 
