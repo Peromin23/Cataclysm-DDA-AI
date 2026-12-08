@@ -14,9 +14,12 @@ import numpy as np
 
 from .env import load_manifest
 from .frame_buffer import SHAPE
-from .instance_manager import InstanceManager, InstanceLost
+from .instance_manager import InstanceManager, InstanceLost, ROOT
 from .model_adapter import ModelAdapter
 from .ppo import PPOConfig, PPOTrainer
+from .checkpoint import CheckpointManager
+from datetime import datetime
+import uuid
 from .vector_env import VectorError
 
 
@@ -48,12 +51,16 @@ class AgentSession:
         self.no_time_steps = 0
         self.game_seconds = 0.0
         self.trainer = None
+        self.checkpoints = None
+        self.checkpoint_error = ""
+        self.checkpoint_interval = 1
 
     def _event(self, message):
         self.events.append(f"{time.strftime('%H:%M:%S')}  {message}")
 
     def start(self, config, *, policy="model", device="auto", checkpoint=None, seed=123,
-              factory="cdda_agent:create_model", inference_options=None, training_options=None):
+              factory="cdda_agent:create_model", inference_options=None, training_options=None,
+              resume=None, checkpoint_directory=None, checkpoint_interval=1, checkpoint_keep=5):
         if self.manager is not None:
             raise RuntimeError("Session already started")
         if policy not in ("model", "random", "training"):
@@ -71,6 +78,13 @@ class AgentSession:
         self.rng = np.random.default_rng(seed)
         self.policy = policy
         self.trainer = None
+        self.checkpoints = None
+        self.checkpoint_error = ""
+        if resume and (policy != "training" or checkpoint):
+            raise ValueError("Resume requires training mode and no separate weights file")
+        if type(checkpoint_interval) is not int or checkpoint_interval < 1:
+            raise ValueError("Invalid checkpoint interval")
+        self.checkpoint_interval = checkpoint_interval
         ppo_config = PPOConfig(**(training_options or {})) if policy == "training" else None
         # Load the model before launching games; avoid spending their lease on imports.
         self.model = self.model_factory(factory, len(self.actions), device, checkpoint, seed, **(inference_options or {})) if policy in ("model", "training") else None
@@ -81,6 +95,7 @@ class AgentSession:
             cfg = getattr(manager, "config", config if isinstance(config, dict) else {})
             self.auto_recover_crashes = cfg.get("restart_on_crash", True)
             self.crash_penalty = -100.0
+            rewards = {}
             if cfg.get("reward_config"):
                 rewards = json.loads(Path(cfg["reward_config"]).read_text(encoding="utf-8"))
                 penalty = rewards.get("crash", -100.0)
@@ -105,11 +120,65 @@ class AgentSession:
                 raise ValueError("Invalid initial batch")
             for i in range(n):
                 self._initial(i, batch[i], infos[i])
+            if self.trainer is not None:
+                options = inference_options or {}
+                metadata = dict(factory=factory, architecture=options.get("model_options", {}),
+                                precision=self.model.precision, device_type=self.model.device.type,
+                                manifest_hash=load_manifest()[2], observation_shape=list(SHAPE),
+                                capture_profiles=sorted(set(x["capture_profile_id"] for x in self.infos)),
+                                rewards=rewards, slots=n)
+                base = Path(checkpoint_directory or ROOT / "checkpoints").expanduser().resolve()
+                run_dir = base / (datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8])
+                self.checkpoints = CheckpointManager(run_dir, metadata, checkpoint_keep)
+                if resume:
+                    statistics = self.checkpoints.restore(resume, self.trainer, self.rng)
+                    self._restore_statistics(statistics)
+                    self._event(f"Checkpoint восстановлен: PPO #{self.trainer.updates}")
             self.started = time.monotonic()
             self._event(f"Запущено экземпляров: {n}; режим: {self.device}")
         except BaseException:
             self.close()
             raise
+
+    def _checkpoint_statistics(self):
+        return dict(total_steps=self.total_steps, no_time_steps=self.no_time_steps,
+                    game_seconds=self.game_seconds, action_counts=dict(self.action_counts),
+                    reward_totals=dict(self.reward_totals), episode_history=list(self.episode_history),
+                    records=[{k:r[k] for k in ("steps","episodes","crashes","total_reward")}
+                             for r in self.records])
+
+    def _restore_statistics(self, statistics):
+        if len(statistics["records"]) != len(self.records):
+            raise ValueError("Checkpoint slot count mismatch")
+        self.total_steps = int(statistics["total_steps"])
+        self.no_time_steps = int(statistics["no_time_steps"])
+        self.game_seconds = float(statistics["game_seconds"])
+        self.action_counts.update({int(k):v for k,v in statistics["action_counts"].items()})
+        self.reward_totals.update(statistics["reward_totals"])
+        self.episode_history.extend(statistics["episode_history"])
+        for record, saved in zip(self.records, statistics["records"]):
+            record.update({k:saved[k] for k in ("steps","episodes","crashes","total_reward")})
+
+    def save_checkpoint(self, path=None):
+        if self.checkpoints is None or self.trainer is None:
+            raise RuntimeError("Training checkpoint requires active training session")
+        try:
+            saved = self.checkpoints.save(self.trainer, self.rng, self._checkpoint_statistics(), path)
+            self.checkpoint_error = ""
+            self._event("Checkpoint: " + saved)
+            return saved
+        except Exception as exc:
+            self.checkpoint_error = str(exc)
+            self._event("Ошибка checkpoint: " + str(exc))
+            raise
+
+    def stop(self):
+        # GUI stop is distinct from startup-error cleanup.
+        try:
+            if self.trainer is not None and not self.trainer.failed and self.checkpoints is not None:
+                self.save_checkpoint()
+        finally:
+            self.close()
 
     def _initial(self, i, obs, info):
         if (obs.shape != SHAPE or obs.dtype != np.uint8 or info["step_id"] != 0
@@ -249,6 +318,8 @@ class AgentSession:
         if self.trainer is not None and self.trainer.due:
             self.trainer.update()
             self._event(f"PPO #{self.trainer.updates}: обновление завершено")
+            if self.trainer.updates % self.checkpoint_interval == 0:
+                self.save_checkpoint()
         return self.last_transitions
 
     def reset(self, index):
@@ -319,7 +390,9 @@ class AgentSession:
                     elapsed=time.monotonic()-self.started, policy=self.policy, device=self.device,
                     inference_ms=self.inference_ms, game_ms=self.game_ms,
                     events=list(self.events),
-                    training=None if self.trainer is None else self.trainer.status(),
+                    training=None if self.trainer is None else dict(self.trainer.status(),
+                        checkpoint=None if self.checkpoints is None else self.checkpoints.last_path,
+                        checkpoint_error=self.checkpoint_error),
                     statistics=dict(actions=[(self.actions[i]["name"], n) for i,n in self.action_counts.most_common()],
                                     rewards=dict(self.reward_totals), episodes=list(self.episode_history),
                                     no_time_steps=self.no_time_steps, game_seconds=self.game_seconds), **resources)
@@ -331,6 +404,7 @@ class AgentSession:
                 m.close()
         finally:
             self.trainer = None
+            self.checkpoints = None
             self.model = None
             self.observations.clear()
             self.infos.clear()

@@ -59,5 +59,7 @@ jobs:
         run: python -m unittest discover -s ai/tests -p test_cdda_agent.py -v
       - name: PPO synthetic optimizer test (tiny disposable model)
         run: python -m unittest discover -s ai/tests -p test_ppo.py -v
+      - name: Checkpoint round-trip (tiny disposable model)
+        run: python -m unittest discover -s ai/tests -p test_checkpoint.py -v
       - name: Synthetic benchmark (no training)
         run: python ai/tools/benchmark_model.py --device cpu --instances 1 --steps 3

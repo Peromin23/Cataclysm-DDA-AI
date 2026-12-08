@@ -165,6 +165,38 @@ def main():
     ttk.Label(train_tab,textvariable=train_status,justify="left",wraplength=1000).grid(row=8,column=0,columnspan=4,sticky="w",pady=12)
     train_progress = ttk.Progressbar(train_tab,mode="determinate",length=500)
     train_progress.grid(row=9,column=0,columnspan=4,sticky="ew",pady=8)
+    resume_path = tk.StringVar()
+    checkpoint_dir = tk.StringVar(value=str(ROOT / "checkpoints"))
+    checkpoint_interval = tk.StringVar(value="1")
+    checkpoint_keep = tk.StringVar(value="5")
+    for row,label,var in ((10,"Возобновить checkpoint",resume_path),
+                          (11,"Каталог контрольных точек",checkpoint_dir),
+                          (12,"Сохранять каждые N обновлений",checkpoint_interval),
+                          (13,"Хранить последних копий",checkpoint_keep)):
+        ttk.Label(train_tab,text=label).grid(row=row,column=0,sticky="w",padx=8,pady=4)
+        w=ttk.Entry(train_tab,textvariable=var,width=55 if row<12 else 10)
+        w.grid(row=row,column=1,columnspan=2,sticky="w")
+        settings_widgets.append((w,"normal"))
+    def choose_resume():
+        browse(resume_path,[("Checkpoint","*.pt *.pth"),("Все файлы","*")])
+    w=ttk.Button(train_tab,text="…",command=choose_resume)
+    w.grid(row=10,column=3,sticky="w")
+    settings_widgets.append((w,"normal"))
+    def choose_checkpoint_dir():
+        path=filedialog.askdirectory()
+        if path:
+            checkpoint_dir.set(path)
+    w=ttk.Button(train_tab,text="…",command=choose_checkpoint_dir)
+    w.grid(row=11,column=3,sticky="w")
+    settings_widgets.append((w,"normal"))
+    checkpoint_status=tk.StringVar(value="Контрольные точки ещё не созданы")
+    ttk.Label(train_tab,textvariable=checkpoint_status,wraplength=1050).grid(row=14,column=0,columnspan=4,sticky="w",pady=8)
+    def save_now():
+        path=filedialog.asksaveasfilename(defaultextension=".pt",filetypes=[("Checkpoint","*.pt")])
+        if path:
+            operate("Checkpoint",session.save_checkpoint,path)
+    save_button=ttk.Button(train_tab,text="Сохранить checkpoint…",command=save_now,state="disabled")
+    save_button.grid(row=15,column=0,columnspan=2,sticky="w")
     body = ttk.Panedwindow(instances, orient="horizontal")
     body.pack(fill="both", expand=True)
     left = ttk.Frame(body)
@@ -247,7 +279,9 @@ def main():
                 PPOConfig(**train_opts)
             submit("start", session.start, cfg, policy=policy.get(), device=device.get(),
                    checkpoint=checkpoint, seed=action_seed, inference_options=opts,
-                   training_options=train_opts)
+                   training_options=train_opts, resume=resume_path.get().strip() or None,
+                   checkpoint_directory=checkpoint_dir.get().strip() or None,
+                   checkpoint_interval=int(checkpoint_interval.get()), checkpoint_keep=int(checkpoint_keep.get()))
         except Exception as exc:
             status.set(str(exc))
 
@@ -301,6 +335,7 @@ def main():
         tr = s.get("training")
         if tr is not None:
             train_progress.configure(maximum=tr["target"],value=tr["collected"])
+            checkpoint_status.set(tr.get("checkpoint_error") or tr.get("checkpoint") or "Ожидание первого обновления")
             train_status.set(f"Rollout: {tr['collected']}/{tr['target']} | обновлений: {tr['updates']} | обучено переходов: {tr['trained_steps']} | RAM буфера: {tr['buffer_bytes']/1048576:.1f} МиБ\n" + "\n".join(f"{k}: {tr[k]:.5g}" for k in ("actor_loss","value_loss","entropy","approx_kl","clip_fraction","update_seconds") if k in tr) + ("\nОшибка обновления; перезапустите сессию" if tr["failed"] else ""))
         else:
             train_status.set("Inference: веса не обновляются")
@@ -384,6 +419,7 @@ def main():
                        or (key in ("reset","recover","restart","show","hide") and active and not stopping and not busy))
             b.configure(state="normal" if enabled else "disabled")
         buttons["run"].configure(text="Пауза" if running else "Запустить агента")
+        save_button.configure(state="normal" if active and not busy and not stopping and policy.get()=="training" and not ((last_snapshot or {}).get("training") or {}).get("failed") else "disabled")
 
     def tick():
         nonlocal pending, active, running, stopping, last_sample
@@ -419,7 +455,7 @@ def main():
         if pending is None:
             if stopping or closing:
                 if active:
-                    submit("close", session.close)
+                    submit("close", session.stop)
                 else:
                     stopping = False
                     if closing:
