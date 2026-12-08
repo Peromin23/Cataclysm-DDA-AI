@@ -781,7 +781,16 @@ static void WinCreate()
 #endif
 
 #  if defined(_WIN32)
-    SDL_SetHint( SDL_HINT_RENDER_DRIVER, "gpu,direct3d12,direct3d11,opengl" );
+#    if defined(CDDA_AI_BRIDGE)
+    // Managed training replays are substantially more stable on D3D11.
+    // Keep an explicit SDL_RENDER_DRIVER override and the normal game defaults.
+    if( cdda_ai::ai_unthrottled_present && !std::getenv( "SDL_RENDER_DRIVER" ) ) {
+        SDL_SetHint( SDL_HINT_RENDER_DRIVER, "direct3d11" );
+    } else
+#    endif
+    {
+        SDL_SetHint( SDL_HINT_RENDER_DRIVER, "gpu,direct3d12,direct3d11,opengl" );
+    }
     // Bias the GPU device toward Vulkan when the install only has
     // SPIR-V artifacts (e.g. a local dev build that skipped SDL_shadercross
     // install and so never produced DXIL). Vulkan consumes SPIR-V; D3D12
