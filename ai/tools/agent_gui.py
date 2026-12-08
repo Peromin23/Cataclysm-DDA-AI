@@ -13,6 +13,7 @@ from PIL import Image, ImageTk
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from environment.agent_session import AgentSession
 from environment.ppo import PPOConfig
+from environment.autonomy import AutonomyConfig, StopRequested
 from dataclasses import asdict
 from environment.instance_manager import ROOT
 from studio_panels import StudioPanels
@@ -197,6 +198,29 @@ def main():
             operate("Checkpoint",session.save_checkpoint,path)
     save_button=ttk.Button(train_tab,text="Сохранить checkpoint…",command=save_now,state="disabled")
     save_button.grid(row=15,column=0,columnspan=2,sticky="w")
+    def rollback_now():
+        path=filedialog.askopenfilename(filetypes=[("Checkpoint","*.pt *.pth")])
+        if path and messagebox.askyesno("Откат","Отбросить текущий rollout и загрузить выбранную контрольную точку?"):
+            operate("Откат",session.rollback,path)
+    rollback_button=ttk.Button(train_tab,text="Откат к checkpoint…",command=rollback_now,state="disabled")
+    rollback_button.grid(row=15,column=2,columnspan=2,sticky="w")
+    auto_tab=ttk.Frame(tabs,padding=12)
+    tabs.add(auto_tab,text="Автономная работа")
+    auto_defaults=asdict(AutonomyConfig())
+    auto_vars={}
+    labels={"enabled":"Автоматическое восстановление", "retries":"Попыток до нового успешного PPO",
+            "max_steps":"Лимит действий", "max_updates":"Лимит обновлений PPO",
+            "max_hours":"Лимит часов работы", "min_disk_mib":"Минимум свободного диска, МиБ",
+            "min_ram_mib":"Минимум свободной RAM, МиБ", "max_vram_mib":"Максимум VRAM устройства, МиБ"}
+    for i,(key,value) in enumerate(auto_defaults.items()):
+        var=tk.BooleanVar(value=value) if type(value) is bool else tk.StringVar(value=str(value))
+        auto_vars[key]=var
+        ttk.Label(auto_tab,text=labels[key]).grid(row=i,column=0,sticky="w",padx=8,pady=5)
+        w=ttk.Checkbutton(auto_tab,variable=var) if type(value) is bool else ttk.Entry(auto_tab,textvariable=var,width=16)
+        w.grid(row=i,column=1,sticky="w")
+        settings_widgets.append((w,"normal"))
+    auto_status=tk.StringVar(value="0 — отключить соответствующий лимит. Только training.")
+    ttk.Label(auto_tab,textvariable=auto_status,wraplength=950,justify="left").grid(row=9,column=0,columnspan=2,sticky="w",pady=8)
     body = ttk.Panedwindow(instances, orient="horizontal")
     body.pack(fill="both", expand=True)
     left = ttk.Frame(body)
@@ -281,18 +305,19 @@ def main():
                    checkpoint=checkpoint, seed=action_seed, inference_options=opts,
                    training_options=train_opts, resume=resume_path.get().strip() or None,
                    checkpoint_directory=checkpoint_dir.get().strip() or None,
-                   checkpoint_interval=int(checkpoint_interval.get()), checkpoint_keep=int(checkpoint_keep.get()))
+                   checkpoint_interval=int(checkpoint_interval.get()), checkpoint_keep=int(checkpoint_keep.get()),
+                   autonomy_options={k:type(v)(auto_vars[k].get()) for k,v in auto_defaults.items()})
         except Exception as exc:
             status.set(str(exc))
 
     def step():
         if active and not stopping and not running and pending is None and (last_snapshot or {}).get("ready"):
             status.set("Выполняется один батч")
-            submit("step", session.step)
+            submit("step", session.supervised_step)
 
     def run_pause():
         nonlocal running
-        if active and not stopping and (last_snapshot or {}).get("ready"):
+        if active and not stopping and (running or (last_snapshot or {}).get("ready")):
             running = not running
             status.set("Автоматический выбор действий" if running else "Пауза после текущего батча")
 
@@ -336,6 +361,8 @@ def main():
         if tr is not None:
             train_progress.configure(maximum=tr["target"],value=tr["collected"])
             checkpoint_status.set(tr.get("checkpoint_error") or tr.get("checkpoint") or "Ожидание первого обновления")
+            a=tr.get("autonomy") or {}
+            auto_status.set(f"Автовосстановление: {a.get('enabled',False)} | использовано попыток: {a.get('failures',0)}/{a.get('retries',0)}")
             train_status.set(f"Rollout: {tr['collected']}/{tr['target']} | обновлений: {tr['updates']} | обучено переходов: {tr['trained_steps']} | RAM буфера: {tr['buffer_bytes']/1048576:.1f} МиБ\n" + "\n".join(f"{k}: {tr[k]:.5g}" for k in ("actor_loss","value_loss","entropy","approx_kl","clip_fraction","update_seconds") if k in tr) + ("\nОшибка обновления; перезапустите сессию" if tr["failed"] else ""))
         else:
             train_status.set("Inference: веса не обновляются")
@@ -414,12 +441,13 @@ def main():
         for key,b in buttons.items():
             enabled = ((key == "start" and not active and not busy and not stopping)
                        or (key == "stop" and (active or busy) and not stopping)
-                       or (key == "run" and active and ready and not stopping)
+                       or (key == "run" and active and (ready or running) and not stopping)
                        or (key == "step" and active and ready and not running and not busy and not stopping)
                        or (key in ("reset","recover","restart","show","hide") and active and not stopping and not busy))
             b.configure(state="normal" if enabled else "disabled")
         buttons["run"].configure(text="Пауза" if running else "Запустить агента")
         save_button.configure(state="normal" if active and not busy and not stopping and policy.get()=="training" and not ((last_snapshot or {}).get("training") or {}).get("failed") else "disabled")
+        rollback_button.configure(state="normal" if active and not busy and not stopping and policy.get()=="training" else "disabled")
 
     def tick():
         nonlocal pending, active, running, stopping, last_sample
@@ -436,13 +464,18 @@ def main():
                     status.set("Остановлено")
                 elif kind == "sample":
                     draw(result)
-                    if not result["ready"]:
+                    if not result["ready"] and not (running and ((result.get("training") or {}).get("autonomy") or {}).get("enabled")):
                         running = False
                         if not stopping:
                             status.set("Требуется восстановление одного из экземпляров")
                 elif kind != "step":
                     status.set(kind + ": завершено")
                     last_sample = 0
+            except StopRequested as exc:
+                running = False
+                stopping = active
+                status.set(str(exc))
+                last_sample = 0
             except Exception as exc:
                 running = False
                 status.set(f"{kind}: {type(exc).__name__}: {exc}")
@@ -466,7 +499,7 @@ def main():
                 if last_snapshot is None or time.monotonic()-last_sample >= .35:
                     submit("sample", session.snapshot, selected(), history.get())
                 elif running:
-                    submit("step", session.step)
+                    submit("step", session.supervised_step)
         refresh_buttons()
         root.after(30, tick)
 

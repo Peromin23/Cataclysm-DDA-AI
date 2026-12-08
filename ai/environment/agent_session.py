@@ -18,6 +18,7 @@ from .instance_manager import InstanceManager, InstanceLost, ROOT
 from .model_adapter import ModelAdapter
 from .ppo import PPOConfig, PPOTrainer
 from .checkpoint import CheckpointManager
+from .autonomy import Autonomy, AutonomyConfig, StopRequested
 from datetime import datetime
 import uuid
 from .vector_env import VectorError
@@ -54,13 +55,15 @@ class AgentSession:
         self.checkpoints = None
         self.checkpoint_error = ""
         self.checkpoint_interval = 1
+        self.autonomy = None
 
     def _event(self, message):
         self.events.append(f"{time.strftime('%H:%M:%S')}  {message}")
 
     def start(self, config, *, policy="model", device="auto", checkpoint=None, seed=123,
               factory="cdda_agent:create_model", inference_options=None, training_options=None,
-              resume=None, checkpoint_directory=None, checkpoint_interval=1, checkpoint_keep=5):
+              resume=None, checkpoint_directory=None, checkpoint_interval=1, checkpoint_keep=5,
+              autonomy_options=None):
         if self.manager is not None:
             raise RuntimeError("Session already started")
         if policy not in ("model", "random", "training"):
@@ -79,6 +82,7 @@ class AgentSession:
         self.policy = policy
         self.trainer = None
         self.checkpoints = None
+        self.autonomy = None
         self.checkpoint_error = ""
         if resume and (policy != "training" or checkpoint):
             raise ValueError("Resume requires training mode and no separate weights file")
@@ -134,6 +138,12 @@ class AgentSession:
                     statistics = self.checkpoints.restore(resume, self.trainer, self.rng)
                     self._restore_statistics(statistics)
                     self._event(f"Checkpoint восстановлен: PPO #{self.trainer.updates}")
+            if self.trainer is not None:
+                self.autonomy = Autonomy(AutonomyConfig(**(autonomy_options or {})),
+                                         self.total_steps, self.trainer.updates)
+                self.autonomy.guard(self, force=True)
+                # A known-good initial snapshot also permits recovery from the first update.
+                self.save_checkpoint()
             self.started = time.monotonic()
             self._event(f"Запущено экземпляров: {n}; режим: {self.device}")
         except BaseException:
@@ -171,6 +181,63 @@ class AgentSession:
             self.checkpoint_error = str(exc)
             self._event("Ошибка checkpoint: " + str(exc))
             raise
+
+    def rollback(self, path=None):
+        if self.trainer is None or self.checkpoints is None:
+            raise RuntimeError("Rollback requires training")
+        target = path or self.checkpoints.last_path
+        if not target:
+            raise RuntimeError("No valid checkpoint")
+        self.trainer.discard()
+        try:
+            self.checkpoints.restore(target, self.trainer, self.rng)
+        except Exception:
+            self.trainer.failed = True
+            raise
+        self.trainer.failed = False
+        self.checkpoint_error = ""
+        self._event(f"Откат PPO #{self.trainer.updates}: {target}")
+        return target
+
+    def supervised_step(self):
+        """One GUI batch, or bounded recovery; never retry an uncertain action."""
+        if self.autonomy is None:
+            return self.step()
+        a = self.autonomy
+        a.guard(self)
+        try:
+            if self.checkpoint_error:
+                self.save_checkpoint()
+            elif self.trainer.failed:
+                raise RuntimeError("Previous PPO update failed")
+            elif self.faults:
+                raise RuntimeError("Faulted slots require recovery")
+            else:
+                result = self.step()
+                a.note_update(self.trainer.updates)
+                a.guard(self)
+                return result
+        except StopRequested:
+            raise
+        except Exception as exc:
+            self._event(f"Автономный режим: {type(exc).__name__}: {exc}")
+            if not a.attempt():
+                raise StopRequested("Исчерпан бюджет автоматического восстановления") from exc
+        # A failed checkpoint must be retried without advancing the policy.
+        # Persistent storage errors stop rather than losing further training.
+        if self.checkpoint_error:
+            return {}
+        if self.trainer.failed or not self.faults:
+            self.rollback()
+        if self.faults:
+            self.trainer.discard()
+            for index in list(self.faults):
+                try:
+                    self.recover(index, force=True)
+                except Exception as exc:
+                    self._event(f"Повтор восстановления #{index+1}: {exc}")
+        a.guard(self, force=True)
+        return {}
 
     def stop(self):
         # GUI stop is distinct from startup-error cleanup.
@@ -392,7 +459,9 @@ class AgentSession:
                     events=list(self.events),
                     training=None if self.trainer is None else dict(self.trainer.status(),
                         checkpoint=None if self.checkpoints is None else self.checkpoints.last_path,
-                        checkpoint_error=self.checkpoint_error),
+                        checkpoint_error=self.checkpoint_error,
+                        autonomy=None if self.autonomy is None else dict(enabled=self.autonomy.config.enabled,
+                            failures=self.autonomy.failures, retries=self.autonomy.config.retries)),
                     statistics=dict(actions=[(self.actions[i]["name"], n) for i,n in self.action_counts.most_common()],
                                     rewards=dict(self.reward_totals), episodes=list(self.episode_history),
                                     no_time_steps=self.no_time_steps, game_seconds=self.game_seconds), **resources)
@@ -405,6 +474,7 @@ class AgentSession:
         finally:
             self.trainer = None
             self.checkpoints = None
+            self.autonomy = None
             self.model = None
             self.observations.clear()
             self.infos.clear()
