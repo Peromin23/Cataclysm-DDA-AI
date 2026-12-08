@@ -4,7 +4,7 @@ import numpy as np
 
 
 class ModelAdapter:
-    def __init__(self, factory, action_count, device="auto", checkpoint=None, seed=123):
+    def __init__(self, factory, action_count, device="auto", checkpoint=None, seed=123, *, cache=False, deduplicate=False, precision="fp32", max_frames=0, model_options=None):
         import torch
         self.torch = torch
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu") if device == "auto" else torch.device(device)
@@ -12,26 +12,108 @@ class ModelAdapter:
         module, sep, name = factory.partition(":")
         if not sep or not module or not name:
             raise ValueError("Model factory must be module:function")
-        self.model = getattr(importlib.import_module(module), name)(action_count).to(self.device)
+        self.model = getattr(importlib.import_module(module), name)(action_count, **(model_options or {})).to(self.device)
         if checkpoint:
             # Load only a weights state_dict; do not unpickle arbitrary objects.
             self.model.load_state_dict(torch.load(checkpoint, map_location=self.device, weights_only=True))
         self.model.eval()
         self.action_count = action_count
+        self.configure(cache=cache, deduplicate=deduplicate, precision=precision, max_frames=max_frames)
 
-    def select(self, pixels):
+    def configure(self, *, cache=False, deduplicate=False, precision="fp32", max_frames=0):
+        if precision not in ("fp32", "fp16", "bf16"):
+            raise ValueError("Invalid precision")
+        if precision != "fp32" and self.device.type != "cuda":
+            raise ValueError("AMP requires CUDA")
+        if precision == "bf16" and not self.torch.cuda.is_bf16_supported():
+            raise ValueError("BF16 not supported")
+        if type(max_frames) is not int or max_frames < 0:
+            raise ValueError("Invalid microbatch size")
+        self.split = all(callable(getattr(self.model, k, None)) for k in ("encode_frames", "predict_from_features"))
+        if (cache or deduplicate or max_frames) and not self.split:
+            raise ValueError("Model does not support split encoder")
+        self.cache, self.deduplicate = cache, deduplicate
+        self.precision, self.max_frames = precision, max_frames
+        self.clear_cache()
+
+    def clear_cache(self):
+        self._windows = {}
+        self.encoded_frames = 0
+
+    def _encode(self, frames):
         torch = self.torch
-        if pixels.dtype != np.uint8 or pixels.ndim != 5 or pixels.shape[1:] != (10, 3, 480, 640):
+        limit = self.max_frames or len(frames)
+        parts = []
+        for start in range(0, len(frames), limit):
+            x = torch.from_numpy(np.stack(frames[start:start+limit])).to(self.device, dtype=torch.float32).div_(255)
+            parts.append(self.model.encode_frames(x))
+        self.encoded_frames += len(frames)
+        return torch.cat(parts, dim=0)
+
+    def predict(self, pixels, infos=None):
+        torch = self.torch
+        if pixels.dtype != np.uint8 or pixels.ndim != 5 or pixels.shape[1:] != (10, 3, 480, 640) or not len(pixels):
             raise ValueError("Expected uint8 B x 10 x 3 x 480 x 640")
-        with torch.inference_mode():
-            obs = torch.from_numpy(pixels).to(self.device, dtype=torch.float32).div_(255)
-            logits, value = self.model(obs)
+        if infos is not None and len(infos) != len(pixels):
+            raise ValueError("Observation identity count mismatch")
+        with torch.inference_mode(), torch.autocast(device_type=self.device.type,
+                dtype=torch.bfloat16 if self.precision == "bf16" else torch.float16,
+                enabled=self.precision != "fp32"):
+            if not (self.cache or self.deduplicate or self.max_frames):
+                logits, value = self.model(torch.from_numpy(pixels).to(self.device, dtype=torch.float32).div_(255))
+                self.encoded_frames += len(pixels)*10
+            else:
+                pending, locations, windows, fresh = [], [], [], {}
+                # Cache only the most recent accepted window per slot. The
+                # session passes identities of observations, not attempted actions.
+                for i, frames in enumerate(pixels):
+                    info = infos[i] if infos is not None else None
+                    key = tuple(info[k] for k in ("instance_id","generation_id","episode_id","capture_profile_id")) if info is not None else None
+                    step = info["step_id"] if info is not None else None
+                    old = self._windows.get(i) if self.cache and key is not None else None
+                    z = [None]*10
+                    if old is not None and old[0] == key:
+                        if step == old[1]:
+                            z = list(old[2])
+                        elif step == old[1]+1:
+                            z[:9] = list(old[2][1:])
+                    for j in range(10):
+                        if z[j] is not None:
+                            continue
+                        # Equality uses the actual RGB bytes, not a lossy hash.
+                        identity = frames[j].tobytes() if self.deduplicate else None
+                        if identity is not None and identity in fresh:
+                            k = fresh[identity]
+                        else:
+                            k = len(pending)
+                            pending.append(frames[j])
+                            if identity is not None:
+                                fresh[identity] = k
+                        locations.append((i,j,k))
+                    windows.append(z)
+                if pending:
+                    encoded = self._encode(pending)
+                    for i,j,k in locations:
+                        windows[i][j] = encoded[k]
+                features = torch.stack([torch.stack(z) for z in windows])
+                logits, value = self.model.predict_from_features(features)
+                if self.cache and infos is not None:
+                    self._windows = {i: (tuple(info[k] for k in ("instance_id","generation_id","episode_id","capture_profile_id")),
+                        info["step_id"], features[i].clone()) for i,info in enumerate(infos)}
+                else:
+                    self._windows.clear()
+            logits, value = logits.float(), value.float()
             b = len(pixels)
             if logits.shape != (b, self.action_count) or value.shape not in ((b,), (b, 1)):
                 raise ValueError("Unexpected Actor/Critic output dimensions")
             if not torch.isfinite(logits).all() or not torch.isfinite(value).all():
                 raise ValueError("Model output not finite")
-            distribution = torch.distributions.Categorical(logits=logits)
+            return logits, value
+
+    def select(self, pixels, infos=None):
+        with self.torch.inference_mode():
+            logits, value = self.predict(pixels, infos)
+            distribution = self.torch.distributions.Categorical(logits=logits)
             actions = distribution.sample()
-            return (actions.cpu().numpy(), value.reshape(b).cpu().numpy(),
+            return (actions.cpu().numpy(), value.reshape(len(pixels)).cpu().numpy(),
                     distribution.log_prob(actions).cpu().numpy())

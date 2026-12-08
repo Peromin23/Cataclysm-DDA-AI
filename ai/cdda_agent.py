@@ -110,10 +110,12 @@ class CDDAAgent(nn.Module):
         num_actions=20,
         cnn_feature_size=256,
         gru_hidden_size=256,
-        gru_num_layers=1
+        gru_num_layers=1,
+        adaptive_pool_size=(4, 4),
+        mlp_heads=False
     ):
         super().__init__()
-        self.cnn = CNNEncoder(feature_size=cnn_feature_size)
+        self.cnn = CNNEncoder(feature_size=cnn_feature_size, adaptive_pool_size=adaptive_pool_size)
         self.temporal = TemporalEncoder(
             input_size=cnn_feature_size,
             hidden_size=gru_hidden_size,
@@ -123,22 +125,28 @@ class CDDAAgent(nn.Module):
             input_size=gru_hidden_size,
             num_actions=num_actions
         )
+        if mlp_heads:
+            self.actor_critic.actor = nn.Sequential(nn.Linear(gru_hidden_size, 256), nn.ReLU(), nn.Linear(256, num_actions))
+            self.actor_critic.critic = nn.Sequential(nn.Linear(gru_hidden_size, 256), nn.ReLU(), nn.Linear(256, 1))
+
+    def encode_frames(self, frames):
+        return self.cnn(frames)
+
+    def predict_from_features(self, features):
+        return self.actor_critic(self.temporal(features))
 
     def forward(self, x):
         # [Batch, Sequence, Channels, Height, Width], float RGB in [0, 1].
         batch_size, sequence_length, channels, height, width = x.shape
         # Один вызов CNN для всех кадров с общими весами.
         x = x.reshape(batch_size * sequence_length, channels, height, width)
-        x = self.cnn(x)
-        x = x.reshape(batch_size, sequence_length, -1)
-        x = self.temporal(x)
-        action_logits, state_value = self.actor_critic(x)
-        return action_logits, state_value
+        x = self.encode_frames(x)
+        return self.predict_from_features(x.reshape(batch_size, sequence_length, -1))
 
 
-def create_model(action_count):
+def create_model(action_count, **kwargs):
     """Factory для ModelAdapter; число действий берётся из manifest среды."""
-    return CDDAAgent(num_actions=action_count)
+    return CDDAAgent(num_actions=action_count, **kwargs)
 
 
 if __name__ == "__main__":

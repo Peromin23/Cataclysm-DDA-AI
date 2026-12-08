@@ -51,7 +51,7 @@ class AgentSession:
         self.events.append(f"{time.strftime('%H:%M:%S')}  {message}")
 
     def start(self, config, *, policy="model", device="auto", checkpoint=None, seed=123,
-              factory="cdda_agent:create_model"):
+              factory="cdda_agent:create_model", inference_options=None):
         if self.manager is not None:
             raise RuntimeError("Session already started")
         if policy not in ("model", "random"):
@@ -69,7 +69,7 @@ class AgentSession:
         self.rng = np.random.default_rng(seed)
         self.policy = policy
         # Load the model before launching games; avoid spending their lease on imports.
-        self.model = self.model_factory(factory, len(self.actions), device, checkpoint, seed) if policy == "model" else None
+        self.model = self.model_factory(factory, len(self.actions), device, checkpoint, seed, **(inference_options or {})) if policy == "model" else None
         self.device = str(self.model.device) if self.model is not None else "random"
         try:
             manager = self.manager_factory(config)
@@ -185,7 +185,8 @@ class AgentSession:
             raise RuntimeError("Recover or restart failed slots before continuing")
         t = time.perf_counter()
         if self.model is not None:
-            actions, values, probs = self.model.select(np.stack(self.observations))
+            actions, values, probs = (self.model.select(np.stack(self.observations), self.infos)
+                                      if isinstance(self.model, ModelAdapter) else self.model.select(np.stack(self.observations)))
         else:
             actions = self.rng.integers(env.action_space.n, size=env.num_envs)
             values = probs = [None] * env.num_envs

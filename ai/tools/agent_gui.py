@@ -124,6 +124,29 @@ def main():
     instances = ttk.Frame(tabs)
     tabs.add(instances, text="Экземпляры")
     panels = StudioPanels(tabs, ROOT, config, status, settings_widgets)
+    model_tab = ttk.Frame(tabs, padding=12)
+    tabs.add(model_tab, text="Нейросеть")
+    model_vars = {}
+    for i, (key, label, default, choices) in enumerate((
+        ("pool", "Пространственная сетка (H×W)", "4x4", ("4x4","6x8","8x8","12x16")),
+        ("hidden", "GRU hidden size", "256", ("128","256","512","1024")),
+        ("precision", "Точность (AMP только CUDA)", "fp32", ("fp32","fp16","bf16")),
+        ("microbatch", "Кадров в микробатче (0 — без ограничения)", "4", None))):
+        ttk.Label(model_tab, text=label).grid(row=i,column=0,sticky="w",padx=5,pady=5)
+        var = tk.StringVar(value=default)
+        model_vars[key] = var
+        w = ttk.Combobox(model_tab,textvariable=var,values=choices,state="readonly") if choices else ttk.Entry(model_tab,textvariable=var)
+        w.grid(row=i,column=1,sticky="w")
+        settings_widgets.append((w,"readonly" if choices else "normal"))
+    for i,(key,label,default) in enumerate((("cache","Кэш признаков CNN",True),
+        ("deduplicate","Повторное использование одинаковых RGB кадров",True),
+        ("mlp","Раздельные MLP-головы Actor/Critic",False)),start=4):
+        var = tk.BooleanVar(value=default)
+        model_vars[key] = var
+        w = ttk.Checkbutton(model_tab,text=label,variable=var)
+        w.grid(row=i,column=0,columnspan=2,sticky="w",pady=4)
+        settings_widgets.append((w,"normal"))
+    ttk.Label(model_tab,text="Изменение сетки, GRU или голов требует совместимых весов. FIFO: 10 кадров.\nНастройки применяются при запуске. Обучение отключено.").grid(row=7,column=0,columnspan=2,sticky="w",pady=10)
     body = ttk.Panedwindow(instances, orient="horizontal")
     body.pack(fill="both", expand=True)
     left = ttk.Frame(body)
@@ -195,8 +218,13 @@ def main():
                 checkpoint = str(Path(checkpoint).resolve(strict=True))
             action_seed = int(seed.get())
             status.set("Загрузка модели, запуск процессов, генерация миров…")
+            pool = tuple(map(int, model_vars["pool"].get().split("x")))
+            opts = dict(cache=model_vars["cache"].get(), deduplicate=model_vars["deduplicate"].get(),
+                        precision=model_vars["precision"].get(), max_frames=int(model_vars["microbatch"].get()),
+                        model_options=dict(adaptive_pool_size=pool, gru_hidden_size=int(model_vars["hidden"].get()),
+                                           mlp_heads=model_vars["mlp"].get()))
             submit("start", session.start, cfg, policy=policy.get(), device=device.get(),
-                   checkpoint=checkpoint, seed=action_seed)
+                   checkpoint=checkpoint, seed=action_seed, inference_options=opts)
         except Exception as exc:
             status.set(str(exc))
 

@@ -24,6 +24,27 @@ class ModelTests(unittest.TestCase):
         self.assertTrue(torch.isfinite(logits).all())
         self.assertTrue(torch.isfinite(values).all())
 
+    def test_cached_encoder_equivalence(self):
+        import torch
+        from environment.model_adapter import ModelAdapter
+        a = ModelAdapter("cdda_agent:create_model", 20, device="cpu", cache=True,
+                         deduplicate=True, max_frames=2)
+        pixels = np.zeros((1,10,3,480,640), dtype=np.uint8)
+        info = dict(instance_id="1",generation_id="g",episode_id=1,capture_profile_id="p",step_id=0)
+        for step in (0,1,1,4):
+            if step != info["step_id"]:
+                pixels[:, :-1] = pixels[:, 1:].copy()
+                pixels[:, -1] = step
+            info["step_id"] = step
+            actual = a.predict(pixels,[info])
+            with torch.inference_mode():
+                expected = a.model(torch.from_numpy(pixels).float()/255)
+            for x,y in zip(actual,expected):
+                torch.testing.assert_close(x,y,atol=1e-5,rtol=1e-4)
+            if step == 0:
+                self.assertEqual(a.encoded_frames,1)
+        self.assertEqual(a.encoded_frames,5)
+
     def test_manifest_and_adapter(self):
         from environment.model_adapter import ModelAdapter
         count = len(json.loads((AI / "config/actions.json").read_text(encoding="utf-8"))["actions"])
