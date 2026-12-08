@@ -5,6 +5,8 @@ each ZeroMQ socket on its own worker. No learning or separate viewer socket.
 """
 from collections import deque
 import math
+import json
+from pathlib import Path
 import os
 import time
 
@@ -12,7 +14,7 @@ import numpy as np
 
 from .env import load_manifest
 from .frame_buffer import SHAPE
-from .instance_manager import InstanceManager
+from .instance_manager import InstanceManager, InstanceLost
 from .model_adapter import ModelAdapter
 from .vector_env import VectorError
 
@@ -36,6 +38,9 @@ class AgentSession:
         self.total_steps = 0
         self.rng = None
         self.last_attempt = []
+        self.crash_penalty = -100.0
+        self.auto_recover_crashes = True
+        self.last_transitions = {}
 
     def _event(self, message):
         self.events.append(f"{time.strftime('%H:%M:%S')}  {message}")
@@ -59,6 +64,14 @@ class AgentSession:
         try:
             manager = self.manager_factory(config)
             self.manager = manager
+            cfg = getattr(manager, "config", config if isinstance(config, dict) else {})
+            self.auto_recover_crashes = cfg.get("restart_on_crash", True)
+            self.crash_penalty = -100.0
+            if cfg.get("reward_config"):
+                self.crash_penalty = float(json.loads(Path(cfg["reward_config"]).read_text(encoding="utf-8"))["death"])
+            if not math.isfinite(self.crash_penalty) or self.crash_penalty > 0:
+                raise ValueError("Invalid crash penalty")
+            self.last_transitions = {}
             manager.start()
             env = manager.vector_env
             if env.action_space.n != len(self.actions):
@@ -66,7 +79,7 @@ class AgentSession:
             n = env.num_envs
             self.observations = [None] * n
             self.infos = [None] * n
-            self.records = [dict(steps=0, episodes=0, total_reward=0.0) for _ in range(n)]
+            self.records = [dict(steps=0, episodes=0, crashes=0, total_reward=0.0) for _ in range(n)]
             batch, infos = env.reset()
             if batch.shape != (n,) + SHAPE or batch.dtype != np.uint8 or len(infos) != n:
                 raise ValueError("Invalid initial batch")
@@ -125,8 +138,23 @@ class AgentSession:
             return True
         return False
 
+    def _crash_transition(self, i, exc, action, value, log_prob):
+        # No frame was received. Repeat the last known frame only as a terminal
+        # placeholder; never bootstrap or present it as a new game capture.
+        old = self.observations[i]
+        obs = np.concatenate((old[1:], old[-1:]), axis=0)
+        info = dict(self.infos[i], step_id=self.infos[i]["step_id"] + 1,
+                    input_source="ai", reason="crash", crash_exit_code=exc.exit_code,
+                    game_elapsed_seconds=0.0, synthetic_terminal=True,
+                    reward_breakdown=dict(state=0.0, change=0.0, event=self.crash_penalty, survival=0.0))
+        row = (obs, self.crash_penalty, True, False, info)
+        self._transition(i, row, action, value, log_prob)
+        self.records[i]["crashes"] += 1
+        return row
+
     def step(self):
         env = self._active()
+        self.last_transitions = {}
         if not self.ready:
             raise RuntimeError("Recover or restart failed slots before continuing")
         t = time.perf_counter()
@@ -156,6 +184,7 @@ class AgentSession:
             try:
                 if self._transition(i, row, actions[i], values[i], probs[i]):
                     terminal_slots.append(i)
+                self.last_transitions[i] = row
             except Exception as exc:
                 failures[i] = exc
         for i in terminal_slots:
@@ -163,11 +192,23 @@ class AgentSession:
                 self._initial(i, *env.reset_at(i))
             except Exception as exc:
                 failures[i] = exc
+        for i, exc in list(failures.items()):
+            if (self.auto_recover_crashes and i not in rows and isinstance(exc, InstanceLost)
+                    and exc.exit_code is not None and exc.exit_code != 0
+                    and exc.generation_id == self.infos[i]["generation_id"]):
+                try:
+                    row = self._crash_transition(i, exc, actions[i], values[i], probs[i])
+                    self.last_transitions[i] = row
+                    self.recover(i)
+                    del failures[i]
+                except Exception as recovery_error:
+                    failures[i] = recovery_error
         if failures:
             for i, exc in failures.items():
                 self.faults[i] = str(exc)
                 self._event(f"#{i+1}: {type(exc).__name__}: {exc}")
-            raise VectorError(rows, failures)
+            raise VectorError(self.last_transitions, failures)
+        return self.last_transitions
 
     def reset(self, index):
         env = self._active()
@@ -197,7 +238,9 @@ class AgentSession:
         rows = self.manager.snapshot()
         for i, row in enumerate(rows):
             info = self.infos[i]
-            if row["state"] == "recovery_required" or row["generation_id"] != info["generation_id"]:
+            pending_crash = (self.auto_recover_crashes and row.get("crash_exit_code") not in (None, 0)
+                             and row.get("crash_generation") == info["generation_id"])
+            if not pending_crash and (row["state"] == "recovery_required" or row["generation_id"] != info["generation_id"]):
                 self.faults.setdefault(i, row.get("failure") or "New initial observation required")
             rec = self.records[i]
             action = rec["action"]

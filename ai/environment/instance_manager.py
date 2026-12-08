@@ -21,9 +21,10 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class InstanceLost(RuntimeError):
-    def __init__(self, index, generation_id, reason):
+    def __init__(self, index, generation_id, reason, exit_code=None):
         super().__init__(f"Instance {index} generation {generation_id}: {reason}")
         self.index, self.generation_id, self.reason = index, generation_id, reason
+        self.exit_code = exit_code
 
 
 def load_config(config, root=ROOT):
@@ -96,6 +97,8 @@ class Slot:
     restarts: int = 0
     next_retry: float = 0
     failure: str = ""
+    crash_exit_code: object = None
+    crash_generation: str = ""
     heartbeat_errors: int = 0
     telemetry: dict = field(default_factory=dict)
 
@@ -117,7 +120,7 @@ class ManagedEnv(CDDAEnv):
         code = self.process.poll()
         if code is not None:
             raise InstanceLost(self.slot_index, self.generation_id,
-                               f"process exited: {code} (0x{code & 0xffffffff:08x})")
+                               f"process exited: {code} (0x{code & 0xffffffff:08x})", exit_code=code)
 
     def _drain_heartbeat(self):
         if self._client.outstanding and self._client._request_fields["command"] == "heartbeat":
@@ -227,6 +230,17 @@ class ManagedVector:
             indices = range(self.num_envs) if method in ("reset", "step", "heartbeat") else [m._index(args[0])]
             lost = {i: m._lost(m.slots[i]) for i in indices if m.slots[i].recovery_required}
             if lost:
+                if method == "step":
+                    # Preserve healthy peers even when a crash preceded the batch.
+                    healthy = {i: (args[0][i],) for i in indices if i not in lost}
+                    try:
+                        rows = m._vector._batch("step", healthy)
+                    except VectorError as exc:
+                        rows = exc.results
+                        lost.update(exc.errors)
+                    finally:
+                        m._scan()
+                    raise VectorError(rows, lost)
                 raise VectorError({}, lost)
             try:
                 return getattr(m._vector, method)(*args)
@@ -354,7 +368,8 @@ class InstanceManager:
                 raise
 
     def _lost(self, slot):
-        return InstanceLost(slot.index, slot.generation_id, slot.failure or "new initial observation required")
+        return InstanceLost(slot.index, slot.crash_generation or slot.generation_id,
+                            slot.failure or "new initial observation required", slot.crash_exit_code)
 
     def _kill(self, slot):
         p = slot.process
@@ -386,6 +401,9 @@ class InstanceManager:
         for slot in self.slots:
             if slot.process is not None and slot.process.poll() is not None:
                 if not slot.recovery_required or slot.failure == "process replaced; call recover_at":
+                    if not slot.recovery_required:
+                        slot.crash_exit_code = slot.process.returncode
+                        slot.crash_generation = slot.generation_id
                     self._quarantine(slot, f"process exited ({slot.process.returncode})")
             slot.telemetry = self._monitor.sample(slot)
 
@@ -468,6 +486,8 @@ class InstanceManager:
                 self._scan()
                 raise
             s.recovery_required = False
+            s.crash_exit_code = None
+            s.crash_generation = ""
             s.failure = ""
             s.attempts = 0
             return result
@@ -483,6 +503,7 @@ class InstanceManager:
                 rows.append(dict(index=s.index, port=s.port, generation_id=s.generation_id,
                                  pid=s.process.pid if s.process is not None else None,
                                  state=state, failure=s.failure, restarts=s.restarts,
+                                 crash_exit_code=s.crash_exit_code, crash_generation=s.crash_generation,
                                  seed=s.seed, directory=str(s.directory), heartbeat_errors=s.heartbeat_errors,
                                  supervisor_error=self._supervisor_error,
                                  **s.telemetry, **(env.metrics() if env is not None else {})))

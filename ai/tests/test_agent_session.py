@@ -9,6 +9,7 @@ from environment.agent_session import AgentSession
 from environment.env import Discrete
 from environment.frame_buffer import SHAPE
 from environment.vector_env import VectorError
+from environment.instance_manager import InstanceLost
 
 
 class FakeModel:
@@ -34,6 +35,7 @@ class FakeManager:
         self.closed = False
         self.fail = None
         self.terminal = None
+        self.crash = False
     def start(self): pass
     def close(self): self.closed = True
     def info(self, i):
@@ -59,7 +61,9 @@ class FakeManager:
             self.obs[i][-1] = self.steps[i]
             rows[i] = (self.obs[i].copy(), .25, i == self.terminal, False, self.info(i))
         if self.fail is not None:
-            raise VectorError(rows, {self.fail: RuntimeError("test crash")})
+            error = (InstanceLost(self.fail, self.info(self.fail)["generation_id"], "process exited", 1)
+                     if self.crash else RuntimeError("test crash"))
+            raise VectorError(rows, {self.fail: error})
         return np.stack([r[0] for r in rows.values()]), *[[r[k] for r in rows.values()] for k in range(1,5)]
     def recover_at(self, i, force=False):
         self.gens[i] += 1
@@ -105,6 +109,26 @@ class SessionTests(unittest.TestCase):
         self.s.step()
         self.assertEqual([x["step_id"] for x in self.s.infos],[1,2])
         self.assertEqual(self.s.total_steps,3)
+
+    def test_crash_penalty_and_automatic_recovery(self):
+        self.s.manager.fail = 0
+        self.s.manager.crash = True
+        old_gen = self.s.infos[0]["generation_id"]
+        rows = self.s.step()
+        self.assertTrue(self.s.ready)
+        self.assertEqual(self.s.total_steps, 2)
+        self.assertEqual(self.s.records[0]["total_reward"], -100)
+        self.assertEqual(self.s.records[0]["crashes"], 1)
+        self.assertEqual(self.s.records[0]["episodes"], 1)
+        self.assertTrue(rows[0][2])
+        self.assertFalse(rows[0][3])
+        self.assertEqual(rows[0][4]["reason"], "crash")
+        self.assertTrue(rows[0][4]["synthetic_terminal"])
+        self.assertNotEqual(self.s.infos[0]["generation_id"], old_gen)
+        self.assertEqual([x["step_id"] for x in self.s.infos], [0, 1])
+        self.s.step()
+        self.assertEqual([x["step_id"] for x in self.s.infos], [1, 2])
+        self.assertEqual(self.s.records[0]["crashes"], 1)
 
     def test_terminal_and_explicit_reset(self):
         self.s.manager.terminal=0
