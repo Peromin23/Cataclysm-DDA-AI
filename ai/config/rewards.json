@@ -92,5 +92,7 @@
     "death": -100,
     "practical": 10,
     "theoretical": 5,
-    "blocked": -0.1
+    "blocked": -0.1,
+    "idle_grace_steps": 100,
+    "idle_penalty": -0.001
 }

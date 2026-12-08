@@ -92,6 +92,26 @@ int main() {
     eq( a.total, -150 );
     assert( a.events.size() == 256 && a.omitted_events == 44 );
     eq( r.detail_totals().at( "event.damage" ), -150 );
+    // Idle penalty starts on action 101; real game time resets the streak.
+    r.new_world();
+    r.begin( 0, s );
+    for( int i = 1; i <= 102; ++i ) {
+        r.start( 0, s );
+        a = r.finish( 0, s, false );
+        eq( a.total, i > 100 ? -.001 : 0 );
+        if( i > 100 ) {
+            eq( a.details.at( "event.idle" ), -.001 );
+        }
+    }
+    r.start( 0, s );
+    r.sample( 1, s );
+    a = r.finish( 1, s, false );
+    eq( a.breakdown.at( "event" ), 0 );
+    r.start( 1, s );
+    eq( r.finish( 1, s, false ).total, 0 );
+    r.begin( 1, s );
+    r.start( 1, s );
+    eq( r.finish( 1, s, false ).total, 0 );
     reward_config invalid;
     invalid.healing = 1;
     bool rejected = false;

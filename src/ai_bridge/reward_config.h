@@ -30,6 +30,14 @@ inline reward_config read_reward_config( const std::filesystem::path &path ) {
         c.practical = j.at( "practical" ).get<decltype( c.practical )>();
         c.theoretical = j.at( "theoretical" ).get<decltype( c.theoretical )>();
         c.blocked = j.at( "blocked" ).get<decltype( c.blocked )>();
+        if( j.contains( "idle_grace_steps" ) ) {
+            const auto &v = j.at( "idle_grace_steps" );
+            if( !v.is_number_unsigned() && ( !v.is_number_integer() || v.get<std::int64_t>() < 0 ) ) {
+                throw std::invalid_argument( "invalid idle_grace_steps" );
+            }
+            c.idle_grace_steps = v.get<std::uint64_t>();
+        }
+        c.idle_penalty = j.value( "idle_penalty", c.idle_penalty );
     }
     c.validate();
     return c;

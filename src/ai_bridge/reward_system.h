@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <map>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -26,6 +27,8 @@ struct reward_config {
     reward_curve alertness = { { 0, 100 }, { 191, 75 }, { 383, 50 }, { 575, 20 }, { 1000, 0 } };
     double state_hour = 1, survival_hour = .5, day_bonus = 25;
     double damage = -.5, healing = .1, death = -100, practical = 10, theoretical = 5, blocked = -.1;
+    std::uint64_t idle_grace_steps = 100;
+    double idle_penalty = -.001;
     void validate() const {
         double sum = 0;
         for( std::size_t i = 0; i < 4; ++i ) {
@@ -55,7 +58,7 @@ struct reward_config {
             throw std::invalid_argument( "healing reward exceeds damage cost" );
         }
         for( double x : { state_hour, survival_hour, day_bonus, healing, practical, theoretical,
-                         -damage, -death, -blocked } ) {
+                         -damage, -death, -blocked, -idle_penalty } ) {
             if( !std::isfinite( x ) || x < 0 ) {
                 throw std::invalid_argument( "invalid reward coefficient" );
             }
@@ -104,6 +107,7 @@ class reward_system
         void new_world() {
             active_ = initialized_ = dead_ = false;
             age_ = 0;
+            idle_steps_ = 0;
             totals_.clear();
             detail_totals_.clear();
             peaks_.clear();
@@ -114,6 +118,7 @@ class reward_system
             dead_ = false;
             last_ = now;
             age_ = 0;
+            idle_steps_ = 0;
             previous_ = s.needs;
             peaks_ = s.skills;
         }
@@ -123,6 +128,10 @@ class reward_system
             }
             step_ = reward_result{};
             blocked_step_ = false;
+            step_advanced_ = false;
+            if( now > last_ ) {
+                idle_steps_ = 0;
+            }
             for( const char *key : { "state", "change", "event", "survival" } ) {
                 step_.breakdown[key] = 0;
             }
@@ -145,6 +154,7 @@ class reward_system
                 return;
             }
             const double dt = now - last_;
+            step_advanced_ = step_advanced_ || dt > 0;
             const double old_age = age_;
             age_ += dt;
             for( std::size_t i = 0; i < 4; ++i ) {
@@ -201,6 +211,16 @@ class reward_system
                 return {};
             }
             sample( now, s );
+            if( step_advanced_ ) {
+                idle_steps_ = 0;
+            } else if( !died && std::isfinite( now ) && now >= last_ ) {
+                if( idle_steps_ <= config_.idle_grace_steps && idle_steps_ != std::numeric_limits<std::uint64_t>::max() ) {
+                    ++idle_steps_;
+                }
+                if( idle_steps_ > config_.idle_grace_steps && config_.idle_penalty != 0 ) {
+                    event( "event", "event.idle", 1, config_.idle_penalty, now );
+                }
+            }
             if( died && !dead_ ) {
                 event( "event", "event.death", 1, config_.death, now );
                 dead_ = true;
@@ -239,6 +259,8 @@ class reward_system
         std::map<std::string, std::pair<int, int>> peaks_;
         need_values previous_ = {};
         bool active_ = false, initialized_ = false, dead_ = false, blocked_step_ = false;
+        bool step_advanced_ = false;
+        std::uint64_t idle_steps_ = 0;
         double last_ = 0, age_ = 0;
 };
 inline thread_local reward_system game_rewards;
