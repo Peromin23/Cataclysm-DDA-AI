@@ -37,9 +37,12 @@ jobs:
         run: |
           $extra = @()
           if ('${{ contains(github.event.head_commit.message, '[ai-symbols]') }}' -eq 'true') {
-            # Same Release optimization, with embedded compiler debug info and a full link PDB.
-            $extra += '-DCMAKE_CXX_FLAGS_RELEASE=/O2 /Ob2 /DNDEBUG /Z7'
-            $extra += '-DCMAKE_C_FLAGS_RELEASE=/O2 /Ob2 /DNDEBUG /Z7'
+            # Keep Release optimization. /Z7 embeds duplicate type info into every OBJ,
+            # causing the common library to exceed the 4 GiB COFF limit (LNK1248).
+            # /Zi writes compiler symbols into separate PDBs; /FS serializes concurrent PDB writes.
+            # Do not delete the intermediate PDBs before linking.
+            $extra += '-DCMAKE_CXX_FLAGS_RELEASE=/O2 /Ob2 /DNDEBUG /Zi /FS'
+            $extra += '-DCMAKE_C_FLAGS_RELEASE=/O2 /Ob2 /DNDEBUG /Zi /FS'
             $extra += '-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/DEBUG:FULL /OPT:REF /OPT:ICF /INCREMENTAL:NO'
           }
           cmake --preset windows-tiles-sounds-x64-msvc -DCDDA_AI_BRIDGE=ON -DTESTS=OFF -DLOCALIZE=OFF -DCMAKE_INSTALL_PREFIX=${{ github.workspace }}/build/ai-install @extra
