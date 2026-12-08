@@ -1,0 +1,399 @@
+"""Unified desktop GUI for CDDA inference. No PPO or training."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
+import sys
+import time
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+from PIL import Image, ImageTk
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from environment.agent_session import AgentSession
+from environment.instance_manager import ROOT
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", default=str(ROOT / "ai/config/environment.json"))
+    parser.add_argument("--ui-check", action="store_true", help="Build and close the UI without launching games")
+    args = parser.parse_args()
+    root = tk.Tk()
+    root.title("CDDA AI | Управление агентом")
+    root.geometry("1320x880")
+    root.minsize(1000, 680)
+    session = AgentSession()
+    worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="agent-controller")
+    pending = None
+    kind = ""
+    active = running = stopping = closing = False
+    last_snapshot = None
+    last_sample = 0.0
+    graph_points = []
+    rate = 0.0
+    previous = None
+    photo = None
+
+    config = tk.StringVar(value=args.config)
+    exe = tk.StringVar()
+    count = tk.StringVar(value="2")
+    port = tk.StringVar(value="15001")
+    source = tk.StringVar(value="ascii")
+    hidden = tk.BooleanVar(value=True)
+    keep = tk.BooleanVar(value=True)
+    policy = tk.StringVar(value="model")
+    device = tk.StringVar(value="auto")
+    weights = tk.StringVar()
+    seed = tk.StringVar(value="123")
+    status = tk.StringVar(value="Готов к запуску")
+    metrics = tk.StringVar(value="Нет активной сессии")
+    preview_caption = tk.StringVar(value="Ожидание наблюдений")
+    detail = tk.StringVar()
+    history = tk.IntVar(value=9)
+    preview_enabled = tk.BooleanVar(value=True)
+    settings_widgets = []
+    data = {}
+
+    def read_config(path, initial=False):
+        nonlocal data
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        exe.set(str(data.get("executable", "cataclysm-tiles.exe")))
+        count.set(str(2 if initial else data.get("instance_count", 2)))
+        port.set(str(data.get("base_port", 15001)))
+        source.set(data.get("frame_source", "ascii"))
+        hidden.set(data.get("offscreen", True))
+        keep.set(data.get("keep_worlds", True))
+
+    def browse(var, types, on_select=None):
+        value = filedialog.askopenfilename(filetypes=types)
+        if value:
+            try:
+                if on_select:
+                    on_select(value)
+                var.set(value)
+            except Exception as exc:
+                messagebox.showerror("Конфигурация", str(exc))
+
+    settings = ttk.LabelFrame(root, text="Параметры запуска", padding=8)
+    settings.pack(fill="x", padx=8, pady=(8, 4))
+    settings.columnconfigure(1, weight=1)
+    settings.columnconfigure(4, weight=1)
+
+    def entry(label, var, row, col, width=14, choices=None, browse_types=None, callback=None):
+        ttk.Label(settings, text=label).grid(row=row, column=col, sticky="w", padx=4, pady=3)
+        w = (ttk.Combobox(settings, textvariable=var, values=choices, state="readonly", width=width)
+             if choices else ttk.Entry(settings, textvariable=var, width=width))
+        w.grid(row=row, column=col+1, sticky="ew", padx=4, pady=3)
+        settings_widgets.append((w, "readonly" if choices else "normal"))
+        if browse_types:
+            b = ttk.Button(settings, text="…", width=3, command=lambda: browse(var, browse_types, callback))
+            b.grid(row=row, column=col+2, padx=2)
+            settings_widgets.append((b, "normal"))
+
+    entry("Конфигурация", config, 0, 0, 45, browse_types=[("JSON", "*.json")], callback=read_config)
+    entry("EXE игры", exe, 1, 0, 45, browse_types=[("Исполняемый файл", "*.exe"), ("Все файлы", "*")])
+    entry("Весá (.pt/.pth)", weights, 2, 0, 45, browse_types=[("PyTorch", "*.pt *.pth"), ("Все файлы", "*")])
+    entry("Экземпляров", count, 0, 3)
+    entry("Первый порт", port, 1, 3)
+    entry("Источник кадров", source, 2, 3, choices=("ascii", "human"))
+    entry("Агент", policy, 0, 6, choices=("model", "random"))
+    entry("Устройство", device, 1, 6, choices=("auto", "cpu", "cuda", "cuda:0"))
+    entry("Seed агента", seed, 2, 6)
+    for col, text, var in [(0, "Скрытые окна игры", hidden), (3, "Сохранять игровые миры", keep)]:
+        w = ttk.Checkbutton(settings, text=text, variable=var)
+        w.grid(row=3, column=col, columnspan=3, sticky="w", padx=4)
+        settings_widgets.append((w, "normal"))
+    ttk.Label(settings, text="Пустые веса = случайная инициализация. Только inference.").grid(row=3, column=6, columnspan=2, sticky="w")
+
+    controls = ttk.Frame(root, padding=(8, 4))
+    controls.pack(fill="x")
+    buttons = {}
+    def button(name, label, cmd):
+        b = ttk.Button(controls, text=label, command=cmd)
+        b.pack(side="left", padx=3)
+        buttons[name] = b
+
+    ttk.Label(root, textvariable=metrics, padding=(12, 4)).pack(fill="x")
+    body = ttk.Panedwindow(root, orient="horizontal")
+    body.pack(fill="both", expand=True, padx=8, pady=4)
+    left = ttk.Frame(body)
+    right = ttk.Frame(body)
+    body.add(left, weight=3)
+    body.add(right, weight=2)
+    table_frame = ttk.Frame(left)
+    table_frame.pack(fill="both", expand=True)
+    columns = ("slot", "state", "episode", "step", "action", "reward", "total", "cpu", "ram", "restarts")
+    table = ttk.Treeview(table_frame, columns=columns, show="headings", selectmode="browse", height=7)
+    for col, label, width in zip(columns,
+            ("Порт", "Состояние", "Эпизод", "Шаг", "Действие", "Награда", "Сумма", "CPU %", "RAM МиБ", "Рестарты"),
+            (67, 115, 64, 55, 75, 75, 75, 60, 75, 65)):
+        table.heading(col, text=label)
+        table.column(col, width=width, minwidth=45, anchor="center", stretch=False)
+    table.tag_configure("fault", foreground="#b42318")
+    xs = ttk.Scrollbar(table_frame, orient="horizontal", command=table.xview)
+    ys = ttk.Scrollbar(table_frame, orient="vertical", command=table.yview)
+    table.configure(xscrollcommand=xs.set, yscrollcommand=ys.set)
+    xs.pack(side="bottom", fill="x")
+    ys.pack(side="right", fill="y")
+    table.pack(fill="both", expand=True)
+
+    graph = tk.Canvas(left, height=125, background="#f6f7f9", highlightthickness=0)
+    graph.pack(fill="x", pady=6)
+    ttk.Label(left, text="События сессии").pack(anchor="w")
+    log = tk.Text(left, height=7, wrap="word", state="disabled")
+    log.pack(fill="both", expand=True)
+    ttk.Label(right, textvariable=preview_caption, wraplength=480).pack(fill="x")
+    preview = ttk.Label(right, anchor="center")
+    preview.pack(fill="both", expand=True)
+    bar = ttk.Frame(right)
+    bar.pack(fill="x")
+    ttk.Checkbutton(bar, text="Показывать кадры", variable=preview_enabled).pack(side="left")
+    ttk.Label(bar, text="FIFO:").pack(side="left", padx=4)
+    ttk.Spinbox(bar, from_=0, to=9, textvariable=history, width=4, state="readonly").pack(side="left")
+    ttk.Label(bar, text="0 — старый, 9 — новый").pack(side="left", padx=4)
+    ttk.Label(right, textvariable=detail, wraplength=480, justify="left", padding=(4, 8)).pack(fill="x")
+    ttk.Label(root, textvariable=status, wraplength=1240, padding=8).pack(fill="x")
+
+    def selected():
+        sel = table.selection()
+        return int(sel[0]) if sel else 0
+
+    def fmt(x, digits=2):
+        return "—" if x is None else f"{x:.{digits}f}"
+
+    def submit(name, fn, *a, **kw):
+        nonlocal pending, kind
+        if pending is not None:
+            return False
+        kind = name
+        pending = worker.submit(fn, *a, **kw)
+        return True
+
+    def start():
+        if pending is not None or active or stopping or closing:
+            return
+        try:
+            cfg = json.loads(Path(config.get()).read_text(encoding="utf-8"))
+            cfg.update(executable=exe.get(), instance_count=int(count.get()), base_port=int(port.get()),
+                       frame_source=source.get(), offscreen=hidden.get(), keep_worlds=keep.get())
+            if hidden.get():
+                cfg["fixed_layout"] = True
+            if not exe.get().strip():
+                raise ValueError("Укажи путь к EXE")
+            checkpoint = weights.get().strip() or None
+            if checkpoint:
+                checkpoint = str(Path(checkpoint).resolve(strict=True))
+            action_seed = int(seed.get())
+            status.set("Загрузка модели, запуск процессов, генерация миров…")
+            submit("start", session.start, cfg, policy=policy.get(), device=device.get(),
+                   checkpoint=checkpoint, seed=action_seed)
+        except Exception as exc:
+            status.set(str(exc))
+
+    def step():
+        if active and not stopping and not running and pending is None and (last_snapshot or {}).get("ready"):
+            status.set("Выполняется один батч")
+            submit("step", session.step)
+
+    def run_pause():
+        nonlocal running
+        if active and not stopping and (last_snapshot or {}).get("ready"):
+            running = not running
+            status.set("Автоматический выбор действий" if running else "Пауза после текущего батча")
+
+    def operate(name, fn, *a, **kw):
+        nonlocal running
+        if not active or stopping:
+            return
+        running = False
+        if submit(name, fn, *a, **kw):
+            status.set(name + "…")
+        else:
+            status.set("Дождись завершения текущего батча")
+
+    def stop():
+        nonlocal running, stopping
+        if active or pending is not None:
+            running = False
+            stopping = True
+            status.set("Остановка после текущей операции…")
+
+    def draw(s):
+        nonlocal photo, previous, rate, last_snapshot, last_sample
+        last_snapshot = s
+        last_sample = time.monotonic()
+        now = s["elapsed"]
+        if previous is not None and now - previous[0] >= .25:
+            rate = max(0, s["total_steps"]-previous[1])/max(.001, now-previous[0])
+            graph_points.append(rate)
+            del graph_points[:-100]
+            previous = (now, s["total_steps"])
+        elif previous is None:
+            previous = (now, s["total_steps"])
+        ram = sum(r.get("rss_bytes") or 0 for r in s["rows"])/1048576
+        cuda = (f" | VRAM устройства {fmt(s['cuda_used_mib'],0)}/{fmt(s['cuda_total_mib'],0)} МиБ"
+                f" (модель {fmt(s['cuda_allocated_mib'],0)} МиБ)") if s["cuda_total_mib"] is not None else ""
+        metrics.set(f"{s['device']} | {len(s['rows'])} игр | {s['total_steps']} действий | {rate:.2f} действий/с"
+                    f" | inference {s['inference_ms']:.1f} мс | игра {s['game_ms']:.1f} мс"
+                    f" | RAM игр {ram:.0f} МиБ + агент {fmt(s['agent_rss_mib'],0)} МиБ" + cuda)
+        for r in s["rows"]:
+            iid = str(r["index"])
+            state = "Ошибка" if r["fault"] else (r.get("bridge_mode") or r["state"])
+            v = (r["port"], state, r["episode_id"], r["step_id"], r["action_name"], fmt(r["reward"],3),
+                 fmt(r["total_reward"],3), fmt(r.get("cpu_percent"),1),
+                 fmt(None if r.get("rss_bytes") is None else r["rss_bytes"]/1048576,0), r["restarts"])
+            tags = ("fault",) if r["fault"] else ()
+            if table.exists(iid):
+                table.item(iid, values=v, tags=tags)
+            else:
+                table.insert("", "end", iid=iid, values=v, tags=tags)
+        if not table.selection() and table.get_children():
+            table.selection_set(table.get_children()[0])
+        r = s["rows"][s["selected"]]
+        preview_caption.set(f"#{r['index']+1} | полученный FIFO {s['history']}/9 | "
+                            f"эпизод {r['episode_id']}, шаг {r['step_id']} | {r['capture_profile']}"
+                            + (" | последнее доступное наблюдение" if r["fault"] else ""))
+        if preview_enabled.get():
+            im = Image.fromarray(s["rgb"])
+            im.thumbnail((max(320, right.winfo_width()-12), max(220, preview.winfo_height())))
+            photo = ImageTk.PhotoImage(im)
+            preview.configure(image=photo)
+        else:
+            preview.configure(image="")
+            photo = None
+        breakdown = "  ".join(f"{k}: {v:+.3f}" for k,v in r["reward_breakdown"].items())
+        detail.set(f"Последнее действие: {r['action_name']} | ID {r['action'] if r['action'] is not None else '—'}"
+                   f" | P={fmt(r['probability'],4)} | V={fmt(r['value'],3)}\n"
+                   f"Награда эпизода: {r['episode_reward']:+.3f} | сессии: {r['total_reward']:+.3f}\n"
+                   f"{breakdown}\nPID {r['pid']} | возраст персонажа {fmt(r.get('character_seconds'),1)} с"
+                   + (f"\nОшибка: {r['fault']}" if r["fault"] else ""))
+        graph.delete("all")
+        w, h = max(1, graph.winfo_width()), max(1, graph.winfo_height())
+        graph.create_text(8, 5, anchor="nw", text=f"Суммарные действия/с: {rate:.2f}", fill="#344054")
+        if len(graph_points)>1:
+            peak = max(1, max(graph_points))
+            pts = [v for i,x in enumerate(graph_points)
+                   for v in (8+i*(w-16)/(len(graph_points)-1), h-8-x/peak*(h-35))]
+            graph.create_line(*pts, fill="#25804b", width=2)
+        text = "\n".join(s["events"])
+        if log.get("1.0", "end-1c") != text:
+            log.configure(state="normal")
+            log.delete("1.0","end")
+            log.insert("end",text)
+            log.see("end")
+            log.configure(state="disabled")
+
+    def clear():
+        nonlocal last_snapshot, last_sample, previous, photo, rate
+        last_snapshot = previous = photo = None
+        last_sample = rate = 0.0
+        graph_points.clear()
+        for iid in table.get_children():
+            table.delete(iid)
+        preview.configure(image="")
+        graph.delete("all")
+        metrics.set("Нет активной сессии")
+        preview_caption.set("Ожидание наблюдений")
+        detail.set("")
+        log.configure(state="normal")
+        log.delete("1.0","end")
+        log.configure(state="disabled")
+
+    def refresh_buttons():
+        busy = pending is not None
+        ready = bool((last_snapshot or {}).get("ready"))
+        for w, normal in settings_widgets:
+            w.configure(state="disabled" if active or busy or stopping else normal)
+        for key,b in buttons.items():
+            enabled = ((key == "start" and not active and not busy and not stopping)
+                       or (key == "stop" and (active or busy) and not stopping)
+                       or (key == "run" and active and ready and not stopping)
+                       or (key == "step" and active and ready and not running and not busy and not stopping)
+                       or (key in ("reset","recover","restart","show","hide") and active and not stopping and not busy))
+            b.configure(state="normal" if enabled else "disabled")
+        buttons["run"].configure(text="Пауза" if running else "Запустить агента")
+
+    def tick():
+        nonlocal pending, active, running, stopping, last_sample
+        if pending is not None and pending.done():
+            f, pending = pending, None
+            try:
+                result = f.result()
+                if kind == "start":
+                    active = True
+                    status.set("Готово. Запусти агента или выполни один шаг.")
+                elif kind == "close":
+                    active = stopping = False
+                    clear()
+                    status.set("Остановлено")
+                elif kind == "sample":
+                    draw(result)
+                    if not result["ready"]:
+                        running = False
+                        if not stopping:
+                            status.set("Требуется восстановление одного из экземпляров")
+                elif kind != "step":
+                    status.set(kind + ": завершено")
+                    last_sample = 0
+            except Exception as exc:
+                running = False
+                status.set(f"{kind}: {type(exc).__name__}: {exc}")
+                if kind == "start":
+                    active = False
+                if kind == "close":
+                    active = stopping = False
+                    clear()
+                last_sample = 0
+        if pending is None:
+            if stopping or closing:
+                if active:
+                    submit("close", session.close)
+                else:
+                    stopping = False
+                    if closing:
+                        worker.shutdown(wait=False)
+                        root.destroy()
+                        return
+            elif active:
+                if last_snapshot is None or time.monotonic()-last_sample >= .35:
+                    submit("sample", session.snapshot, selected(), history.get())
+                elif running:
+                    submit("step", session.step)
+        refresh_buttons()
+        root.after(30, tick)
+
+    button("start","Запустить игры",start)
+    button("run","Запустить агента",run_pause)
+    button("step","Один батч",step)
+    button("reset","Новый мир",lambda: operate("Сброс",session.reset,selected()))
+    button("recover","Восстановить",lambda: operate("Восстановление",session.recover,selected()))
+    button("restart","Перезапустить",lambda: operate("Перезапуск",session.recover,selected(),force=True))
+    button("show","Показать игру",lambda: operate("Показать",session.window,selected(),True))
+    button("hide","Скрыть игру",lambda: operate("Скрыть",session.window,selected(),False))
+    button("stop","Остановить всё",stop)
+
+    def shutdown():
+        nonlocal closing
+        closing = True
+        stop()
+
+    root.protocol("WM_DELETE_WINDOW",shutdown)
+    try:
+        read_config(config.get(), initial=True)
+    except Exception as exc:
+        status.set(f"Конфигурация: {exc}")
+    if args.ui_check:
+        root.update_idletasks()
+        root.update()
+        worker.shutdown(wait=True)
+        root.destroy()
+        print("GUI construction passed")
+        return
+    tick()
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

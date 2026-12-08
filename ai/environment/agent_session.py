@@ -1,0 +1,237 @@
+"""Single-owner inference session used by the desktop operator GUI.
+
+All methods are called on one application worker. InstanceManager keeps
+each ZeroMQ socket on its own worker. No learning or separate viewer socket.
+"""
+from collections import deque
+import math
+import os
+import time
+
+import numpy as np
+
+from .env import load_manifest
+from .frame_buffer import SHAPE
+from .instance_manager import InstanceManager
+from .model_adapter import ModelAdapter
+from .vector_env import VectorError
+
+
+class AgentSession:
+    def __init__(self, manager_factory=InstanceManager, model_factory=ModelAdapter):
+        self.manager_factory = manager_factory
+        self.model_factory = model_factory
+        self.manager = None
+        self.model = None
+        self.observations = []
+        self.infos = []
+        self.records = []
+        self.faults = {}
+        self.events = deque(maxlen=150)
+        self.actions = load_manifest()[0]
+        self.inference_ms = self.game_ms = 0.0
+        self.policy = ""
+        self.device = ""
+        self.started = 0.0
+        self.total_steps = 0
+        self.rng = None
+
+    def _event(self, message):
+        self.events.append(f"{time.strftime('%H:%M:%S')}  {message}")
+
+    def start(self, config, *, policy="model", device="auto", checkpoint=None, seed=123,
+              factory="cdda_agent:create_model"):
+        if self.manager is not None:
+            raise RuntimeError("Session already started")
+        if policy not in ("model", "random"):
+            raise ValueError("Invalid policy")
+        self.faults.clear()
+        self.events.clear()
+        self.total_steps = 0
+        self.inference_ms = self.game_ms = 0.0
+        self.rng = np.random.default_rng(seed)
+        self.policy = policy
+        # Load the model before launching games; avoid spending their lease on imports.
+        self.model = self.model_factory(factory, len(self.actions), device, checkpoint, seed) if policy == "model" else None
+        self.device = str(self.model.device) if self.model is not None else "random"
+        manager = self.manager_factory(config)
+        self.manager = manager
+        try:
+            manager.start()
+            env = manager.vector_env
+            if env.action_space.n != len(self.actions):
+                raise ValueError("Action manifest mismatch")
+            n = env.num_envs
+            self.observations = [None] * n
+            self.infos = [None] * n
+            self.records = [dict(steps=0, episodes=0, total_reward=0.0) for _ in range(n)]
+            batch, infos = env.reset()
+            if batch.shape != (n,) + SHAPE or batch.dtype != np.uint8 or len(infos) != n:
+                raise ValueError("Invalid initial batch")
+            for i in range(n):
+                self._initial(i, batch[i], infos[i])
+            self.started = time.monotonic()
+            self._event(f"Запущено экземпляров: {n}; режим: {self.device}")
+        except BaseException:
+            self.close()
+            raise
+
+    def _initial(self, i, obs, info):
+        if (obs.shape != SHAPE or obs.dtype != np.uint8 or info["step_id"] != 0
+                or info["input_source"] != "initial"
+                or not all(np.array_equal(obs[0], frame) for frame in obs[1:])):
+            raise ValueError("Invalid initial observation/FIFO")
+        self.observations[i], self.infos[i] = obs, dict(info)
+        self.records[i].update(episode_reward=0.0, reward=None, action=None,
+                               value=None, probability=None, episode_steps=0)
+        self.faults.pop(i, None)
+
+    @property
+    def ready(self):
+        return self.manager is not None and bool(self.observations) and not self.faults
+
+    def _active(self):
+        if self.manager is None:
+            raise RuntimeError("Session not started")
+        return self.manager.vector_env
+
+    def _transition(self, i, row, action, value, log_prob):
+        obs, reward, terminated, truncated, info = row
+        old, prev = self.observations[i], self.infos[i]
+        if (obs.shape != SHAPE or obs.dtype != np.uint8
+                or not np.array_equal(old[1:], obs[:-1])
+                or any(info[k] != prev[k] for k in ("instance_id", "generation_id", "episode_id", "capture_profile_id"))
+                or info["step_id"] != prev["step_id"] + 1
+                or info["input_source"] != "ai"
+                or not math.isfinite(float(reward))
+                or (terminated and truncated)):
+            raise ValueError("Invalid completed transition")
+        self.observations[i], self.infos[i] = obs, dict(info)
+        record = self.records[i]
+        record["steps"] += 1
+        record["episode_steps"] += 1
+        record["total_reward"] += float(reward)
+        record["episode_reward"] += float(reward)
+        record.update(reward=float(reward), action=int(action),
+                      value=None if value is None else float(value),
+                      probability=None if log_prob is None else math.exp(float(log_prob)))
+        self.total_steps += 1
+        if terminated or truncated:
+            record["episodes"] += 1
+            self._event(f"#{i+1}: эпизод завершён ({info.get('reason') or 'terminal'}), "
+                        f"награда {record['episode_reward']:+.3f}")
+            return True
+        return False
+
+    def step(self):
+        env = self._active()
+        if not self.ready:
+            raise RuntimeError("Recover or restart failed slots before continuing")
+        t = time.perf_counter()
+        if self.model is not None:
+            actions, values, probs = self.model.select(np.stack(self.observations))
+        else:
+            actions = self.rng.integers(env.action_space.n, size=env.num_envs)
+            values = probs = [None] * env.num_envs
+        self.inference_ms = (time.perf_counter() - t) * 1000
+        t = time.perf_counter()
+        failures = {}
+        try:
+            batch, rewards, terminated, truncated, infos = env.step(actions)
+            rows = {i: (batch[i], rewards[i], terminated[i], truncated[i], infos[i])
+                    for i in range(env.num_envs)}
+        except VectorError as exc:
+            rows, failures = exc.results, dict(exc.errors)
+        self.game_ms = (time.perf_counter() - t) * 1000
+        terminal_slots = []
+        for i, row in rows.items():
+            try:
+                if self._transition(i, row, actions[i], values[i], probs[i]):
+                    terminal_slots.append(i)
+            except Exception as exc:
+                failures[i] = exc
+        for i in terminal_slots:
+            try:
+                self._initial(i, *env.reset_at(i))
+            except Exception as exc:
+                failures[i] = exc
+        if failures:
+            for i, exc in failures.items():
+                self.faults[i] = str(exc)
+                self._event(f"#{i+1}: {type(exc).__name__}: {exc}")
+            raise VectorError(rows, failures)
+
+    def reset(self, index):
+        env = self._active()
+        if index in self.faults:
+            raise RuntimeError("Failed slot: use restart or recover")
+        try:
+            self._initial(index, *env.reset_at(index))
+            self._event(f"#{index+1}: новый эпизод")
+        except Exception as exc:
+            self.faults[index] = str(exc)
+            raise
+
+    def recover(self, index, force=False):
+        self._active()
+        try:
+            self._initial(index, *self.manager.recover_at(index, force=force))
+            self._event(f"#{index+1}: восстановлен новый экземпляр")
+        except Exception as exc:
+            self.faults[index] = str(exc)
+            raise
+
+    def window(self, index, visible):
+        self._active().call_at(index, "show_window" if visible else "hide_window")
+
+    def snapshot(self, index=0, history=9):
+        self._active()
+        rows = self.manager.snapshot()
+        for i, row in enumerate(rows):
+            info = self.infos[i]
+            if row["state"] == "recovery_required" or row["generation_id"] != info["generation_id"]:
+                self.faults.setdefault(i, row.get("failure") or "New initial observation required")
+            rec = self.records[i]
+            action = rec["action"]
+            row.update(rec, episode_id=info["episode_id"], step_id=info["step_id"],
+                       action_name="—" if action is None else self.actions[action]["name"],
+                       fault=self.faults.get(i, ""), capture_profile=info["capture_profile_id"])
+            # These are accepted agent observations, not an extra capture request.
+            row["reward_breakdown"] = dict(info.get("reward_breakdown", {}))
+        resources = dict(agent_rss_mib=None, cuda_allocated_mib=None,
+                         cuda_reserved_mib=None, cuda_used_mib=None, cuda_total_mib=None)
+        try:
+            import psutil
+            resources["agent_rss_mib"] = psutil.Process(os.getpid()).memory_info().rss / 1048576
+        except (ImportError, OSError):
+            pass
+        if self.model is not None and self.device.startswith("cuda"):
+            try:
+                cuda = self.model.torch.cuda
+                d = self.model.device
+                free, total = cuda.mem_get_info(d)
+                resources.update(cuda_allocated_mib=cuda.memory_allocated(d)/1048576,
+                                 cuda_reserved_mib=cuda.memory_reserved(d)/1048576,
+                                 cuda_used_mib=(total-free)/1048576, cuda_total_mib=total/1048576)
+            except Exception:
+                pass
+        index = max(0, min(int(index), len(rows)-1))
+        history = max(0, min(int(history), SHAPE[0]-1))
+        rgb = self.observations[index][history].transpose(1, 2, 0).copy()
+        return dict(rows=rows, selected=index, history=history, rgb=rgb,
+                    ready=self.ready, total_steps=self.total_steps,
+                    elapsed=time.monotonic()-self.started, policy=self.policy, device=self.device,
+                    inference_ms=self.inference_ms, game_ms=self.game_ms,
+                    events=list(self.events), **resources)
+
+    def close(self):
+        m, self.manager = self.manager, None
+        try:
+            if m is not None:
+                m.close()
+        finally:
+            self.model = None
+            self.observations.clear()
+            self.infos.clear()
+            self.records.clear()
+            self.faults.clear()
