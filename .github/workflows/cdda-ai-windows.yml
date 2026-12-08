@@ -67,9 +67,9 @@ jobs:
   game-smoke:
     # For a combined request, test the new binary, never the older artifact.
     needs: build
-    if: always() && github.ref == 'refs/heads/feature/ai-environment' && (contains(github.event.head_commit.message, '[ai-smoke]') || contains(github.event.head_commit.message, '[ai-model-smoke]') || contains(github.event.head_commit.message, '[ai-gui-smoke]')) && (needs.build.result == 'success' || needs.build.result == 'skipped')
+    if: always() && github.ref == 'refs/heads/feature/ai-environment' && (contains(github.event.head_commit.message, '[ai-smoke]') || contains(github.event.head_commit.message, '[ai-model-smoke]') || contains(github.event.head_commit.message, '[ai-gui-smoke]') || contains(github.event.head_commit.message, '[ai-stress]')) && (needs.build.result == 'success' || needs.build.result == 'skipped')
     runs-on: windows-2022
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
       actions: read
@@ -97,7 +97,7 @@ jobs:
       - name: Install test dependencies
         run: python -m pip install -r ai/requirements-environment.txt
       - name: Install CPU PyTorch and validate restored model
-        if: contains(github.event.head_commit.message, '[ai-model-smoke]') || contains(github.event.head_commit.message, '[ai-gui-smoke]')
+        if: contains(github.event.head_commit.message, '[ai-model-smoke]') || contains(github.event.head_commit.message, '[ai-gui-smoke]') || contains(github.event.head_commit.message, '[ai-stress]')
         shell: pwsh
         run: |
           python -m pip install torch==2.7.1 --index-url https://download.pytorch.org/whl/cpu
@@ -119,8 +119,18 @@ jobs:
           $binaryCommit = if ('${{ needs.build.result }}' -eq 'success') { $env:GITHUB_SHA } else { 'b0d3168e772376a83940b641abb872a47a3a6fb9' }
           python -u ai/tools/ci_agent_gui_smoke.py --exe "$($exe.FullName)" --output build/ai-smoke-report --binary-commit "$binaryCommit"
           exit $LASTEXITCODE
+      - name: Stress-test GUI controller with two model-driven games
+        if: contains(github.event.head_commit.message, '[ai-stress]')
+        timeout-minutes: 35
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem build/ai-install -Recurse -Filter cataclysm-tiles.exe | Select-Object -First 1
+          if (-not $exe) { throw "Compiled executable not found" }
+          $binaryCommit = if ('${{ needs.build.result }}' -eq 'success') { $env:GITHUB_SHA } else { 'b0d3168e772376a83940b641abb872a47a3a6fb9' }
+          python -u ai/tools/ci_agent_gui_smoke.py --exe "$($exe.FullName)" --output build/ai-smoke-report --binary-commit "$binaryCommit" --stress-steps 1000
+          exit $LASTEXITCODE
       - name: Run real game integration trials
-        if: "!contains(github.event.head_commit.message, '[ai-gui-smoke]')"
+        if: "!contains(github.event.head_commit.message, '[ai-gui-smoke]') && !contains(github.event.head_commit.message, '[ai-stress]')"
         shell: pwsh
         run: |
           $exe = Get-ChildItem build/ai-install -Recurse -Filter cataclysm-tiles.exe | Select-Object -First 1

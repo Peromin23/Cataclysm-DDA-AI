@@ -41,3 +41,5 @@ python ai/tools/agent_gui.py --ui-check
 ```
 
 CI marker [ai-gui-smoke] uses the existing Windows workflow and previously built EXE. It checks GUI construction, controller regressions, and actual two-instance inference/reset/restart/visibility/cleanup, with a CPU PyTorch model. This is not a full interactive GUI acceptance test. No new C++ build is necessary.
+
+Длительное испытание [ai-stress]: тот же AgentSession, 2 экземпляра, 1000 батчей (2000 завершённых переходов), CPU, скрытый ASCII, случайные веса без обучения. Проверка FIFO, идентификаторов, суммы и конечности награды, времени игры, выхода модели и неизменности весов. Записываются performance.csv, resources.jsonl каждые 25 батчей, промежуточный ci-summary.json. Не провоцируется смерть или искусственный сброс; если естественное завершение случится, контроллер должен самостоятельно получить начальный кадр нового эпизода. Отсутствие смерти не считается проверкой этой ветви. Замеры роста RSS диагностические, не доказательство отсутствия утечек. При ошибке тест останавливается, не скрывает её перезапуском. Лимит шага workflow 35 минут, всего задания 45 минут.
