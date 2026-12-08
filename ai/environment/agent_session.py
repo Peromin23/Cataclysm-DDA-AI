@@ -141,7 +141,7 @@ class AgentSession:
                 self.trainer = PPOTrainer(self.model, ppo_config, n, seed)
             self.observations = [None] * n
             self.infos = [None] * n
-            self.records = [dict(steps=0, episodes=0, crashes=0, total_reward=0.0) for _ in range(n)]
+            self.records = [dict(steps=0, episodes=0, crashes=0, total_reward=0.0, max_episode_seconds=0.0) for _ in range(n)]
             batch, infos = env.reset()
             if batch.shape != (n,) + SHAPE or batch.dtype != np.uint8 or len(infos) != n:
                 raise ValueError("Invalid initial batch")
@@ -220,6 +220,11 @@ class AgentSession:
             raise RuntimeError("No valid checkpoint")
         self._close_evaluation()
         self.trainer.discard()
+        # Rebuild Adam and AMP scaler: a failed unscale/step may leave an
+        # internal scaler stage that loading its public state_dict cannot reset.
+        self.trainer = PPOTrainer(self.model, self.trainer.config, len(self.records))
+        if self.model.device.type == "cuda":
+            self.model.torch.cuda.empty_cache()
         try:
             statistics = self.checkpoints.restore(target, self.trainer, self.rng)
             self.last_evaluated = statistics.get("last_evaluated",0)
@@ -401,6 +406,7 @@ class AgentSession:
             self.no_time_steps += int(elapsed == 0)
         self.game_seconds += elapsed
         record["episode_game_seconds"] += elapsed
+        record["max_episode_seconds"] = max(record.get("max_episode_seconds",0.0),record["episode_game_seconds"])
         if self.recorder is not None:
             try:
                 saved = self.recorder.record(i, old, row, action, self.actions[int(action)]["name"], record["episode_game_seconds"])
@@ -461,6 +467,13 @@ class AgentSession:
                     for i in range(env.num_envs)}
         except VectorError as exc:
             rows, failures = exc.results, dict(exc.errors)
+        except Exception as exc:
+            # No trustworthy completed-transition set: abandon the outstanding
+            # requests and require new initial observations before another action.
+            if self.trainer is not None:
+                self.trainer.discard()
+            self.faults.update({i:str(exc) for i in range(len(self.infos))})
+            raise
         self.game_ms = (time.perf_counter() - t) * 1000
         terminal_slots = []
         for i, row in rows.items():

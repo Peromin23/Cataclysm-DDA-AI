@@ -10,7 +10,7 @@ class EvaluationTests(unittest.TestCase):
     def test_censored_and_best(self):
         c=EvaluationConfig(steps=20)
         s=SimpleNamespace(episode_history=[dict(seconds=20),dict(seconds=30)],
-            records=[dict(episode_steps=4,episode_game_seconds=40,episodes=2,crashes=1,total_reward=-3)],
+            records=[dict(episode_steps=4,episode_game_seconds=40,max_episode_seconds=40,episodes=2,crashes=1,total_reward=-3)],
             total_steps=20,game_seconds=90)
         r=summarize(s,9,c)
         self.assertEqual(r["mean_observed_survival_seconds"],30)

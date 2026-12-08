@@ -35,3 +35,20 @@ class AutonomyTests(unittest.TestCase):
         with patch("environment.autonomy.shutil.disk_usage",return_value=SimpleNamespace(free=0)):
             with self.assertRaises(StopRequested):
                 a.guard(s,force=True)
+
+    def test_supervised_recovery_does_not_repeat_unknown_action(self):
+        from environment.agent_session import AgentSession
+        session=AgentSession()
+        session.autonomy=Autonomy(AutonomyConfig(retries=2,min_disk_mib=0,min_ram_mib=0),0,0)
+        session.trainer=SimpleNamespace(updates=0,failed=False,discard=lambda:None)
+        session.checkpoints=SimpleNamespace(directory=Path(__file__).parent)
+        session.faults={0:'uncertain transition'}
+        calls=[]
+        def recover(index,force=False):
+            calls.append((index,force))
+            session.faults.pop(index)
+        session.recover=recover
+        session.step=lambda: self.fail('must not dispatch another action during recovery')
+        self.assertEqual(session.supervised_step(),{})
+        self.assertEqual(calls,[(0,True)])
+        self.assertFalse(session.faults)

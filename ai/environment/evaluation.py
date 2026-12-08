@@ -21,19 +21,20 @@ class EvaluationConfig:
 
 def summarize(session, update, config):
     """Observed episode lengths include right-censored episodes at the budget."""
-    episodes=list(session.episode_history)
-    lengths=[e["seconds"] for e in episodes]
     unfinished=[r for r in session.records if r["episode_steps"]>0]
-    lengths.extend(r["episode_game_seconds"] for r in unfinished)
-    if not lengths:
+    completed=sum(r["episodes"] for r in session.records)
+    count=completed+len(unfinished)
+    if not count:
         raise ValueError("Evaluation returned no episodes")
-    score=sum(lengths)/len(lengths)
+    # Use cumulative time and per-slot maxima, not the bounded GUI episode log.
+    score=session.game_seconds/count
     if not math.isfinite(score):
         raise ValueError("Invalid evaluation score")
     return dict(update=update, seed=config.seed, slots=config.slots,
                 steps_per_slot=config.steps, transitions=session.total_steps,
-                mean_observed_survival_seconds=score, max_observed_survival_seconds=max(lengths),
-                completed=sum(r["episodes"] for r in session.records), censored=len(unfinished),
+                mean_observed_survival_seconds=score,
+                max_observed_survival_seconds=max(r["max_episode_seconds"] for r in session.records),
+                completed=completed, censored=len(unfinished),
                 crashes=sum(r["crashes"] for r in session.records),
                 total_reward=sum(r["total_reward"] for r in session.records),
                 game_seconds=session.game_seconds)
