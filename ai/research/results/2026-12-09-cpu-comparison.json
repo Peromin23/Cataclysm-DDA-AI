@@ -1,0 +1,27 @@
+{
+  "date": "2026-12-09",
+  "source": "ai/docs/BENCHMARK.md",
+  "source_revision": "1edc0856ec469b186103aa4ee1cdc253ac21b549",
+  "run": "https://github.com/Peromin23/Cataclysm-DDA-AI/actions/runs/48294106354",
+  "baseline": "dd15a06",
+  "optimized": "8cc635e",
+  "game": "1942aa3",
+  "device": "CPU",
+  "transitions_per_trial": 160,
+  "ppo_updates_per_trial": 1,
+  "baseline_metrics": {
+    "transitions_per_second": 3.139,
+    "ppo_seconds": 38.907,
+    "fifo_mean_ms": 2.163,
+    "peak_agent_rss_mib": 849.5
+  },
+  "optimized_metrics": {
+    "transitions_per_second": 4.623,
+    "ppo_seconds": 22.937,
+    "fifo_mean_ms": 0.694,
+    "peak_agent_rss_mib": 721.8
+  },
+  "identical_exported_rgb_hashes": 20,
+  "changed_observations": 91,
+  "limitations": "Transcribed historical result; both trials completed, comparison parser failed on case-sensitive action keys. Not a qualification of the final release, CUDA or long-term learning."
+}

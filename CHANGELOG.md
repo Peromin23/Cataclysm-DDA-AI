@@ -1,0 +1,24 @@
+# Changelog
+
+Dates UTC. Experimental releases; game, agent and installer versions are independent.
+
+## Unreleased
+- Repository landing page in English and Russian; indexed documentation, permanent benchmark summary and contributor/security guidance.
+- Release notes and pre-publication qualification improvements are tracked in the source history.
+
+## [0.2.2](https://github.com/Peromin23/Cataclysm-DDA-AI/releases/tag/ai-v0.2.2) — 2026-12-09
+- Game 0.1.1, agent 0.2.2, installer 1.1.4.
+- Recurrent model with previous-action input, optional trainable memory, human gameplay demonstrations and BC, experiment queue and model/resource management.
+- PPO/FIFO performance improvements, direct SDL capture and bounded polling, compressed event/demo archives, Studio operator-interface improvements.
+- Exact-release quick tests passed; clean-install qualification failed on console encoding. See [status](ai/docs/STATUS.md).
+
+## [0.2.1](https://github.com/Peromin23/Cataclysm-DDA-AI/releases/tag/ai-v0.2.1) — 2026-12-09
+- Game 0.1.0 reused; agent 0.2.1, installer 1.1.1.
+- Explicit AGPL-3.0-only licensing and notices for independent Python and project-distributed weights.
+
+## [0.2.0](https://github.com/Peromin23/Cataclysm-DDA-AI/releases/tag/ai-v0.2.0) — 2026-12-09
+- Human-readable versioned game and agent archives, separate installer version and manifest.
+- Legacy setup requires a one-time installer upgrade.
+
+## Legacy technical package
+- [Initial installer package](https://github.com/Peromin23/Cataclysm-DDA-AI/releases/tag/ai-package-768927ea676496371b58ff75b43a8b88c00e6d3c). Retain for compatibility; prefer versioned releases.
