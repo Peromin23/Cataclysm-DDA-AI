@@ -1,13 +1,11 @@
 """Unified desktop GUI for inference and explicitly selected PPO training."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
 import sys
 import time
 import threading
-from queue import SimpleQueue, Empty
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
@@ -15,7 +13,10 @@ from PIL import Image, ImageTk
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from environment.agent_session import AgentSession
-from environment.safe_io import DataRootLease
+from environment.safe_io import DataRootLease, read_json, atomic_json
+from studio_runtime import Controller, Latest, ReadTasks
+from studio_widgets import GroupedNotebook, scroll_form, update_rows
+from studio_settings import load_settings, save_settings, forecast
 from environment.ppo import PPOConfig
 from environment.autonomy import AutonomyConfig, StopRequested
 from environment.replay import load_replay
@@ -44,10 +45,11 @@ def main():
     root.geometry("1320x880")
     root.minsize(1000, 680)
     session = AgentSession()
-    worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="agent-controller")
-    pending = None
-    kind = ""
-    active = running = stopping = closing = False
+    controller=Controller()
+    readers=ReadTasks()
+    activity=None
+    controls_key=None
+    preview_key=None
     last_snapshot = None
     last_sample = 0.0
     graph_points = []
@@ -55,11 +57,11 @@ def main():
     previous = None
     photo = None
     manual_wait_frame=False
-    run_cancel=threading.Event()
+    run_cancel=controller.run_cancel
     bc_cancel=threading.Event()
-    bc_progress=SimpleQueue()
+    bc_progress=Latest()
     queue_cancel=threading.Event()
-    queue_progress=SimpleQueue()
+    queue_progress=Latest()
 
     config = tk.StringVar(value=args.config)
     exe = tk.StringVar()
@@ -83,7 +85,9 @@ def main():
 
     def read_config(path, initial=False):
         nonlocal data
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        data = read_json(path)
+        if not isinstance(data,dict):
+            raise ValueError('Конфигурация должна быть JSON-объектом')
         exe.set(str(data.get("executable", "cataclysm-tiles.exe")))
         count.set(str(data.get("instance_count", 4)))
         port.set(str(data.get("base_port", 15001)))
@@ -143,6 +147,12 @@ def main():
         buttons[name] = b
 
     ttk.Label(root, textvariable=metrics, padding=(12, 4)).pack(fill="x")
+    state_text=tk.StringVar(value="Готов")
+    ttk.Label(controls,textvariable=state_text,padding=(10,0)).pack(side="right")
+    phase_text=tk.StringVar(value="")
+    ttk.Label(root,textvariable=phase_text,padding=(12,2)).pack(fill="x")
+    phase_bar=ttk.Progressbar(root,mode="determinate",maximum=1,value=0)
+    phase_bar.pack(fill="x",padx=12,pady=2)
     tabs = ttk.Notebook(root)
     tabs.pack(fill="both", expand=True, padx=8, pady=4)
     instances = ttk.Frame(tabs)
@@ -378,11 +388,8 @@ def main():
         return "—" if x is None else f"{x:.{digits}f}"
 
     def submit(name, fn, *a, **kw):
-        nonlocal pending, kind
-        if pending is not None or (closing and name!="close"):
+        if not controller.submit(name,fn,*a,**kw):
             return False
-        kind = name
-        pending = worker.submit(fn, *a, **kw)
         refresh_buttons()
         return True
 
@@ -393,10 +400,10 @@ def main():
                     memory_dimension=int(model_vars["memory_dimension"].get()),memory_read_heads=int(model_vars["memory_read_heads"].get()))
 
     def start():
-        if pending is not None or active or stopping or closing:
+        if controller.pending is not None or controller.active or controller.stopping or controller.closing:
             return
         try:
-            cfg = json.loads(Path(config.get()).read_text(encoding="utf-8"))
+            cfg = read_json(config.get())
             cfg.update(executable=exe.get(), instance_count=int(count.get()), base_port=int(port.get()),
                        frame_source=source.get(), offscreen=hidden.get(), keep_worlds=keep.get())
             if policy.get()=="manual":
@@ -426,13 +433,14 @@ def main():
                    autonomy_options={k:type(v)(auto_vars[k].get()) for k,v in auto_defaults.items()},
                    replay_options={k:type(v)(replay_vars[k].get()) for k,v in replay_defaults.items()},
                    evaluation_options={k:int(eval_vars[k].get()) for k in eval_defaults},
-                   history_path=panels.history_path,demonstration_paths=list(demos.table.selection()))
+                   history_path=panels.history_path,demonstration_paths=list(demos.table.selection()),
+                   progress=controller.progress.put,stop_event=controller.stop_event)
         except Exception as exc:
             status.set(str(exc))
 
     def manual_action(action):
         nonlocal manual_wait_frame
-        if active and policy.get()=="manual" and not stopping and not manual_wait_frame and (last_snapshot or {}).get("ready"):
+        if controller.active and policy.get()=="manual" and not controller.stopping and not manual_wait_frame and (last_snapshot or {}).get("ready"):
             if submit("manual_step",session.manual_step,action):
                 manual_wait_frame=True
                 demos.manual_ready=False
@@ -448,7 +456,7 @@ def main():
         demos.train_text.set("Остановка после текущего обучающего сегмента…")
 
     def begin_bc():
-        if active or pending is not None or stopping or closing:
+        if controller.active or controller.pending is not None or controller.stopping or controller.closing:
             return
         try:
             req=demos.training_request(int(seed.get()))
@@ -468,7 +476,7 @@ def main():
                     lambda:library.queue.protected_demos())
 
     def experiment_settings():
-        cfg=json.loads(Path(config.get()).read_text(encoding='utf-8'))
+        cfg=read_json(config.get())
         cfg.update(executable=exe.get(),instance_count=int(count.get()),base_port=int(port.get()),frame_source=source.get(),offscreen=hidden.get(),keep_worlds=False)
         if hidden.get():cfg['fixed_layout']=True
         cfg={k:str(v) if isinstance(v,Path) else v for k,v in load_config(cfg).items()}
@@ -477,7 +485,9 @@ def main():
         return dict(config=cfg,device=device.get(),checkpoint=weights.get().strip() or None,seed=int(seed.get()),
                     inference_options=dict(cache=model_vars['cache'].get(),deduplicate=model_vars['deduplicate'].get(),precision=model_vars['precision'].get(),max_frames=int(model_vars['microbatch'].get()),model_options=model_options()),
                     training_options=train_opts,history_path=str(panels.history_path),demonstration_paths=list(demos.table.selection()),
-                    checkpoint_keep=int(checkpoint_keep.get()),checkpoint_interval=int(checkpoint_interval.get()))
+                    checkpoint_keep=int(checkpoint_keep.get()),checkpoint_interval=int(checkpoint_interval.get()),
+                    autonomy_options={k:type(v)(auto_vars[k].get()) for k,v in auto_defaults.items()},
+                    replay_options={k:type(v)(replay_vars[k].get()) for k,v in replay_defaults.items()})
 
     def apply_model(info,resume=False):
         meta=info.get('metadata')
@@ -519,7 +529,7 @@ def main():
         library.model_text.set(json.dumps(info,ensure_ascii=False,default=str)[:2500])
 
     def run_queue():
-        if not active and pending is None and not closing:
+        if not controller.active and controller.pending is None and not controller.closing:
             if library.queue.error:
                 library.job_text.set(library.queue.error)
                 return
@@ -532,43 +542,36 @@ def main():
                          lambda:[weights.get(),resume_path.get(),demos.resume_path.get()],run_queue,queue_cancel.set)
 
     def step():
-        if active and policy.get()!="manual" and not stopping and not running and pending is None and (last_snapshot or {}).get("ready"):
+        if controller.active and policy.get()!="manual" and not controller.stopping and not controller.running and controller.pending is None and (last_snapshot or {}).get("ready"):
             status.set("Выполняется один батч")
             submit("step", session.supervised_step)
 
     def run_pause():
-        nonlocal running
-        if active and policy.get()!="manual" and not stopping and (running or (last_snapshot or {}).get("ready")):
-            running = not running
-            if running:
-                run_cancel.clear()
+        if controller.active and policy.get()!="manual" and not controller.stopping and (controller.running or (last_snapshot or {}).get("ready")):
+            if controller.running:
+                controller.pause()
             else:
-                run_cancel.set()
-            status.set("Автоматический выбор действий" if running else "Пауза после текущего батча")
+                controller.resume()
+            status.set("Автоматический выбор действий" if controller.running else "Пауза после текущего батча")
 
     def operate(name, fn, *a, **kw):
-        nonlocal running
-        if not active or stopping:
+        if not controller.active or controller.stopping:
             return
-        running = False
-        run_cancel.set()
+        controller.pause()
         if submit(name, fn, *a, **kw):
             status.set(name + "…")
         else:
             status.set("Дождись завершения текущего батча")
 
     def stop():
-        nonlocal running, stopping
-        if pending is not None and kind=="queue":
+        if controller.pending is not None and controller.kind=="queue":
             queue_cancel.set()
             return
-        if pending is not None and kind=="bc":
+        if controller.pending is not None and controller.kind=="bc":
             cancel_bc()
             return
-        if active or pending is not None:
-            running = False
-            run_cancel.set()
-            stopping = True
+        if controller.active or controller.pending is not None:
+            controller.stop()
             status.set("Остановка после текущей операции…")
 
     def draw(s):
@@ -670,6 +673,8 @@ def main():
         graph_points.clear()
         panels.clear()
         train_progress.configure(value=0)
+        phase_bar.configure(maximum=1,value=0)
+        phase_text.set("Сессия остановлена")
         train_status.set("Сессия остановлена")
         for iid in table.get_children():
             table.delete(iid)
@@ -683,81 +688,99 @@ def main():
         log.configure(state="disabled")
 
     def refresh_buttons():
-        busy = pending is not None
+        nonlocal controls_key
+        busy = controller.busy
         ready = bool((last_snapshot or {}).get("ready"))
         manual=policy.get()=="manual"
         recording=bool(((last_snapshot or {}).get("demonstration") or {}).get("recording"))
-        library.controls(not active and not busy and not stopping and not closing,busy and kind=="queue")
-        demos.update_controls(active and manual and ready and not busy and not stopping and not manual_wait_frame,
-                              recording,not active and not busy and not stopping and not closing,busy and kind=="bc")
+        phase=controller.phase(ready,activity).value
+        if state_text.get()!=phase:state_text.set(phase)
+        rows=(last_snapshot or {}).get("rows",[])
+        fault=bool(rows and rows[min(selected(),len(rows)-1)].get("fault"))
+        failed=bool(((last_snapshot or {}).get("training") or {}).get("failed"))
+        key=(busy,controller.kind,controller.active,controller.running,controller.stopping,controller.closing,ready,manual,recording,manual_wait_frame,model_vars["memory_enabled"].get(),policy.get(),fault,failed)
+        if controls_key==key:return
+        controls_key=key
+        library.controls(not controller.active and not busy and not controller.stopping and not controller.closing,busy and controller.kind=="queue")
+        demos.update_controls(controller.active and manual and ready and not busy and not controller.stopping and not manual_wait_frame,
+                              recording,not controller.active and not busy and not controller.stopping and not controller.closing,busy and controller.kind=="bc")
         for w, normal in settings_widgets:
-            w.configure(state="disabled" if active or busy or stopping else normal)
+            w.configure(state="disabled" if controller.active or busy or controller.stopping else normal)
         for w in bank_widgets:
-            w.configure(state="readonly" if model_vars["memory_enabled"].get() and not (active or busy or stopping) else "disabled")
+            w.configure(state="readonly" if model_vars["memory_enabled"].get() and not (controller.active or busy or controller.stopping) else "disabled")
+        permissions=controller.permissions(ready,manual,fault)
         for key,b in buttons.items():
-            enabled = ((key == "start" and not active and not busy and not stopping)
-                       or (key == "stop" and (active or busy) and not stopping)
-                       or (key == "run" and active and not manual and (ready or running) and not stopping)
-                       or (key == "step" and active and not manual and ready and not running and not busy and not stopping)
-                       or (key in ("reset","recover","restart","show","hide") and active and not stopping and not busy))
-            b.configure(state="normal" if enabled else "disabled")
-        buttons["run"].configure(text="Пауза" if running else "Запустить агента")
-        save_button.configure(state="normal" if active and not busy and not stopping and policy.get()=="training" and not ((last_snapshot or {}).get("training") or {}).get("failed") else "disabled")
-        rollback_button.configure(state="normal" if active and not busy and not stopping and policy.get()=="training" else "disabled")
-        export_button.configure(state="normal" if active and not busy and not stopping and policy.get() in ("model","training") and not ((last_snapshot or {}).get("training") or {}).get("failed") else "disabled")
+            b.configure(state="normal" if permissions.get(key,False) else "disabled")
+        buttons["run"].configure(text="Пауза" if controller.running else "Запустить агента")
+        save_button.configure(state="normal" if controller.active and not busy and not controller.stopping and policy.get()=="training" and not ((last_snapshot or {}).get("training") or {}).get("failed") else "disabled")
+        rollback_button.configure(state="normal" if controller.active and not busy and not controller.stopping and policy.get()=="training" else "disabled")
+        export_button.configure(state="normal" if controller.active and not busy and not controller.stopping and policy.get() in ("model","training") and not ((last_snapshot or {}).get("training") or {}).get("failed") else "disabled")
+
+    def show_activity(event):
+        phase=event["phase"]
+        if phase=="ppo":
+            phase_bar.configure(maximum=max(1,event["samples_total"]),value=event["samples"])
+            phase_text.set(f"PPO #{event['update']} | эпоха {event['epoch']}/{event['epochs']} | переходов обработано {event['samples']}/{event['samples_total']} | minibatch {event['minibatches']}")
+        elif phase=="evaluation":
+            phase_bar.configure(maximum=max(1,event["target"]),value=event["steps"])
+            phase_text.set(f"Оценка PPO #{event['update']}: {event['steps']}/{event['target']}")
+        else:
+            phase_bar.configure(maximum=1,value=0)
+            phase_text.set({"model":"Загрузка модели","launch":"Запуск процессов","worlds":"Генерация миров","prepare":"Подготовка сессии","checkpoint":"Сохранение контрольной точки","closing":"Закрытие игр","ready":"Готов к работе","rollout":"Сбор переходов"}.get(phase,phase))
 
     def tick():
-        nonlocal pending, active, running, stopping, last_sample, manual_wait_frame
-        while True:
-            try:
-                library.show_progress(queue_progress.get_nowait())
-            except Empty:
-                break
-        while True:
-            try:
-                demos.show_progress(bc_progress.get_nowait())
-            except Empty:
-                break
-        if pending is not None and pending.done():
-            f, pending = pending, None
+        nonlocal last_sample, manual_wait_frame, activity
+        readers.poll()
+        event=queue_progress.take()
+        if event is not None:library.show_progress(event)
+        event=bc_progress.take()
+        if event is not None:demos.show_progress(event)
+        event=controller.progress.take()
+        if event is not None:
+            activity=event["phase"]
+            show_activity(event)
+        f=controller.completed()
+        if f is not None:
             try:
                 result = f.result()
-                if kind == "start":
-                    active = True
+                if controller.kind == "start":
+                    activity=None
+                    controller.active = True
                     if policy.get()=="manual":
                         tabs.select(demos.tab)
                         status.set("Ручная игра: щёлкни по кадру на вкладке «Демонстрации».")
                     else:
                         status.set("Готово. Запусти агента или выполни один шаг.")
-                elif kind=="queue":
+                elif controller.kind=="queue":
                     library.refresh_jobs();library.refresh_models();status.set("Очередь завершена")
-                elif kind in ("model_info","model_resume"):
-                    apply_model(result,resume=kind=="model_resume")
-                elif kind in ("demo_import","demo_export","demo_annotate","demo_delete"):
+                elif controller.kind in ("model_info","model_resume"):
+                    apply_model(result,resume=controller.kind=="model_resume")
+                elif controller.kind in ("demo_import","demo_export","demo_annotate","demo_delete"):
                     demos.refresh();status.set("Операция с демонстрациями завершена")
-                elif kind in ("model_import","resource_cleanup","resource_delete"):
+                elif controller.kind in ("model_import","resource_cleanup","resource_delete"):
                     library.refresh_models();library.refresh_resources();status.set("Операция завершена")
-                elif kind=="bc":
+                elif controller.kind=="bc":
                     demos.train_text.set("Готово: "+result["weights"]+f" | эпоха {result['selected_epoch']}")
                     weights.set(result["weights"])
                     demos.resume_path.set("")
                     status.set("BC завершено; веса выбраны для следующего запуска")
-                elif kind=="manual_step":
+                elif controller.kind=="manual_step":
                     last_sample=0
-                elif kind == "close":
-                    active = stopping = False
+                elif controller.kind == "close":
+                    activity=None
+                    controller.active = controller.stopping = False
                     clear()
                     status.set("Остановлено")
-                    if library.auto.get() and not closing:
+                    if library.auto.get() and not controller.closing:
                         library.clean(automatic=True)
-                elif kind == "sample":
+                elif controller.kind == "sample":
                     draw(result)
-                    if not result["ready"] and not (running and ((result.get("training") or {}).get("autonomy") or {}).get("enabled")):
-                        running = False
-                        if not stopping:
+                    if not result["ready"] and not (controller.running and ((result.get("training") or {}).get("autonomy") or {}).get("enabled")):
+                        controller.running = False
+                        if not controller.stopping:
                             status.set("Требуется восстановление одного из экземпляров")
-                elif kind not in ("step","run_slice"):
-                    status.set(kind + ": завершено")
+                elif controller.kind not in ("step","run_slice"):
+                    status.set(controller.kind + ": завершено")
                     if policy.get()=="manual":
                         manual_wait_frame=True
                         demos.refresh()
@@ -765,38 +788,43 @@ def main():
             except BCCancelled as exc:
                 demos.train_text.set(str(exc))
             except StopRequested as exc:
-                running = False
-                stopping = active
+                controller.pause()
+                controller.stopping = controller.active
+                activity=None
                 status.set(str(exc))
                 last_sample = 0
             except Exception as exc:
-                running = False
-                status.set(f"{kind}: {type(exc).__name__}: {exc}")
-                if kind=="bc":
+                controller.pause()
+                activity=None
+                status.set(f"{controller.kind}: {type(exc).__name__}: {exc}")
+                if controller.kind=="bc":
                     demos.train_text.set(str(exc))
-                if kind=="manual_step":
+                if controller.kind=="manual_step":
                     manual_wait_frame=True
-                if kind == "start":
-                    active = False
-                if kind == "close":
-                    active = stopping = False
+                if controller.kind == "start":
+                    controller.active = False
+                    controller.stopping = False
+                if controller.kind == "close":
+                    controller.active = controller.stopping = False
                     clear()
                 last_sample = 0
-        if pending is None:
-            if stopping or closing:
-                if active:
+        if controller.pending is None:
+            if controller.stopping or controller.closing:
+                if controller.active:
                     submit("close", session.stop)
                 else:
-                    stopping = False
-                    if closing:
-                        worker.shutdown(wait=False)
+                    controller.stopping = False
+                    if controller.closing:
+                        controller.shutdown()
+                        readers.close()
                         root.destroy()
                         return
-            elif active:
+            elif controller.active:
                 if last_snapshot is None or manual_wait_frame or time.monotonic()-last_sample >= .35:
                     submit("sample", session.snapshot, selected(), 9 if policy.get()=="manual" else history.get(),
-                           include_frame=preview_enabled.get() or policy.get()=="manual")
-                elif running:
+                           include_frame=(preview_enabled.get() and tabs.select()==str(instances)) or policy.get()=="manual",
+                           include_memory=tabs.select()==str(panels.memory_tab))
+                elif controller.running:
                     submit("run_slice", session.run_slice, run_cancel)
         refresh_buttons()
         root.after(30, tick)
@@ -812,8 +840,7 @@ def main():
     button("stop","Остановить всё",stop)
 
     def shutdown():
-        nonlocal closing
-        closing = True
+        controller.closing = True
         stop()
         refresh_buttons()
 
@@ -836,7 +863,8 @@ def main():
         if errors:raise RuntimeError("GUI smoke: "+"; ".join(errors))
         root.update_idletasks()
         root.update()
-        worker.shutdown(wait=True)
+        controller.worker.shutdown(wait=True)
+        readers.close()
         root.destroy()
         print("GUI construction passed")
         return
