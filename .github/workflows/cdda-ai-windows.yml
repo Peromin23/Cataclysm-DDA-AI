@@ -49,6 +49,19 @@ jobs:
           exit $LASTEXITCODE
       - name: Build
         run: cmake --build --preset windows-tiles-sounds-x64-msvc --config Release --target cataclysm-tiles --parallel 2
+      - name: Verify direct SDL capture against reference readback
+        if: contains(github.event.head_commit.message, '[ai-performance]')
+        shell: pwsh
+        run: |
+          $cache = Get-Content out/build/windows-tiles-sounds-x64-msvc/CMakeCache.txt
+          $installed = (($cache | Where-Object { $_ -match '^VCPKG_INSTALLED_DIR:[^=]+=' } | Select-Object -First 1) -split '=',2)[1]
+          if (-not $installed) { $installed = Join-Path (Get-Location) 'out/build/windows-tiles-sounds-x64-msvc/vcpkg_installed' }
+          cmake -S ai/tests -B build/capture-fixture -G "Visual Studio 17 2022" -A x64 -DFRAME_CAPTURE_TEST=ON "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_MANIFEST_MODE=OFF "-DVCPKG_INSTALLED_DIR=$installed" -DVCPKG_TARGET_TRIPLET=x64-windows-static '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded$<$<CONFIG:Debug>:Debug>'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build/capture-fixture --config Release --target test_frame_capture --parallel 2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir build/capture-fixture -C Release -R frame_capture_sdl --output-on-failure
+          exit $LASTEXITCODE
       - name: Install
         id: install
         run: cmake --install out/build/windows-tiles-sounds-x64-msvc --config Release
