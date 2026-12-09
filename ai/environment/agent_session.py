@@ -14,6 +14,7 @@ import numpy as np
 
 from .env import load_manifest
 from .frame_buffer import SHAPE, initial_history, consecutive_history
+from .memory_budget import estimate_memory, check_memory
 from .instance_manager import InstanceManager, InstanceLost, ROOT
 from .model_adapter import ModelAdapter
 from .ppo import PPOConfig, PPOTrainer
@@ -59,6 +60,7 @@ class AgentSession:
         self.trainer = None
         self.checkpoints = None
         self.checkpoint_error = ""
+        self.memory_budget = None
         self.checkpoint_interval = 1
         self.autonomy = None
         self.recorder = None
@@ -137,6 +139,7 @@ class AgentSession:
             raise ValueError("Invalid checkpoint interval")
         self.checkpoint_interval = checkpoint_interval
         ppo_config = PPOConfig(**(training_options or {})) if policy == "training" else None
+        self.memory_budget = None
         # Load the model before launching games; avoid spending their lease on imports.
         self.model = self.model_factory(factory, len(self.actions), device, checkpoint, seed, **(inference_options or {})) if policy in ("model", "training") else None
         self.device = str(self.model.device) if self.model is not None else policy
@@ -156,6 +159,18 @@ class AgentSession:
             if not math.isfinite(self.crash_penalty) or self.crash_penalty > 0:
                 raise ValueError("Invalid crash penalty")
             self.last_transitions = {}
+            if ppo_config is not None and isinstance(manager, InstanceManager):
+                replay = replay_options or {}
+                frames = replay.get("frames",32) if replay.get("enabled",True) else 0
+                if type(frames) is not int or not 0<=frames<=256:
+                    raise ValueError("Invalid replay frame count")
+                self.memory_budget = check_memory(
+                    estimate_memory(len(manager.slots),ppo_config,self.model,frames),
+                    AutonomyConfig(**(autonomy_options or {})).min_ram_mib)
+                b = self.memory_budget
+                self._event(f"RAM: прогноз буферов PPO {b['typical_bytes']/1048576:.0f} МиБ; верхняя оценка {b['upper_buffer_bytes']/1048576:.0f} МиБ")
+                if b["available_bytes"] is not None and b["upper_buffer_bytes"]+b["reserve_bytes"]>b["available_bytes"]:
+                    self._event("RAM: короткие эпизоды могут превысить бюджет; снизьте horizon/число игр")
             if isinstance(manager, InstanceManager):
                 manager.lazy_history = True
             manager.start()
@@ -473,6 +488,14 @@ class AgentSession:
         a.guard(self, force=True)
         return {}
 
+    def run_slice(self, cancel, seconds=.25):
+        """Continuous worker-side batches, interruptible at safe boundaries."""
+        deadline = time.monotonic()+seconds
+        while not cancel.is_set():
+            self.supervised_step()
+            if time.monotonic() >= deadline:
+                break
+
     def stop(self):
         # GUI stop is distinct from startup-error cleanup.
         try:
@@ -748,7 +771,7 @@ class AgentSession:
     def window(self, index, visible):
         self._active().call_at(index, "show_window" if visible else "hide_window")
 
-    def snapshot(self, index=0, history=9):
+    def snapshot(self, index=0, history=9, include_frame=True):
         self._active()
         rows = self.manager.snapshot()
         for i, row in enumerate(rows):
@@ -783,7 +806,7 @@ class AgentSession:
                 pass
         index = max(0, min(int(index), len(rows)-1))
         history = max(0, min(int(history), SHAPE[0]-1))
-        rgb = self.observations[index][history].transpose(1, 2, 0).copy()
+        rgb = self.observations[index][history].transpose(1, 2, 0).copy() if include_frame else None
         mem=None
         summary=None
         if getattr(self.model,"bank_enabled",False):
@@ -795,7 +818,7 @@ class AgentSession:
         return dict(demonstration=dict(recording=self.demo_root is not None,steps=self.demo_count,path=self.demo_last_path,error=self.demo_error),
                     memory=mem,memory_enabled=getattr(self.model,"bank_enabled",False),
                     history_run=None if self.history_log is None else self.history_log.id,history_error=self.history_error,rows=rows, selected=index, history=history, rgb=rgb,
-                    ready=self.ready, total_steps=self.total_steps,
+                    ready=self.ready, total_steps=self.total_steps, memory_budget=self.memory_budget,
                     elapsed=time.monotonic()-self.started, policy=self.policy, device=self.device,
                     inference_ms=self.inference_ms, game_ms=self.game_ms,
                     events=list(self.events),
