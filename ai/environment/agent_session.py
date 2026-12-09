@@ -188,6 +188,8 @@ class AgentSession:
             for i in range(n):
                 self._initial(i, batch[i], infos[i])
             self.model_card_metadata["capture_profiles"]=sorted(set(x["capture_profile_id"] for x in self.infos))
+            self.model_card_metadata["frame_source"]=cfg.get("frame_source")
+            self.model_card_metadata["action_input"]="previous-action-residual-v1" if getattr(self.model,"action_input",False) else None
             if self.trainer is not None:
                 options = inference_options or {}
                 metadata = dict(factory=factory, architecture=architecture(factory, options.get("model_options")),
@@ -232,7 +234,9 @@ class AgentSession:
                                   rewards=rewards,seed=seed,slots=n,manifest_hash=load_manifest()[2],
                                   capture_profiles=sorted(set(x["capture_profile_id"] for x in self.infos)),
                                   environment={k:cfg.get(k) for k in ("frame_source","seed_mode","seed","offscreen","fixed_layout","character_config","keep_worlds")},
-                                  resume=str(resume) if resume else None,weights=str(checkpoint) if checkpoint else None)
+                                  resume=str(resume) if resume else None,weights=str(checkpoint) if checkpoint else None,
+                                  action_input=self.model_card_metadata["action_input"],
+                                  expert_dataset=self.checkpoints.metadata.get("expert_dataset",[]) if self.checkpoints else [])
                     self.history_log=RunHistory(history_path,policy,metadata,self.total_steps)
                     self._history_sample(force=True)
                 except Exception as exc:

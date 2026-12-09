@@ -89,6 +89,7 @@ class OptimizerTests(unittest.TestCase):
         model=CDDAAgent(num_actions=2,cnn_feature_size=4,gru_hidden_size=4,
                         memory_enabled=True,memory_slots=8,memory_dimension=4,memory_read_heads=2)
         model.cnn=torch.nn.Sequential(torch.nn.Flatten(),torch.nn.Linear(4,4))
+        with torch.no_grad():model.action_projection.weight.fill_(.02)
         adapter=SimpleNamespace(torch=torch,model=model,device=torch.device("cpu"),
                                 precision="fp32",clear_cache=lambda:None,recurrent=True,bank_enabled=True)
         snapshots={}
@@ -108,10 +109,12 @@ class OptimizerTests(unittest.TestCase):
                 a,b=info(step),info(step+1)
                 a["instance_id"]=b["instance_id"]=str(slot)
                 before,bank_before=(t.detach().numpy()[:,0].copy() for t in h)
+                a["previous_action"]=(step-1)%2 if step else -1
+                b["previous_action"]=step%2
                 with torch.no_grad():
-                    logits,v,h=model.forward_step(torch.from_numpy(x[-1:]).float()/255,h)
+                    logits,v,h=model.forward_step(torch.from_numpy(x[-1:]).float()/255,h,torch.tensor([a["previous_action"]]))
                     lp=torch.distributions.Categorical(logits=logits).log_prob(torch.tensor([step%2]))
-                    _,nv,_=model.forward_step(torch.from_numpy(y[-1:]).float()/255,h)
+                    _,nv,_=model.forward_step(torch.from_numpy(y[-1:]).float()/255,h,torch.tensor([b["previous_action"]]))
                 states[slot]=h
                 after,bank_after=(t.detach().numpy()[:,0].copy() for t in h)
                 snapshots[(str(slot),1,step)]=(before,after,bank_before,bank_after)
@@ -133,7 +136,7 @@ class OptimizerTests(unittest.TestCase):
                 for ix in batch:
                     self.assertIsNotNone(rows[ix[0]].bank_before)
                     logits,values=trainer._recurrent_forward([rows[i].window for i in ix],
-                        rows[ix[0]].hidden_before,rows[ix[0]].bank_before)
+                        rows[ix[0]].hidden_before,rows[ix[0]].bank_before,[rows[i].previous_action for i in ix])
                     logp=torch.distributions.Categorical(logits=logits).log_prob(
                         torch.tensor([rows[i].action for i in ix]))
                     np.testing.assert_allclose(logp.numpy(),[rows[i].log_prob for i in ix],atol=1e-5)

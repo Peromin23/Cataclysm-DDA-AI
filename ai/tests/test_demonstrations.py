@@ -83,6 +83,33 @@ class DemoTests(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec("torch"),"optional torch")
 class BCTests(unittest.TestCase):
+    def test_auxiliary_bc_with_ppo(self):
+        import torch
+        from environment.model_adapter import ModelAdapter
+        from environment.ppo import PPOTrainer,PPOConfig
+        with tempfile.TemporaryDirectory() as tmp:
+            demo=recording(tmp,n=2)
+            count=len(load_manifest()[0])
+            adapter=ModelAdapter("cdda_agent:create_model",count,"cpu",model_options=dict(cnn_feature_size=8,gru_hidden_size=8))
+            adapter.model.cnn=torch.nn.Sequential(torch.nn.AdaptiveAvgPool2d((1,1)),torch.nn.Flatten(),torch.nn.Linear(3,8))
+            trainer=PPOTrainer(adapter,PPOConfig(horizon=2,epochs=1,minibatch=2,sequence_length=2,bc_coef=.2),1)
+            signature=trainer.configure_expert([demo],["p"])
+            self.assertEqual(len(signature),1)
+            self.assertEqual(len(signature[0]["sha256"]),64)
+            x=np.zeros((10,)+FRAME_SHAPE,np.uint8)
+            for i in range(2):
+                a,b=info(i),info(i+1)
+                a["previous_action"]=i-1
+                b["previous_action"]=i
+                logits,v=adapter.predict(x[None],[a])
+                lp=torch.distributions.Categorical(logits=logits).log_prob(torch.tensor([i]))
+                y=np.concatenate((x[1:],np.full((1,)+FRAME_SHAPE,i+1,np.uint8)))
+                trainer.record(0,x,a,(y,.25,i==1,False,b),i,float(v.item()),float(lp.item()))
+                x=y
+            result=trainer.update()
+            self.assertGreater(result["bc_loss"],0)
+            self.assertEqual(trainer.trained_steps,2)
+
     def test_epoch_resume(self):
         from threading import Event
         with tempfile.TemporaryDirectory() as tmp:

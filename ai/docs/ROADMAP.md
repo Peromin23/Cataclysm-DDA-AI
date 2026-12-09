@@ -38,3 +38,7 @@
 Документы: [архитектура](ARCHITECTURE.md), [кадры](FRAME_CAPTURE.md), [модель](MODEL_VARIANTS.md), [награды](REWARDS.md), [PPO](PPO_DESIGN.md), [обучение](TRAINING.md), [benchmark](BENCHMARK.md).
 
 Диагностика: вкладка «Память» (occupancy/read/write/gates, residual и градиент), история SQLite (sessions/samples/episodes/events, сравнение до 4 сессий) и `ai/tools/memory_probe.py` (supervised feature recall, не PPO). Реальные показатели полезной памяти ещё не получены. [Проект человеческого обучения](HUMAN_TRAINING.md).
+
+## Следующий пакет возможностей (реализовано)
+
+Предыдущее принятое действие подаётся в GRU через embedding 32 + нулевую начальную residual projection в CNN features; один action на шаг, отдельное окно из 10 не нужно. PPO и BC восстанавливают правильный сдвиг; старые веса можно инициализировать, старый полный PPO resume несовместим. В Studio добавлены «Модели», «Ресурсы», «Эксперименты», импорт/экспорт/описание/теги демонстраций и BC resume. Опциональный bc_coef добавляет supervised CE к PPO loss на отдельном expert batch; default 0. Очередь последовательная, бюджет steps = updates × slots × horizon; отдельная детерминированная оценка. Автоочистка выключена, защищает пользовательские веса, best.pt, демонстрации, выбранные и ожидающие веса. Удалять только подтверждённо остановленные миры. Реальные SDL/Windows, CUDA и длительные очереди не проверены. Целые эпизоды агента не записываем (отклонено владельцем). См. AGENT_GUI.md и HUMAN_TRAINING.md.

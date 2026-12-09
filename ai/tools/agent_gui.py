@@ -481,10 +481,24 @@ def main():
             for k,default in (('memory_enabled',False),('memory_slots',512),('memory_dimension',256),('memory_read_heads',1)):
                 model_vars[k].set(bool(a.get(k,default)) if k=='memory_enabled' else str(a.get(k,default)))
         if info.get('kind')=='BC checkpoint':
-            demos.resume_path.set(info['path']);tabs.select(demos.tab)
+            demos.resume_path.set(info['path'])
+            bc=info.get('bc_config',{})
+            for k,v in bc.items():
+                if k in demos.vars:demos.vars[k].set(str(v))
+                elif k=='seed':seed.set(str(v))
+            demos.vars['epochs'].set(str(max(int(demos.vars['epochs'].get()),info.get('epoch',0)+1)))
+            demos.refresh()
+            wanted=[r['path'] for group in info.get('dataset',{}).values() for r in group]
+            demos.table.selection_set([p for p in wanted if p in demos.rows])
+            tabs.select(demos.tab)
         elif resume:
             if info.get('kind')!='PPO checkpoint':raise ValueError('Это не PPO checkpoint')
             weights.set('');resume_path.set(info['path']);policy.set('training')
+            for k,v in info.get('ppo_config',{}).items():
+                if k in ppo_vars:ppo_vars[k].set(str(v))
+            if meta and meta.get('expert_dataset'):
+                demos.refresh()
+                demos.table.selection_set([r['path'] for r in meta['expert_dataset'] if r['path'] in demos.rows])
         else:
             weights.set(info['path']);resume_path.set('')
         library.model_text.set(json.dumps(info,ensure_ascii=False,default=str)[:2500])
