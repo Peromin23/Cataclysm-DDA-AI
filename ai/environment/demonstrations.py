@@ -14,7 +14,7 @@ import zipfile
 
 import numpy as np
 from .env import load_manifest
-from .frame_buffer import SHAPE
+from .frame_buffer import SHAPE,retain_frame
 from .frame_archive import write_delta_npz,decode_delta_frames
 from .safe_io import atomic_json,read_json,require_plain,load_npz
 
@@ -48,7 +48,7 @@ class DemoWriter:
                        manifest_hash=digest,action_count=len(actions),frame_shape=list(FRAME_SHAPE),
                        chunk_size=chunk_size,start_step=int(info["step_id"]),steps=0,chunks=[],
                        end_reason=None,settings=metadata or {})
-        self.frames=[frame.copy()]
+        self.frames=[retain_frame(frame)]
         self.rows=[]
         self.next_step=int(info["step_id"])
         self.closed=False
@@ -82,7 +82,7 @@ class DemoWriter:
         self.rows.append((action,float(reward),elapsed,bool(terminated),bool(truncated),
                           json.dumps(info.get("reward_breakdown",{}),allow_nan=False),
                           str(info.get("reason") or "")))
-        self.frames.append(obs[-1].copy())
+        self.frames.append(retain_frame(obs[-1]))
         self.next_step+=1
         self.terminal=bool(terminated or truncated)
         if len(self.rows)>=self.chunk_size or self.terminal:
