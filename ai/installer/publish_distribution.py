@@ -2,7 +2,7 @@
 import argparse
 import hashlib
 import json
-import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -29,11 +29,11 @@ def compatible(binary,head):
         x["filename"].startswith(("ai/",".github/")) or x["filename"]=="README.md" for x in paths)
 
 
-def asset(path,version,tag):
+def asset(path,version,tag,display_version):
     h=hashlib.sha256()
     with path.open("rb") as f:
         for data in iter(lambda:f.read(1024*1024),b""):h.update(data)
-    return dict(version=version,sha256=h.hexdigest(),size=path.stat().st_size,
+    return dict(version=version,display_version=display_version,sha256=h.hexdigest(),size=path.stat().st_size,
                 url=f"https://github.com/{REPO}/releases/download/{tag}/{path.name}")
 
 
@@ -44,6 +44,32 @@ def zip_tree(source,dest,prefix=""):
                 z.write(p,prefix+p.relative_to(source).as_posix())
 
 
+def bump(version):
+    major,minor,patch=map(int,version.split("."))
+    return f"{major}.{minor}.{patch+1}"
+
+
+def release_manifests():
+    releases=api("releases?per_page=50")
+    def key(r):
+        tag=r["tag_name"]
+        if re.fullmatch(r"ai-v[0-9]+\.[0-9]+\.[0-9]+",tag):
+            return (1,tuple(map(int,tag[4:].split("."))),"")
+        return (0,(),r["published_at"] or "")
+    result=[]
+    for release in sorted(releases,key=key,reverse=True):
+        tag=release["tag_name"]
+        if release["draft"] or not (re.fullmatch(r"ai-v[0-9]+\.[0-9]+\.[0-9]+",tag)
+                                    or re.fullmatch(r"ai-package-[0-9a-f]{40}",tag)):
+            continue
+        if not any(a["name"]=="distribution.json" for a in release["assets"]):continue
+        with tempfile.TemporaryDirectory() as tmp:
+            gh("release","download",tag,"--repo",REPO,"--pattern","distribution.json","--dir",tmp)
+            m=json.loads((Path(tmp)/"distribution.json").read_text(encoding="utf-8"))
+        result.append((tag,m))
+    return result
+
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--head",required=True)
@@ -51,51 +77,70 @@ def main():
     p.add_argument("--output",required=True,type=Path)
     args=p.parse_args()
     out=args.output.resolve();out.mkdir(parents=True,exist_ok=True)
-    tag="ai-package-"+args.head
-    # Search existing durable package releases before falling back to expiring artifacts.
+    manifests=release_manifests()
+    previous=next((m for _,m in manifests if m["format"]==2),None)
+    if previous and previous["agent"]["version"]==args.head:
+        print("This commit is already published")
+        return
+    release_version=bump(previous["release_version"]) if previous else "0.2.0"
+    agent_version=bump(previous["agent"]["display_version"]) if previous else "0.2.0"
+    # VERSION is an explicit installer version, independent of agent releases.
+    version_match=re.search(r'^VERSION = "([0-9]+\.[0-9]+\.[0-9]+)"',
+                            (ROOT/"ai/installer/launcher.py").read_text(encoding="utf-8"),re.M)
+    if not version_match:raise RuntimeError("Installer version missing")
+    installer_version=version_match[1]
+    tag="ai-v"+release_version
     old=None
-    for release in api("releases?per_page=50"):
-        if release["draft"] or not release["tag_name"].startswith("ai-package-"):continue
-        if not any(a["name"]=="distribution.json" for a in release["assets"]):continue
-        try:
-            with tempfile.TemporaryDirectory() as tmp:
-                gh("release","download",release["tag_name"],"--repo",REPO,"--pattern","distribution.json","--dir",tmp)
-                m=json.loads((Path(tmp)/"distribution.json").read_text(encoding="utf-8"))
-            if compatible(m["game"]["version"],args.head):
-                old=m["game"];break
-        except Exception as exc:
-            print("Cannot reuse previous game:",exc)
+    for old_tag,m in manifests:
+        if compatible(m["game"]["version"],args.head):
+            old=m["game"];break
     files=[]
     game=old
+    if old and "display_version" not in old:
+        # Migrate the already published binary byte-for-byte, without rebuilding.
+        path=out/"CDDA-AI-Game-v0.1.0.zip"
+        gh("release","download",old_tag,"--repo",REPO,"--pattern",old["url"].rsplit("/",1)[1],"--output",str(path))
+        game=asset(path,old["version"],tag,"0.1.0")
+        if game["sha256"]!=old["sha256"] or game["size"]!=old["size"]:
+            raise RuntimeError("Existing game archive checksum mismatch")
+        files.append(path)
     # Prefer newest compatible artifact, unless it is already distributed.
     for a in api("actions/artifacts?per_page=100")["artifacts"]:
         if a["expired"] or not a["name"].startswith("cdda-ai-windows-"):continue
         binary=a["name"].removeprefix("cdda-ai-windows-")
         if not compatible(binary,args.head):continue
-        if old and old["version"]==binary:break
+        if game and game["version"]==binary:break
+        versions=[tuple(map(int,m["game"]["display_version"].split(".")))
+                  for _,m in manifests if "display_version" in m["game"]]
+        game_version=bump(".".join(map(str,max(versions)))) if versions else ("0.1.1" if game else "0.1.0")
         with tempfile.TemporaryDirectory() as tmp:
             gh("run","download",str(a["workflow_run"]["id"]),"--repo",REPO,"--name",a["name"],"--dir",tmp)
             tree=Path(tmp)
             if not (tree/"data/json").is_dir() or len(list(tree.rglob("cataclysm-tiles.exe")))!=1:
                 raise RuntimeError("Invalid game artifact")
-            path=out/f"game-{binary}.zip"
+            path=out/f"CDDA-AI-Game-v{game_version}.zip"
             zip_tree(tree,path)
-        game=asset(path,binary,tag);files.append(path);break
+        game=asset(path,binary,tag,game_version);files.append(path);break
     if game is None:
         raise RuntimeError("No compatible binary. Run the existing Windows build workflow, then package again.")
-    agent=out/f"agent-{args.head}.zip"
+    agent=out/f"CDDA-AI-Agent-v{agent_version}.zip"
     zip_tree(ROOT/"ai",agent,"ai/")
     files.append(agent)
-    manifest=dict(format=1,agent=asset(agent,args.head,tag),game=game,
+    manifest=dict(format=2,release_version=release_version,installer_version=installer_version,
+                  agent=asset(agent,args.head,tag,agent_version),game=game,
                   python="3.12.10",torch="2.7.1",backends=["cpu","cu128","cu126","cu118"])
     path=out/"distribution.json"
     path.write_text(json.dumps(manifest,indent=2),encoding="utf-8")
     files.append(path)
     installer=out/"CDDA-AI-Setup.exe"
     shutil.copyfile(args.installer,installer);files.append(installer)
-    # Draft first: clients never see a partially uploaded distribution.
+    notes=(f"Game v{game['display_version']} — {game['version'][:9]}\n"
+           f"Agent v{agent_version} — {args.head[:9]}\n"
+           f"Installer v{installer_version}\n\n"
+           f"Game archive: {game['url']}\n"
+           "Download CDDA-AI-Setup.exe to install or update. Legacy v1.0 setup users must download this new EXE once.")
     gh("release","create",tag,"--repo",REPO,"--target",args.head,"--draft","--prerelease",
-       "--title","CDDA AI "+args.head[:9],"--notes","Windows installer and versioned AI packages.")
+       "--title","CDDA AI v"+release_version,"--notes",notes)
     gh("release","upload",tag,*map(str,files),"--repo",REPO)
     gh("release","edit",tag,"--repo",REPO,"--draft=false","--prerelease")
     print("Published https://github.com/"+REPO+"/releases/tag/"+tag)

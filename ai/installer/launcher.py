@@ -19,7 +19,9 @@ import zipfile
 
 REPO = "Peromin23/Cataclysm-DDA-AI"
 CHANNEL = "ai-package-"
-VERSION = "1.0"
+VERSION = "1.1.0"
+SEMVER = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
+RELEASE_PREFIX = "ai-v"
 DEFAULT_ROOT = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "CDDA AI"
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 HASH = re.compile(r"[0-9a-f]{64}\Z")
@@ -57,13 +59,23 @@ def get_json(url):
 
 
 def validate_manifest(m):
-    if m.get("format") != 1:
+    if m.get("format") not in (1,2):
         raise ValueError("Неподдерживаемый формат пакета; обновите установщик.")
+    if m["format"]==2:
+        for key in ("release_version","installer_version"):
+            if not SEMVER.fullmatch(m[key]):
+                raise ValueError("Некорректная версия релиза")
     for key in ("agent","game"):
         a=m[key]
         if not SHA.fullmatch(a["version"]) or not HASH.fullmatch(a["sha256"]):
             raise ValueError("Неверная версия или контрольная сумма")
-        pattern=rf"https://github\.com/{REPO}/releases/download/{CHANNEL}[0-9a-f]{{40}}/{key}-{a['version']}\.zip"
+        if m["format"]==1:
+            pattern=rf"https://github\.com/{REPO}/releases/download/{CHANNEL}[0-9a-f]{{40}}/{key}-{a['version']}\.zip"
+        else:
+            if not SEMVER.fullmatch(a["display_version"]):
+                raise ValueError("Некорректная версия компонента")
+            v=re.escape(a["display_version"])
+            pattern=rf"https://github\.com/{REPO}/releases/download/{RELEASE_PREFIX}{SEMVER.pattern[:-2]}/CDDA-AI-{key.title()}-v{v}\.zip"
         if not re.fullmatch(pattern,a["url"]) or type(a["size"]) is not int or a["size"]<1:
             raise ValueError("Неверный адрес пакета")
     if not PYTHON.fullmatch(m["python"]) or not TORCH.fullmatch(m["torch"]):
@@ -73,13 +85,24 @@ def validate_manifest(m):
     return m
 
 
+def release_key(release):
+    tag=release["tag_name"]
+    if tag.startswith(RELEASE_PREFIX) and SEMVER.fullmatch(tag[len(RELEASE_PREFIX):]):
+        return (1,tuple(map(int,tag[len(RELEASE_PREFIX):].split("."))),"")
+    if re.fullmatch(CHANNEL+r"[0-9a-f]{40}",tag):
+        return (0,(),release["published_at"] or "")
+    return None
+
+
 def latest():
     releases=get_json(f"https://api.github.com/repos/{REPO}/releases?per_page=50")
-    candidates=[r for r in releases if not r["draft"] and re.fullmatch(CHANNEL+r"[0-9a-f]{40}",r["tag_name"])]
-    for release in sorted(candidates,key=lambda x:x["published_at"] or "",reverse=True):
+    candidates=[r for r in releases if not r["draft"] and release_key(r) is not None]
+    for release in sorted(candidates,key=release_key,reverse=True):
         assets={a["name"]:a["browser_download_url"] for a in release["assets"]}
         if "distribution.json" in assets:
             m=validate_manifest(get_json(assets["distribution.json"]))
+            if m["format"]==2 and release["tag_name"]!=RELEASE_PREFIX+m["release_version"]:
+                raise ValueError("Манифест не соответствует версии релиза")
             return m
     raise RuntimeError("В GitHub Releases пока нет опубликованного AI-пакета.")
 
@@ -305,7 +328,9 @@ def install(root,backend,log):
     m=latest()
     if backend not in m["backends"]:
         raise ValueError("Выбранный backend недоступен в этом выпуске")
-    log(f"Агент: {m['agent']['version'][:9]} | Игра: {m['game']['version'][:9]}")
+    log(f"Агент: {m['agent'].get('display_version',m['agent']['version'][:9])} | Игра: {m['game'].get('display_version',m['game']['version'][:9])}")
+    if m.get("installer_version") and tuple(map(int,m["installer_version"].split(".")))>tuple(map(int,VERSION.split("."))):
+        log("Доступна новая версия установщика: "+m["installer_version"]+" — GitHub Releases.")
     if shutil.disk_usage(root).free<3*1024**3:
         raise RuntimeError("Меньше 3 ГиБ свободного места; освободите диск.")
     game=component(root,"game",m["game"],log)
@@ -334,7 +359,7 @@ def main():
     parser.add_argument("--ui-check",action="store_true")
     args=parser.parse_args()
     window=tk.Tk()
-    window.title("CDDA AI — установка и обновление")
+    window.title("CDDA AI "+VERSION+" — установка и обновление")
     window.geometry("760x510")
     root_var=tk.StringVar(value=str(DEFAULT_ROOT))
     backend=tk.StringVar(value="cu128")
