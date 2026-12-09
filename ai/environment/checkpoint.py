@@ -62,6 +62,7 @@ class CheckpointManager:
         self.metadata = canonical(metadata)
         self.keep = keep
         self.last_path = None
+        self.initialized_from=None
 
     @staticmethod
     def read(path, torch):
@@ -77,7 +78,7 @@ class CheckpointManager:
         # The optimizer and policy are unchanged during a partial rollout.
         # Save their last consistent version, but deliberately omit rollout pixels.
         legacy = np.random.get_state()
-        payload = dict(format=FORMAT, metadata=self.metadata,
+        payload = dict(format=FORMAT, metadata=self.metadata, initialized_from=self.initialized_from,
                        ppo_config=asdict(trainer.config), model=trainer.model.state_dict(),
                        optimizer=trainer.optimizer.state_dict(), scaler=trainer.scaler.state_dict(),
                        updates=trainer.updates, trained_steps=trainer.trained_steps,

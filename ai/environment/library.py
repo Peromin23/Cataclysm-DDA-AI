@@ -39,7 +39,7 @@ def model_info(path):
     if fmt==FORMAT:
         meta=payload["metadata"]
         return dict(path=str(path),kind="PPO checkpoint",metadata=meta,steps=payload.get("trained_steps",0),
-                    updates=payload.get("updates",0),parent=meta.get("initialized_from"),format=fmt)
+                    updates=payload.get("updates",0),parent=payload.get("initialized_from"),format=fmt)
     if fmt=="cdda-bc-checkpoint-v1":
         s=payload["settings"]
         return dict(path=str(path),kind="BC checkpoint",metadata=dict(factory=FACTORY,architecture=s["architecture"],
@@ -238,10 +238,39 @@ def delete_model(path,root,protected=()):
         if side.is_file() and not side.is_symlink():
             side.unlink()
 
-def cleanup_candidates(root,keep=5,replay_days=30,protected=()):
+def stopped_worlds(root):
+    root=Path(root).resolve()
+    for base in (root/"instances",root/"experiments"):
+        for marker in _safe_tree(base):
+            if marker.name!=".cdda-ai-stopped.json":
+                continue
+            p=marker.parent
+            try:
+                m=json.loads(marker.read_text(encoding="utf-8"))
+                if (m.get("format")=="cdda-ai-owned-world-v1" and m.get("generation")==p.name and
+                    re.fullmatch(r"[a-f0-9]{32}",p.name) and str(m.get("port"))==p.parent.name):
+                    yield p,m
+            except (OSError,ValueError,TypeError):
+                continue
+
+def delete_world(path,root,*,allow_kept=False):
+    p=Path(path).resolve()
+    worlds={x:m for x,m in stopped_worlds(root)}
+    if p not in worlds or (worlds[p].get("keep_worlds",True) and not allow_kept):
+        raise ValueError("World is not a confirmed stopped managed instance")
+    for current,dirs,files in os.walk(p,followlinks=False):
+        for name in dirs+files:
+            child=Path(current)/name
+            if child.is_symlink() or getattr(child,"is_junction",lambda:False)():
+                raise ValueError("Linked world is not removable")
+    size=sum(x.stat().st_size for x in _safe_tree(p))
+    shutil.rmtree(p)
+    return size
+
+def cleanup_candidates(root,keep=5,replay_days=30,protected=(),world_days=0):
     """Only stale generated checkpoints and event replay files, never demos/models.
     Keep newest K per run, best.pt, selected/queued weights. No automatic world deletion."""
-    if type(keep) is not int or keep<1 or type(replay_days) is not int or replay_days<0:
+    if type(keep) is not int or keep<1 or type(replay_days) is not int or replay_days<0 or type(world_days) is not int or world_days<0:
         raise ValueError("Invalid retention")
     root=Path(root).resolve()
     pinned={Path(p).resolve() for p in protected if p}
@@ -258,11 +287,16 @@ def cleanup_candidates(root,keep=5,replay_days=30,protected=()):
     for paths in groups.values():
         paths.sort(key=lambda p:(p.stat().st_mtime_ns,p.name),reverse=True)
         result+=paths[keep:]
+    if world_days:
+        result += [p for p,m in stopped_worlds(root) if not m.get("keep_worlds",True) and float(m["ended"])<time.time()-86400*world_days]
     return sorted(result)
 
-def cleanup(root,keep=5,replay_days=30,protected=()):
+def cleanup(root,keep=5,replay_days=30,protected=(),world_days=0):
     result=[]
-    for p in cleanup_candidates(root,keep,replay_days,protected):
+    for p in cleanup_candidates(root,keep,replay_days,protected,world_days):
+        if p.is_dir():
+            result.append((str(p),delete_world(p,root)))
+            continue
         size=p.stat().st_size
         p.unlink()
         for suffix in (".model.json",".json"):

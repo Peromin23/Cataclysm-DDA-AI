@@ -208,6 +208,7 @@ class AgentSession:
                 base = Path(checkpoint_directory or ROOT / "checkpoints").expanduser().resolve()
                 run_dir = base / (datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8])
                 self.checkpoints = CheckpointManager(run_dir, metadata, checkpoint_keep)
+                self.checkpoints.initialized_from=self.initialized_from
                 if resume:
                     statistics = self.checkpoints.restore(resume, self.trainer, self.rng, portable=True)
                     self._restore_statistics(statistics)

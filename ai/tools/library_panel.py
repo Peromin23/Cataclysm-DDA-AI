@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk,filedialog,messagebox,simpledialog
-from environment.library import model_files,model_info,import_model,delete_model,resource_inventory,cleanup_candidates,cleanup
+from environment.library import model_files,model_info,import_model,delete_model,resource_inventory,cleanup_candidates,cleanup,stopped_worlds,delete_world
 from environment.experiment_queue import ExperimentQueue
 
 class LibraryPanel:
@@ -32,14 +32,16 @@ class LibraryPanel:
         bar=ttk.Frame(self.resources);bar.pack(fill="x")
         self.keep=tk.StringVar(value="5")
         self.days=tk.StringVar(value="30")
-        for label,var in (("Оставить checkpoint на запуск",self.keep),("Возраст replay, дней",self.days)):
+        self.world_days=tk.StringVar(value="0")
+        for label,var in (("Оставить checkpoint на запуск",self.keep),("Возраст replay, дней",self.days),("Временные миры, дней (0=нет)",self.world_days)):
             ttk.Label(bar,text=label).pack(side="left")
             ttk.Entry(bar,textvariable=var,width=5).pack(side="left",padx=4)
         self.button(bar,"Обновить",self.refresh_resources)
         self.button(bar,"Очистить служебные",self.clean)
+        self.button(bar,"Удалить остановленный мир",self.remove_world)
         self.auto=tk.BooleanVar(value=False)
         ttk.Checkbutton(self.resources,text="Очистка при завершении сессии",variable=self.auto).pack(anchor="w")
-        ttk.Label(self.resources,text="Демонстрации, лучшие модели и пользовательские веса не удаляются автоматически. Миры и БД только учитываются.").pack(anchor="w")
+        ttk.Label(self.resources,text="Демонстрации, лучшие модели и пользовательские веса не удаляются автоматически. Временные миры — только подтверждённо остановленные; сохранённые миры удаляются вручную. БД не очищается.").pack(anchor="w")
         self.experiments=ttk.Frame(tabs,padding=10)
         tabs.add(self.experiments,text="Эксперименты")
         self.job_table=self.table(self.experiments,("name","status","budget","steps","life"),
@@ -118,12 +120,21 @@ class LibraryPanel:
 
     def clean(self,automatic=False):
         try:
-            keep,days=int(self.keep.get()),int(self.days.get())
+            keep,days,world_days=int(self.keep.get()),int(self.days.get()),int(self.world_days.get())
             protected=self.protected()+self.queue.protected()
-            paths=cleanup_candidates(self.root,keep,days,protected)
+            paths=cleanup_candidates(self.root,keep,days,protected,world_days)
             if paths and (automatic or messagebox.askyesno("Очистка",f"Удалить {len(paths)} старых служебных файлов?")):
-                self.submit("resource_cleanup",cleanup,self.root,keep,days,protected)
+                self.submit("resource_cleanup",cleanup,self.root,keep,days,protected,world_days)
         except Exception as exc:self.resource_text.set(str(exc))
+
+    def remove_world(self):
+        worlds=list(stopped_worlds(self.root))
+        if not worlds:
+            self.resource_text.set("Нет подтверждённо остановленных миров")
+            return
+        path=filedialog.askdirectory(initialdir=str(self.root/"instances"),title="Выберите каталог поколения остановленного мира")
+        if path and messagebox.askyesno("Удалить мир","Безвозвратно удалить выбранный мир?"):
+            self.submit("resource_delete",delete_world,path,self.root,allow_kept=True)
 
     def refresh_jobs(self):
         self.job_table.delete(*self.job_table.get_children())

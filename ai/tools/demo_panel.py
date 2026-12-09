@@ -164,8 +164,12 @@ class DemoPanel:
 
     def selection_info(self):
         selected=[self.rows[k] for k in self.table.selection() if k in self.rows]
+        suffix=""
+        if len(selected)==1:
+            a=demo_annotation(selected[0]["path"])
+            suffix=" | "+a.get("description","")+" | "+", ".join(a.get("tags",[]))
         self.details.set(f"Выбрано: {len(selected)} | действий: {sum(m['steps'] for m in selected)} | "
-                         "Для валидации нужны разные эпизоды/seed.")
+                         "Для валидации нужны разные эпизоды/seed."+suffix)
 
     def choose_resume(self):
         p=filedialog.askopenfilename(filetypes=[("BC checkpoint","*.bc-resume.pt"),("PyTorch","*.pt")])
@@ -205,7 +209,7 @@ class DemoPanel:
 
     @staticmethod
     def _delete_all(ids,root):
-        for p in ids:delete_demo(p,root)
+        for p in ids:delete_demo(p,Path(root).parent)
 
     def training_request(self,seed):
         paths=list(self.table.selection())

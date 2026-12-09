@@ -387,6 +387,14 @@ class InstanceManager:
                 p.wait(timeout=self.config["stop_timeout_sec"])
         else:
             p.wait()
+        # Only a successfully reaped child is eligible for later world cleanup.
+        if slot.directory is not None and Path(slot.directory).is_dir():
+            try:
+                from .demonstrations import atomic_json
+                atomic_json(Path(slot.directory)/".cdda-ai-stopped.json",dict(format="cdda-ai-owned-world-v1",
+                    generation=slot.generation_id,port=slot.port,keep_worlds=self.config["keep_worlds"],ended=time.time()))
+            except OSError:
+                pass  # failure to mark leaves the directory protected
 
     def _quarantine(self, slot, reason):
         if not slot.recovery_required:
