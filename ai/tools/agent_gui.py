@@ -10,6 +10,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from PIL import Image, ImageTk
+import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from environment.agent_session import AgentSession
@@ -350,10 +351,11 @@ def main():
         settings_widgets.append((w,"normal"))
     eval_text=tk.StringVar(value="Оценки ещё не проведены")
     ttk.Label(eval_tab,textvariable=eval_text,wraplength=1050).grid(row=4,column=0,columnspan=3,sticky="w",pady=8)
-    eval_table=ttk.Treeview(eval_tab,columns=("update","mean","max","crash","reward"),show="headings",height=9)
-    for col,label in zip(("update","mean","max","crash","reward"),("PPO","Среднее, с","Максимум, с","Вылеты","Награда")):
+    eval_table=ttk.Treeview(eval_tab,columns=("update","mean","max","crash","reward","status"),show="headings",height=9)
+    for col,label in zip(("update","mean","max","crash","reward","status"),("PPO","Среднее, с","Максимум, с","Вылеты","Награда","Статус")):
         eval_table.heading(col,text=label)
         eval_table.column(col,width=120,anchor="center")
+    eval_table.tag_configure('fault',foreground='#b42318')
     eval_table.grid(row=5,column=0,columnspan=3,sticky="nsew")
     ttk.Label(eval_tab,text="Незавершённые жизни учитываются по наблюдаемой длительности; это не итоговая продолжительность жизни.").grid(row=6,column=0,columnspan=3,sticky="w",pady=8)
     instance_controls=ttk.Frame(instances,padding=4);instance_controls.pack(fill="x")
@@ -599,7 +601,8 @@ def main():
             status.set("Остановка после текущей операции…")
 
     def draw(s):
-        nonlocal photo, previous, rate, last_snapshot, last_sample, manual_wait_frame
+        nonlocal photo, previous, rate, last_snapshot, last_sample, manual_wait_frame, preview_key
+        old_rgb=None if last_snapshot is None else last_snapshot.get('rgb')
         manual_wait_frame=False
         last_snapshot = s
         last_sample = time.monotonic()
@@ -635,9 +638,7 @@ def main():
             best=e.get("best")
             eval_text.set((f"Оценка: {e.get('batches',0)}/{e.get('target',0)} | " if e.get("active") else "") + (f"Лучшая PPO #{best['update']}: {best['mean_observed_survival_seconds']:.1f} с | {best['checkpoint']}" if best else "Нет лучшей модели"))
             if tabs.select()==str(eval_tab_page):
-                eval_table.delete(*eval_table.get_children())
-                for r in reversed(e.get("history",[])[-200:]):
-                    eval_table.insert("","end",values=(r["update"],fmt(r.get("mean_observed_survival_seconds")),fmt(r.get("max_observed_survival_seconds")),r.get("crashes","—"),fmt(r.get("total_reward"))))
+                update_rows(eval_table,[(str(i),(r['update'],fmt(r.get('mean_observed_survival_seconds')),fmt(r.get('max_observed_survival_seconds')),r.get('crashes','—'),fmt(r.get('total_reward')),r.get('error','Готово')),('fault',) if r.get('error') else ()) for i,r in enumerate(reversed(e.get('history',[])[-200:]))])
             a=tr.get("autonomy") or {}
             auto_status.set(f"Автовосстановление: {a.get('enabled',False)} | использовано попыток: {a.get('failures',0)}/{a.get('retries',0)}")
             budget=s.get("memory_budget") or {}
@@ -646,6 +647,7 @@ def main():
         else:
             train_status.set("Inference: веса не обновляются")
             train_progress.configure(value=0)
+        rows=[]
         for r in s["rows"]:
             iid = str(r["index"])
             state = "Ошибка" if r["fault"] else (r.get("bridge_mode") or r["state"])
@@ -653,30 +655,37 @@ def main():
                  fmt(r["total_reward"],3), fmt(r.get("cpu_percent"),1),
                  fmt(None if r.get("rss_bytes") is None else r["rss_bytes"]/1048576,0), r["restarts"])
             tags = ("fault",) if r["fault"] else ()
-            if table.exists(iid):
-                table.item(iid, values=v, tags=tags)
-            else:
-                table.insert("", "end", iid=iid, values=v, tags=tags)
+            rows.append((iid,v,tags))
+        if tabs.select()==str(instances) or not table.get_children():
+            update_rows(table,rows)
         if not table.selection() and table.get_children():
             table.selection_set(table.get_children()[0])
         r = s["rows"][s["selected"]]
         preview_caption.set(f"#{r['index']+1} | полученный FIFO {s['history']}/9 | "
                             f"эпизод {r['episode_id']}, шаг {r['step_id']} | {r['capture_profile']}"
                             + (" | последнее доступное наблюдение" if r["fault"] else ""))
-        if preview_enabled.get() and s["rgb"] is not None:
-            im = Image.fromarray(s["rgb"])
-            im.thumbnail((max(320, right.winfo_width()-12), max(220, preview.winfo_height())))
-            photo = ImageTk.PhotoImage(im)
-            preview.configure(image=photo)
-        else:
-            preview.configure(image="")
-            photo = None
+        if tabs.select()==str(instances) and preview_enabled.get() and s['rgb'] is not None:
+            w,h=max(1,right.winfo_width()-12),max(1,preview.winfo_height())
+            key=(w,h,s['selected'],s['history'])
+            if photo is None or preview_key!=key or old_rgb is None or not np.array_equal(old_rgb,s['rgb']):
+                im=Image.fromarray(s['rgb'])
+                ratio=min(w/im.width,h/im.height,2.)
+                im=im.resize((max(1,int(im.width*ratio)),max(1,int(im.height*ratio))),Image.Resampling.NEAREST)
+                photo=ImageTk.PhotoImage(im)
+                preview.configure(image=photo)
+                preview_key=key
+        elif photo is not None:
+            preview.configure(image='')
+            photo=None
+            preview_key=None
         breakdown = "  ".join(f"{k}: {v:+.3f}" for k,v in r["reward_breakdown"].items())
         detail.set(f"Последнее действие: {r['action_name']} | ID {r['action'] if r['action'] is not None else '—'}"
                    f" | P={fmt(r['probability'],4)} | V={fmt(r['value'],3)}\n"
                    f"Награда эпизода: {r['episode_reward']:+.3f} | сессии: {r['total_reward']:+.3f}\n"
                    f"{breakdown}\nPID {r['pid']} | возраст персонажа {fmt(r.get('character_seconds'),1)} с"
                    + (f"\nОшибка: {r['fault']}" if r["fault"] else ""))
+        if tabs.select()!=str(instances):
+            return
         graph.delete("all")
         w, h = max(1, graph.winfo_width()), max(1, graph.winfo_height())
         graph.create_text(8, 5, anchor="nw", text=f"Суммарные действия/с: {rate:.2f}", fill="#344054")
