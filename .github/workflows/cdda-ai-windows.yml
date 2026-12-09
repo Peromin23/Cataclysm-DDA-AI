@@ -88,7 +88,7 @@ jobs:
   game-smoke:
     # For a combined request, test the new binary, never the older artifact.
     needs: build
-    if: always() && github.ref == 'refs/heads/feature/ai-environment' && (contains(github.event.head_commit.message, '[ai-smoke]') || contains(github.event.head_commit.message, '[ai-model-smoke]') || contains(github.event.head_commit.message, '[ai-gui-smoke]') || contains(github.event.head_commit.message, '[ai-stress]') || contains(github.event.head_commit.message, '[ai-replay]')) && (needs.build.result == 'success' || needs.build.result == 'skipped')
+    if: always() && github.ref == 'refs/heads/feature/ai-environment' && (contains(github.event.head_commit.message, '[ai-smoke]') || contains(github.event.head_commit.message, '[ai-model-smoke]') || contains(github.event.head_commit.message, '[ai-gui-smoke]') || contains(github.event.head_commit.message, '[ai-stress]') || (contains(github.event.head_commit.message, '[ai-replay]') || contains(github.event.head_commit.message, '[ai-performance]'))) && (needs.build.result == 'success' || needs.build.result == 'skipped')
     runs-on: windows-2022
     timeout-minutes: 180
     permissions:
@@ -118,7 +118,7 @@ jobs:
       - name: Install test dependencies
         run: python -m pip install -r ai/requirements-environment.txt
       - name: Install CPU PyTorch and validate restored model
-        if: contains(github.event.head_commit.message, '[ai-model-smoke]') || contains(github.event.head_commit.message, '[ai-gui-smoke]') || contains(github.event.head_commit.message, '[ai-stress]')
+        if: contains(github.event.head_commit.message, '[ai-model-smoke]') || contains(github.event.head_commit.message, '[ai-gui-smoke]') || contains(github.event.head_commit.message, '[ai-stress]') || contains(github.event.head_commit.message, '[ai-performance]')
         shell: pwsh
         run: |
           python -m pip install torch==2.14.1 --index-url https://download.pytorch.org/whl/cpu
@@ -166,8 +166,54 @@ jobs:
             Write-Host "Alternative renderer exit: $LASTEXITCODE"
           }
           exit $baseline
+      - name: Check out matched Python baseline
+        if: contains(github.event.head_commit.message, '[ai-performance]')
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: dd15a06fed71ac627420505b2292a78faa4e0b4d
+          path: benchmark-baseline
+          persist-credentials: false
+      - name: Compare 160 real transitions and one PPO update per version
+        if: contains(github.event.head_commit.message, '[ai-performance]')
+        timeout-minutes: 30
+        shell: pwsh
+        run: |
+          python -m pip install pillow
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = Get-ChildItem build/ai-install -Recurse -Filter cataclysm-tiles.exe | Select-Object -First 1
+          if (-not $exe) { throw "Compiled executable not found" }
+          $binaryCommit = if ('${{ needs.build.result }}' -eq 'success') { $env:GITHUB_SHA } else { '1942aa3f2e7b3b2b0c770ecc7e2f4051be376500' }
+          $out = Join-Path (Get-Location) "build/ai-smoke-report/performance"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item ai/tools/performance_benchmark.py benchmark-baseline/ai/tools/performance_benchmark.py
+          python -u benchmark-baseline/ai/tools/performance_benchmark.py --exe "$($exe.FullName)" --output "$out/baseline" --commit dd15a06fed71ac627420505b2292a78faa4e0b4d --binary-commit "$binaryCommit" --transitions 160 --slots 4 --frames 10
+          $baselineExit = $LASTEXITCODE
+          python -u ai/tools/performance_benchmark.py --exe "$($exe.FullName)" --output "$out/optimized" --commit "$env:GITHUB_SHA" --binary-commit "$binaryCommit" --transitions 160 --slots 4 --frames 10
+          $optimizedExit = $LASTEXITCODE
+          if ($baselineExit -ne 0 -or $optimizedExit -ne 0) { throw "Performance trial failed: baseline=$baselineExit optimized=$optimizedExit" }
+          $old = Get-Content "$out/baseline/summary.json" -Raw | ConvertFrom-Json
+          $new = Get-Content "$out/optimized/summary.json" -Raw | ConvertFrom-Json
+          $comparison = [ordered]@{
+            binary_commit = $binaryCommit
+            scope = "Matched game binary; Python changes only. Random initialized policy; PPO and actual game transitions."
+            baseline_rate = $old.transitions_per_second
+            optimized_rate = $new.transitions_per_second
+            speedup = $new.transitions_per_second / $old.transitions_per_second
+            baseline_ppo_seconds = $old.training.update_seconds
+            optimized_ppo_seconds = $new.training.update_seconds
+            baseline_peak_agent_rss = $old.peak_agent_rss
+            optimized_peak_agent_rss = $new.peak_agent_rss
+            baseline_changed_frames = $old.changed_frames
+            optimized_changed_frames = $new.changed_frames
+          }
+          $comparison | ConvertTo-Json | Set-Content "$out/comparison.json" -Encoding utf8
+          $comparison | ConvertTo-Json
+          '### Matched performance benchmark' >> $env:GITHUB_STEP_SUMMARY
+          '~~~json' >> $env:GITHUB_STEP_SUMMARY
+          Get-Content "$out/comparison.json" | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          '~~~' >> $env:GITHUB_STEP_SUMMARY
       - name: Run real game integration trials
-        if: "!contains(github.event.head_commit.message, '[ai-gui-smoke]') && !contains(github.event.head_commit.message, '[ai-stress]') && !contains(github.event.head_commit.message, '[ai-replay]')"
+        if: "!contains(github.event.head_commit.message, '[ai-gui-smoke]') && !contains(github.event.head_commit.message, '[ai-stress]') && !contains(github.event.head_commit.message, '[ai-replay]') && !contains(github.event.head_commit.message, '[ai-performance]')"
         shell: pwsh
         run: |
           $exe = Get-ChildItem build/ai-install -Recurse -Filter cataclysm-tiles.exe | Select-Object -First 1
@@ -211,6 +257,7 @@ jobs:
             build/ai-smoke-report/**/ai-input.log
             build/ai-smoke-report/**/native-stack.log
             build/ai-smoke-report/**/windows.json
+            build/ai-smoke-report/performance/**
             !build/ai-smoke-report/**/save/**
           if-no-files-found: warn
           retention-days: 3
