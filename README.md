@@ -2,23 +2,75 @@
 
 Экспериментальная среда обучения визуального агента с подкреплением на базе [Cataclysm: Dark Days Ahead](https://github.com/CleverRaven/Cataclysm-DDA). Агент получает десять последних RGB-кадров 640×480 и выбирает клавишу из manifest. Состояние организма используется для расчёта наград, не передаётся модели. CNN + GRU + Actor-Critic, PPO на PyTorch, независимые экземпляры игры через локальный ZeroMQ.
 
-Ветка разработки: `feature/ai-environment`. Обычный режим игры сохраняется. Реализованы управляемые миры, кадры ASCII/human, GUI, PPO, checkpoint, автоматическая оценка, запись событий и ограниченное автовосстановление. Компонентные тесты проходят; первый полный четырёхцикловый тест реального обучения ещё проверяется. Целевая машина: Windows 11, RTX 4060 Ti 8 GB, RAM 32 GB. Фактическая скорость и VRAM требуют измерений.
+Ветка разработки: `feature/ai-environment`. Обычный режим игры сохраняется. Реализованы управляемые миры, кадры ASCII/human, GUI, PPO, checkpoint, автоматическая оценка, запись событий и ограниченное автовосстановление. Компонентные тесты и [первый полный четырёхцикловый тест реального обучения на CPU](https://github.com/Peromin23/Cataclysm-DDA-AI/actions/runs/48063837541) успешно пройдены: 4096 переходов, четыре обновления PPO, проверены сохранение и восстановление checkpoint. Обучение на CUDA ещё не подтверждено. Целевая машина: Windows 11, RTX 4060 Ti 8 GB, RAM 32 GB. Фактическая скорость и VRAM требуют измерений.
 
 ## Быстрый запуск
 
-1. Получите Windows-архив AI-enabled игры из GitHub Actions (job build, artifact cdda-ai-windows-...), распакуйте целиком, включая данные, шрифты и DLL. Обычная версия CDDA без AI Bridge не подходит. При самостоятельной сборке используйте [BRIDGE.md](ai/docs/BRIDGE.md), CMake TILES=ON и CDDA_AI_BRIDGE=ON.
-2. Клонируйте ветку и создайте отдельное Python-окружение (Python 3.12 проверяется CI):
+### Загрузка игры и Python-части (рекомендуемый вариант)
+
+Для работы с готовой сборкой не нужно скачивать весь репозиторий CDDA и его многолетнюю историю (полный clone может занимать порядка 10 ГБ и более).
+
+1. Скачайте [готовую Windows-сборку с AI Bridge](https://github.com/Peromin23/Cataclysm-DDA-AI/actions/runs/48053495041) из раздела Artifacts (`cdda-ai-windows-3fdede5f66e4705993dcc1086fbdef49b5795586`). Если архив уже истёк, используйте более свежую совместимую сборку из [Windows workflow](https://github.com/Peromin23/Cataclysm-DDA-AI/actions/workflows/cdda-ai-windows.yml) или соберите игру согласно [BRIDGE.md](ai/docs/BRIDGE.md). Распакуйте архив целиком, включая данные, шрифты и DLL, в отдельный каталог. Обычная версия CDDA без AI Bridge не подходит.
+2. Установите Git и скачайте только каталог `ai` и корневые файлы актуальной ветки. Выполняйте команды в PowerShell или CMD:
 
 ```powershell
-git clone -b feature/ai-environment https://github.com/Peromin23/Cataclysm-DDA-AI.git
+git clone --depth 1 --filter=blob:none --sparse --single-branch -b feature/ai-environment https://github.com/Peromin23/Cataclysm-DDA-AI.git
 cd Cataclysm-DDA-AI
+git sparse-checkout set ai
+```
+
+`--depth 1` ограничивает историю одним коммитом, `--single-branch` — одной веткой, `--filter=blob:none` откладывает загрузку содержимого файлов до необходимости, `--sparse` и `git sparse-checkout set ai` исключают основную массу исходников и игровых ресурсов из рабочей копии. Python запускает игру из каталога указанного EXE, поэтому её ресурсы должны находиться рядом с EXE, а не обязательно внутри Git-репозитория.
+
+Для обновления Python-части закройте Studio и выполните из каталога репозитория:
+
+```powershell
+git pull
+```
+
+При локальных правках конфигурации Git может попросить разрешить конфликт. Сохраните собственные настройки и checkpoint перед обновлением. Если изменились C++ исходники или протокол моста, проверьте совместимость сборки игры и при необходимости обновите её отдельно.
+
+### Если нужны все исходники для самостоятельной сборки
+
+Вместо sparse checkout можно загрузить актуальное дерево целиком, без полной истории:
+
+```powershell
+git clone --depth 1 --single-branch -b feature/ai-environment https://github.com/Peromin23/Cataclysm-DDA-AI.git
+```
+
+Этот вариант занимает больше места, но содержит исходники и игровые ресурсы. Инструкция по компиляции: [BRIDGE.md](ai/docs/BRIDGE.md).
+
+### Если загрузка обрывается (early EOF)
+
+Типичные сообщения Git:
+
+```text
+error: RPC failed
+fatal: early EOF
+fatal: fetch-pack: invalid index-pack output
+```
+
+Они означают, что поток данных не был получен полностью. Возможные причины: обрыв сети, VPN, прокси, тайм-аут, нехватка места или другая ошибка записи на диск. Проверьте свободное место и соединение. Для повторной загрузки используйте новый каталог либо предварительно удалите только заведомо ненужный остаток неудачного clone (не удаляйте рабочие данные и checkpoint). Попробуйте облегчённое клонирование с HTTP/1.1:
+
+```powershell
+git -c http.version=HTTP/1.1 clone --depth 1 --filter=blob:none --sparse --single-branch -b feature/ai-environment https://github.com/Peromin23/Cataclysm-DDA-AI.git
+cd Cataclysm-DDA-AI
+git sparse-checkout set ai
+```
+
+Настройка HTTP/1.1 действует только на эту команду; глобальная конфигурация Git не меняется. Если ошибка повторяется, проверьте точный текст ошибки и попробуйте другую сеть. Обычный полный clone для обучения не нужен.
+
+### Установка зависимостей и запуск
+
+В корне скачанного репозитория создайте отдельное Python-окружение (Python 3.12 проверяется CI):
+
+```powershell
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r ai/requirements-environment.txt
 .\.venv\Scripts\python.exe -m pip install pillow
 ```
 
-3. Установите PyTorch для своей видеокарты по инструкции [pytorch.org/get-started/locally](https://pytorch.org/get-started/locally/). Для CPU-проверки используется `python -m pip install torch==2.7.1 --index-url https://download.pytorch.org/whl/cpu` (в активированном окружении). Для GPU проверьте `python -c "import torch; print(torch.__version__, torch.cuda.is_available())"`.
-4. Запустите Studio из корня репозитория:
+Установите PyTorch для своей видеокарты по инструкции [pytorch.org/get-started/locally](https://pytorch.org/get-started/locally/). Для CPU-проверки используется `python -m pip install torch==2.7.1 --index-url https://download.pytorch.org/whl/cpu` (в активированном окружении). Для GPU проверьте `python -c "import torch; print(torch.__version__, torch.cuda.is_available())"`.
+Запустите Studio из корня репозитория:
 
 ```powershell
 .\.venv\Scripts\python.exe ai/tools/agent_gui.py
