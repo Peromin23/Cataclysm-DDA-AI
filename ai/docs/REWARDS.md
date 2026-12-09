@@ -1,4 +1,4 @@
-# Reward System v1
+# Reward System v2 (active since 2026-12-09)
 
 The game thread computes reward, diagnostics and needs. The policy and critic
 still receive images only. The previous worst-need cap was explicitly rejected.
@@ -7,9 +7,9 @@ Each need contributes independently, with stronger penalties below 50.
 State per hour: sum over needs of weight * (p-50)/50, multiplied by the
 corresponding negative multiplier only when p < 50. Default weights:
 health .35, hydration .30, nutrition .20, alertness .15.
-Negative multipliers: 3, 3.5, 5, 7. Ideal state +1/hour. With every other
-need at 100 and one at 0, state rates are respectively -.40, -.35, -.20,
--.20/hour. No max/min cap of the sum. All curves and weights are in
+Negative multipliers: 5, 7, 10, 14. Ideal state +1/hour. With every other
+need at 100 and one at 0, state rates are respectively -1.10, -1.40, -1.20,
+-1.25/hour. No max/min cap of the sum. All curves and weights are in
 ai/config/rewards.json. Health is 50% aggregate main-body HP ratio and
 50% weakest vital part ratio. Hydration uses actual thirst, nutrition uses
 stored/healthy kcal, alertness uses sleepiness. Values clamp to curve endpoints.
@@ -22,8 +22,8 @@ Change telescopes without discounting; PPO gamma can still incentivize cycles.
 This is experimental, not a proof of absence of reward hacking.
 
 Event: actual HP mutations through Character set/mod_part_hp_cur (-.5 per
-lost HP, +.1 per gained HP), first new integer practical level +10, first
-new theoretical level +5, death -100 once, blocked administrative action
+lost HP, +.1 per gained HP), first new integer practical level +2, first
+new theoretical level +1, death -100 once, blocked administrative action
 -.1 once per key. Skill peaks initialized at segment start, sampled each
 turn and at input boundaries plus practice hook. Existing levels and
 regaining old levels do not pay. Ordinary navigation is not penalized until the consecutive idle grace is exceeded (100 steps; -.001 per subsequent zero-game-time step). Confirmed process crashes are handled by Python with a separate configurable -100 terminal penalty.
@@ -31,7 +31,7 @@ HP changes bypassing the hooked setters and a skill gain/loss entirely
 between samples outside the practice hook may not be observed; audit in
 real-game integration is required.
 
-Survival: +.5 per game hour, +25 per complete 86400 seconds of AI segment
+Survival: +.5 per game hour, +5 per complete 86400 seconds of AI segment
 life, not calendar midnight. Human takeover starts a fresh logical AI
 segment on return. World totals aggregate completed AI actions across
 segments; no reward is accrued during manual play or initial generation.
@@ -61,7 +61,7 @@ g++ -std=c++17 -Wall -Wextra -pedantic ai/tests/test_reward_system.cpp -o reward
 
 As of 2026-12-09 the full CPU training smoke passed; detailed long-action performance, direct HP mutation paths,
 skill/reading behavior, config loading with real build and end-to-end wire
-tests require integration verification. Reward weights are initial values,
+tests require integration verification. Reward-v2 weights are approved experimental values,
 not empirically tuned. No additional reward for killing, exploration or
 inventory collection.
 
@@ -71,14 +71,13 @@ blob hashes matched the committed files (864b52c68bfaaca3f8ac54ec502d5c473697b59
 2f8f0b6cb4d8694dc3a1f6c6aa58bdb9d0d3e3d1). The full repository could not
 be cloned in the execution environment (DNS blocked); the real game hooks,
 config parser, SDL build and transport integration were not compiled or run.
-State penalties are independent from Survival and Event; the negative State
-rate of a single zero need can still be offset by other reward categories.
+State penalties remain independent from Survival and Event. A single zero need now makes the continuous reward negative even with the hourly survival and daily bonus, assuming all other needs are 100 and no other events.
 
-## Предложение reward-v2 (2026-12-09, не утверждено)
+## Переход на reward-v2 (2026-12-09, согласовано владельцем)
 
-Сохранить независимые аддитивные вклады, кривые нормализации, weights [.35,.30,.20,.15], change [0,.02,.02,.01], state_hour=1. Без ограничения суммы по худшей потребности. Предлагаемые коэффициенты для отдельного A/B эксперимента:
+Сохранить независимые аддитивные вклады, кривые нормализации, weights [.35,.30,.20,.15], change [0,.02,.02,.01], state_hour=1. Без ограничения суммы по худшей потребности. Утверждённые коэффициенты; сравнение с исторической v1:
 
-| Параметр | v1 (действует) | кандидат v2 |
+| Параметр | v1 (прежняя) | v2 (действует) |
 |---|---:|---:|
 | negative health | 3 | 5 |
 | negative hydration | 3.5 | 7 |
@@ -103,6 +102,6 @@ rate of a single zero need can still be offset by other reward categories.
 | Nutrition 0 | .30 | -.70 | 32.2 | -11.8 |
 | Alertness 0 | .30 | -.75 | 32.2 | -13 |
 
-Суточные расчёты включают бонус за полные сутки, это математические иллюстрации, не физически возможная траектория при нулевом HP. В v1 критическая потребность не перекрывает награду за жизнь; v2 делает длительное пребывание при нулевой оценке отрицательным с учётом суточного бонуса. Уменьшение skill bonus ограничивает стимул к прокачке в ущерб выживанию. Не гарантируется отсутствие reward hacking: дискретные бонусы, циклы change при gamma < 1 и рискованное поведение требуют анализа. Сравнить reward breakdown, время жизни, потребности и частоту смерти по нескольким seed; не менять коэффициенты автоматически. Смена reward version требует нового эксперимента (можно инициализировать веса, не resume несовместимого checkpoint). Действующий rewards.json не изменён.
+Суточные расчёты включают бонус за полные сутки, это математические иллюстрации, не физически возможная траектория при нулевом HP. В v1 критическая потребность не перекрывает награду за жизнь; v2 делает длительное пребывание при нулевой оценке отрицательным с учётом суточного бонуса. Уменьшение skill bonus ограничивает стимул к прокачке в ущерб выживанию. Не гарантируется отсутствие reward hacking: дискретные бонусы, циклы change при gamma < 1 и рискованное поведение требуют анализа. Сравнить reward breakdown, время жизни, потребности и частоту смерти по нескольким seed; не менять коэффициенты автоматически. Смена reward version требует нового эксперимента (можно инициализировать веса, не resume несовместимого checkpoint). ai/config/rewards.json и встроенные C++ defaults обновлены. Конфигурация применяется при следующем запуске. Для ранее собранного EXE передавать JSON через InstanceManager; встроенные defaults обновятся после пересборки.
 
 Решение владельца: сохранять crash penalty -100 как защиту от действий, провоцирующих падение игры, включая слишком долгое блуждание по меню. Подтверждённый crash при действии — синтетический terminal без bootstrap; неизвестные ошибки связи не штрафуются выдуманным переходом. В перспективе различать игровые и инфраструктурные причины, когда доступна надёжная диагностика; пока не менять поведение. Штраф за 100+ действий без игрового времени сохраняется. Безопасное укрытие, сон и выживание допустимы; бонусы за исследование не утверждены.
