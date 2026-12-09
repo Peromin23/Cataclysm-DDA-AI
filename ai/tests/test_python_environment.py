@@ -91,6 +91,29 @@ class BufferTests(unittest.TestCase):
         self.assertEqual(int(b.observation().min()), 77)
         self.assertEqual(int(out[0, 0, 0, 0]), 6)
 
+    def test_immutable_lazy_history_matches_array_api(self):
+        from environment.frame_buffer import consecutive_history, initial_history
+        b=FrameBuffer()
+        b.reset(pixels(1))
+        first=b.snapshot()
+        self.assertTrue(initial_history(first))
+        self.assertIs(first[0],first[-1])
+        with self.assertRaises(ValueError):
+            first[-1].setflags(write=True)
+        for i in range(2,15):
+            old=b.snapshot()
+            b.append(pixels(i))
+            new=b.snapshot()
+            self.assertTrue(consecutive_history(old,new))
+            self.assertIs(old[-1],new[-2])
+        self.assertFalse(consecutive_history(first,new))
+        np.testing.assert_array_equal(np.asarray(new),b.observation())
+        full=np.asarray(new)
+        full.fill(0)
+        self.assertEqual(int(new[-1][0,0,0]),14)
+        self.assertEqual(int(first[-1][0,0,0]),1)
+        np.testing.assert_array_equal(np.stack([first,new])[1],np.asarray(new))
+
     def test_rgb_layout_and_invalid_length(self):
         b = FrameBuffer()
         b.reset(bytes([1, 2, 3]) * (FRAME_BYTES // 3))
