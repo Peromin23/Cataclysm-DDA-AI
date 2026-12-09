@@ -83,9 +83,13 @@ class VectorCDDAEnv:
         if self._failed:
             raise RuntimeError("Recover failed indices individually: " + str(sorted(self._failed)))
 
-    def reset(self):
+    def reset_rows(self):
+        """Return independent slot observations without copying into a batch."""
         self._check_batch()
-        rows = self._batch("reset", {i: () for i in range(self.num_envs)})
+        return self._batch("reset", {i: () for i in range(self.num_envs)})
+
+    def reset(self):
+        rows = self.reset_rows()
         return np.stack([r[0] for r in rows.values()]), [r[1] for r in rows.values()]
 
     def _index(self, index):
@@ -101,14 +105,18 @@ class VectorCDDAEnv:
         i = self._index(index)
         return self._batch("step", {i: (action,)})[i]
 
-    def step(self, actions):
+    def step_rows(self, actions):
+        """Return slot transitions directly; retain VectorError partial results."""
         self._check_batch()
         actions = list(actions)
         if len(actions) != self.num_envs:
             raise ValueError("One action per environment required")
         if not all(self.action_space.contains(a) for a in actions):
             raise ValueError("Action outside manifest")
-        rows = list(self._batch("step", {i: (a,) for i, a in enumerate(actions)}).values())
+        return self._batch("step", {i: (a,) for i, a in enumerate(actions)})
+
+    def step(self, actions):
+        rows = list(self.step_rows(actions).values())
         return (np.stack([r[0] for r in rows]),
                 np.asarray([r[1] for r in rows], dtype=np.float32),
                 np.asarray([r[2] for r in rows], dtype=bool),
