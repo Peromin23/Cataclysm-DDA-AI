@@ -162,7 +162,7 @@ class ModelAdapter:
             previous=int(infos[i].get("previous_action",-1)) if infos is not None else -1
             if not -1<=previous<self.action_count or (step==0 and previous!=-1):
                 raise ValueError("Invalid previous action")
-            rgb = pixels[i,-1]
+            rgb = pixels[i]
             raw = rgb.tobytes()
             if old is not None and step == old["step"]:
                 if raw != old["raw"] or previous!=old.get("previous_action",-1):
@@ -231,15 +231,17 @@ class ModelAdapter:
 
     def predict(self, pixels, infos=None):
         torch = self.torch
-        if pixels.dtype != np.uint8 or pixels.ndim != 5 or pixels.shape[1:] != (10, 3, 480, 640) or not len(pixels):
-            raise ValueError("Expected uint8 B x 10 x 3 x 480 x 640")
+        full_history = pixels.ndim == 5 and pixels.shape[1:] == SHAPE
+        latest_only = self.recurrent and pixels.ndim == 4 and pixels.shape[1:] == SHAPE[1:]
+        if pixels.dtype != np.uint8 or not (full_history or latest_only) or not len(pixels):
+            raise ValueError("Expected uint8 B x 10 x 3 x 480 x 640 (or B x 3 x 480 x 640 for recurrent models)")
         if infos is not None and len(infos) != len(pixels):
             raise ValueError("Observation identity count mismatch")
         with torch.inference_mode(), torch.autocast(device_type=self.device.type,
                 dtype=torch.bfloat16 if self.precision == "bf16" else torch.float16,
                 enabled=self.precision != "fp32"):
             if self.recurrent:
-                return self._predict_recurrent(pixels, infos)
+                return self._predict_recurrent(pixels[:,-1] if full_history else pixels, infos)
             if not (self.cache or self.deduplicate or self.max_frames):
                 logits, value = self.model(torch.from_numpy(pixels).to(self.device, dtype=torch.float32).div_(255))
                 self.encoded_frames += len(pixels)*10
