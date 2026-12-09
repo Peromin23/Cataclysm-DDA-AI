@@ -72,6 +72,82 @@ class RunHistory:
         finally:
             self.db.close()
 
+
+class SessionHistory:
+    """Own journal lifecycle and sampling; no policy or game dependencies."""
+
+    def __init__(self, notify, factory=RunHistory, clock=time.monotonic):
+        self.notify = notify
+        self.factory = factory
+        self.clock = clock
+        self.log = None
+        self.reset()
+
+    def reset(self):
+        if self.log is not None:
+            raise RuntimeError("Close active history before resetting")
+        self.error = ""
+        self.sample_at = 0.
+        self.last_steps = -1
+        self.resources = {}
+        self.ram = None
+        self.memory = []
+
+    def open(self, path, policy, metadata, base_steps):
+        if self.log is not None:
+            raise RuntimeError("History already open")
+        self.log = self.factory(path, policy, metadata, base_steps)
+
+    def fail(self, exc):
+        self.error = str(exc)
+        self.notify("История SQLite отключена: " + self.error)
+        history, self.log = self.log, None
+        if history is not None:
+            try:
+                history.close("logging_error")
+            except Exception:
+                pass
+
+    def call(self, name, *args):
+        if self.log is not None:
+            try:
+                getattr(self.log, name)(*args)
+            except Exception as exc:
+                self.fail(exc)
+
+    def sample(self, steps, build, *, force=False, resources=None, ram=None, memory=None):
+        """Evaluate the supplied snapshot builder only when a sample is due."""
+        if self.log is None:
+            return
+        if resources is not None:
+            self.resources = resources
+        if ram is not None:
+            self.ram = ram
+        if memory is not None:
+            self.memory = memory
+        now = self.clock()
+        if not force and (now-self.sample_at < 5 or steps == self.last_steps):
+            return
+        try:
+            rate = ((steps-self.last_steps)/(now-self.sample_at)
+                    if self.last_steps >= 0 and steps > self.last_steps and now > self.sample_at
+                    else None)
+            data = build(now, rate, self.resources, self.ram, self.memory)
+            self.call("sample", steps, data)
+            self.sample_at = now
+            self.last_steps = steps
+        except Exception as exc:
+            self.fail(exc)
+
+    def close(self, status="stopped"):
+        history, self.log = self.log, None
+        if history is not None:
+            try:
+                history.close(status)
+            except Exception as exc:
+                self.fail(exc)
+
+
 def _reader(path):
     # Read-only: do not create a new DB or change settings from the UI thread.
     db=sqlite3.connect(Path(path).resolve().as_uri()+"?mode=ro",uri=True,timeout=1)
