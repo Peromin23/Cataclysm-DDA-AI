@@ -469,19 +469,22 @@ def main():
                     training_options=train_opts,history_path=str(panels.history_path),demonstration_paths=list(demos.table.selection()),
                     checkpoint_keep=int(checkpoint_keep.get()),checkpoint_interval=int(checkpoint_interval.get()))
 
-    def apply_model(info):
+    def apply_model(info,resume=False):
         meta=info.get('metadata')
         if meta:
             if meta.get('factory')!='cdda_agent:create_model':raise ValueError('Неподдерживаемая модель')
             a=meta['architecture']
+            if a.get('cnn_feature_size',256)!=256 or a.get('gru_num_layers',1)!=1:raise ValueError('Архитектура не поддерживается настройками Studio')
             model_vars['pool'].set('x'.join(map(str,a.get('adaptive_pool_size',[4,4]))))
             model_vars['hidden'].set(str(a.get('gru_hidden_size',256)))
             model_vars['mlp'].set(bool(a.get('mlp_heads',False)))
             for k,default in (('memory_enabled',False),('memory_slots',512),('memory_dimension',256),('memory_read_heads',1)):
                 model_vars[k].set(bool(a.get(k,default)) if k=='memory_enabled' else str(a.get(k,default)))
-            if a.get('cnn_feature_size',256)!=256 or a.get('gru_num_layers',1)!=1:raise ValueError('Архитектура не поддерживается настройками Studio')
         if info.get('kind')=='BC checkpoint':
             demos.resume_path.set(info['path']);tabs.select(demos.tab)
+        elif resume:
+            if info.get('kind')!='PPO checkpoint':raise ValueError('Это не PPO checkpoint')
+            weights.set('');resume_path.set(info['path']);policy.set('training')
         else:
             weights.set(info['path']);resume_path.set('')
         library.model_text.set(json.dumps(info,ensure_ascii=False,default=str)[:2500])
@@ -685,8 +688,8 @@ def main():
                         status.set("Готово. Запусти агента или выполни один шаг.")
                 elif kind=="queue":
                     library.refresh_jobs();library.refresh_models();status.set("Очередь завершена")
-                elif kind=="model_info":
-                    apply_model(result)
+                elif kind in ("model_info","model_resume"):
+                    apply_model(result,resume=kind=="model_resume")
                 elif kind in ("demo_import","demo_export","demo_annotate","demo_delete"):
                     demos.refresh();status.set("Операция с демонстрациями завершена")
                 elif kind in ("model_import","resource_cleanup","resource_delete"):

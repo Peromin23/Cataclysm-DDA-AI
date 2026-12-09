@@ -22,7 +22,7 @@ class LibraryPanel:
         ttk.Label(self.models,textvariable=self.model_text,wraplength=1100).pack(fill="x")
         b=ttk.Frame(self.models);b.pack(fill="x")
         for label,fn in (("Обновить",self.refresh_models),("Импорт весов",self.import_weights),
-                         ("Выбрать модель",self.load_model),("Удалить выбранную",self.remove_model)):
+                         ("Выбрать модель",self.load_model),("Resume",self.resume_model),("Удалить выбранную",self.remove_model)):
             self.button(b,label,fn)
         self.resources=ttk.Frame(tabs,padding=10)
         tabs.add(self.resources,text="Ресурсы")
@@ -103,6 +103,10 @@ class LibraryPanel:
     def load_model(self):
         s=self.model_table.selection()
         if s:self.submit("model_info",model_info,s[0])
+
+    def resume_model(self):
+        s=self.model_table.selection()
+        if s:self.submit("model_resume",model_info,s[0])
 
     def remove_model(self):
         s=self.model_table.selection()

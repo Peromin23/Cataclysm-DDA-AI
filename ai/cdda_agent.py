@@ -185,13 +185,17 @@ class CDDAAgent(nn.Module):
         logits, value, hidden = self.recurrent_features(self.encode_frames(frame).unsqueeze(1), hidden,prev)
         return logits[:, 0], value[:, 0], hidden
 
-    def forward(self, x):
+    def forward(self, x, previous_actions=None):
         # [Batch, Sequence, Channels, Height, Width], float RGB in [0, 1].
         batch_size, sequence_length, channels, height, width = x.shape
         # Один вызов CNN для всех кадров с общими весами.
         x = x.reshape(batch_size * sequence_length, channels, height, width)
         x = self.encode_frames(x)
-        return self.predict_from_features(x.reshape(batch_size, sequence_length, -1))
+        features=x.reshape(batch_size,sequence_length,-1)
+        if previous_actions is not None:
+            logits,values,_=self.recurrent_features(features,previous_actions=previous_actions)
+            return logits[:,-1],values[:,-1]
+        return self.predict_from_features(features)
 
 
 def create_model(action_count, **kwargs):

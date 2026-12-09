@@ -134,7 +134,10 @@ def export_demos(paths,output):
                     raise ValueError("Empty demonstration")
                 for _ in iter_chunks(path,m):
                     pass
-                for name in ["metadata.json"]+[c["file"] for c in m["chunks"]]+(["annotation.json"] if (path/"annotation.json").is_file() else []):
+                # Don't expose local executable/profile paths in shared archives.
+                portable=dict(m,settings={k:v for k,v in m.get("settings",{}).items() if k not in ("executable","character_profile")})
+                z.writestr(f"demo-{i:06d}/metadata.json",json.dumps(portable,ensure_ascii=False,allow_nan=False))
+                for name in [c["file"] for c in m["chunks"]]+(["annotation.json"] if (path/"annotation.json").is_file() else []):
                     z.write(path/name,f"demo-{i:06d}/{name}")
         os.replace(tmp,output)
     finally:
@@ -157,7 +160,7 @@ def import_demos(source,root):
                     raise ValueError("Invalid archive entry")
                 names.add(name)
                 total+=entry.file_size
-                if entry.file_size>300*1024**2:
+                if entry.file_size>(2*1024**2 if name.endswith(".json") else 300*1024**2):
                     raise ValueError("Oversized demo archive entry")
             if total+2*1024**3>shutil.disk_usage(root).free:
                 raise OSError("Insufficient free disk space")

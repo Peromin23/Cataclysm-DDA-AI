@@ -168,6 +168,29 @@ class ModelTests(unittest.TestCase):
             self.assertTrue(all(0<=r["accuracy"]<=1 for r in row["scores"]))
         self.assertIn("bank_ablated_accuracy",result["results"][1]["scores"][0])
 
+    def test_previous_action_and_old_weight_migration(self):
+        import tempfile
+        import torch
+        from cdda_agent import CDDAAgent
+        from environment.model_adapter import ModelAdapter
+        with tempfile.TemporaryDirectory() as tmp:
+            model=CDDAAgent(num_actions=3,cnn_feature_size=8,gru_hidden_size=8)
+            features=torch.randn(1,3,8)
+            ids=torch.tensor([[-1,0,1]])
+            a,_,_=model.recurrent_features(features)
+            b,_,_=model.recurrent_features(features,previous_actions=ids)
+            torch.testing.assert_close(a,b)
+            old={k:v for k,v in model.state_dict().items() if not k.startswith(("action_embedding.","action_projection."))}
+            path=Path(tmp)/"legacy.pt"
+            torch.save(old,path)
+            adapter=ModelAdapter("cdda_agent:create_model",3,"cpu",str(path),model_options=dict(cnn_feature_size=8,gru_hidden_size=8))
+            for k,v in old.items():torch.testing.assert_close(v,adapter.model.state_dict()[k])
+            with torch.no_grad():adapter.model.action_projection.weight.fill_(.02)
+            c,_,_=adapter.model.recurrent_features(features,previous_actions=ids)
+            d,_,_=adapter.model.recurrent_features(features,previous_actions=torch.tensor([[-1,1,0]]))
+            torch.testing.assert_close(c[:,0],d[:,0])
+            self.assertFalse(torch.allclose(c[:,1:],d[:,1:]))
+
     def test_manifest_and_adapter(self):
         from environment.model_adapter import ModelAdapter
         count = len(json.loads((AI / "config/actions.json").read_text(encoding="utf-8"))["actions"])

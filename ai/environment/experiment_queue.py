@@ -65,7 +65,9 @@ class ExperimentQueue:
                 opts.update(policy="training",checkpoint_directory=str(directory/"checkpoints"),
                             autonomy_options=auto,evaluation_options=dict(interval=0))
                 s.start(cfg,**opts)
-                while s.trainer.updates<job["updates"]:
+                target_steps=job["updates"]*len(s.records)*s.trainer.config.horizon
+                job["target_steps"]=target_steps
+                while s.trainer.updates<job["updates"] and s.total_steps<target_steps:
                     if cancel.is_set():
                         raise InterruptedError("Cancelled")
                     s.supervised_step()
@@ -73,6 +75,7 @@ class ExperimentQueue:
                         progress(dict(id=job["id"],name=job["name"],phase="training",updates=s.trainer.updates,
                                       target=job["updates"],steps=s.total_steps))
                 job["trained_steps"]=s.trainer.trained_steps
+                job["actual_updates"]=s.trainer.updates
                 job["steps"]=s.total_steps
                 job["weights"]=s.export_weights(directory/"final.pt")
                 # Evaluate independently from training on fixed seed and budget.
@@ -95,7 +98,7 @@ class ExperimentQueue:
                     if progress:
                         progress(dict(id=job["id"],name=job["name"],phase="evaluation",updates=i+1,target=ec.steps,steps=e.total_steps))
                 job["evaluation"]=summarize(e,job["updates"],ec)
-                job["status"]="completed"
+                job["status"]="completed" if job["actual_updates"]==job["updates"] else "budget_exhausted"
             except InterruptedError:
                 job["status"]="cancelled"
             except Exception as exc:

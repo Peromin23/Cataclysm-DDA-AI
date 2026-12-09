@@ -83,6 +83,27 @@ class DemoTests(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec("torch"),"optional torch")
 class BCTests(unittest.TestCase):
+    def test_epoch_resume(self):
+        from threading import Event
+        with tempfile.TemporaryDirectory() as tmp:
+            a=recording(tmp,1,111,n=2)
+            b=recording(tmp,2,222,n=2)
+            out=Path(tmp)/"resumed.pt"
+            options=dict(cnn_feature_size=8,gru_hidden_size=8,adaptive_pool_size=(1,1))
+            cfg=BCConfig(epochs=2,sequence_length=2,microbatch=1,validation_fraction=.5,seed=7)
+            cancel=Event()
+            def progress(row):
+                if row["phase"]=="metrics" and row["epoch"]==1:cancel.set()
+            with self.assertRaises(Cancelled):
+                train([a,b],out,config=cfg,device="cpu",model_options=options,cancel=cancel,progress=progress)
+            cp=out.with_suffix(".pt.bc-resume.pt")
+            self.assertTrue(cp.is_file())
+            self.assertFalse(out.is_file())
+            result=train([a,b],out,config=cfg,device="cpu",model_options=options,resume=str(cp))
+            self.assertEqual([x["epoch"] for x in result["epochs"]],[1,2])
+            self.assertFalse(cp.exists())
+            self.assertTrue(out.is_file())
+
     def test_train_export_and_cancel(self):
         import torch
         from environment.model_adapter import ModelAdapter
