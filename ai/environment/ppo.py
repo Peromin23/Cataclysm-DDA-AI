@@ -59,6 +59,8 @@ class Transition:
     game_seconds: float
     hidden_before: object = None
     hidden_after: object = None
+    bank_before: object = None
+    bank_after: object = None
 
 
 class RolloutBuffer:
@@ -70,12 +72,21 @@ class RolloutBuffer:
         self.frames = []
         self.rows = []
         self.tails = {}
+        self.bank_tails = {}
 
     def _frame(self, rgb):
         self.frames.append(np.array(rgb, dtype=np.uint8, copy=True))
         return len(self.frames)-1
 
-    def add(self, slot, obs, info, row, action, value, log_prob, memory=None):
+    def bank_segment_start(self,slot,key,limit):
+        previous=self.bank_tails.get(slot)
+        if previous is None:
+            return True
+        i,count=previous
+        r=self.rows[i]
+        return r.terminated or r.truncated or r.next_key!=key or count>=limit
+
+    def add(self, slot, obs, info, row, action, value, log_prob, memory=None, bank=None):
         nxt, reward, terminated, truncated, next_info = row
         key, next_key = identity(info), identity(next_info)
         if key[:-1] != next_key[:-1] or next_key[-1] != key[-1]+1:
@@ -105,9 +116,24 @@ class RolloutBuffer:
             window = tuple(self._frame(f) for f in obs)
         # Terminal observations are never bootstrapped, including crash placeholders.
         next_window = () if terminated else window[1:] + (self._frame(nxt[-1]),)
+        bank_before=bank_after=None
+        if bank is not None:
+            bank_before,bank_after=bank
+            previous=self.bank_tails.get(slot)
+            count=1
+            if previous is not None:
+                i,n=previous
+                old=self.rows[i]
+                if not old.terminated and not old.truncated and old.next_key==key:
+                    old.bank_after=None  # successor value already covers bootstrap
+                    if bank_before is None:
+                        count=n+1
+            if bank_before is None and count==1:
+                raise ValueError("Missing recurrent bank segment snapshot")
+            self.bank_tails[slot]=(len(self.rows),count)
         self.rows.append(Transition(slot, key, next_key, window, next_window, int(action),
                                     float(reward), float(value), float(log_prob),
-                                    bool(terminated), bool(truncated), elapsed, before, after))
+                                    bool(terminated), bool(truncated), elapsed, before, after, bank_before, bank_after))
         if terminated or truncated:
             self.tails.pop(slot, None)
         else:
@@ -118,7 +144,7 @@ class RolloutBuffer:
 
     @property
     def nbytes(self):
-        return sum(f.nbytes for f in self.frames)+sum(r.hidden_before.nbytes+r.hidden_after.nbytes for r in self.rows if r.hidden_before is not None)
+        return sum(f.nbytes for f in self.frames)+sum(a.nbytes for r in self.rows for a in (r.hidden_before,r.hidden_after,r.bank_before,r.bank_after) if a is not None)
 
 
 def advantages(rows, next_values, gamma, lam):
@@ -146,6 +172,7 @@ class PPOTrainer:
         self.torch = torch = adapter.torch
         self.model = adapter.model
         self.recurrent = getattr(adapter, 'recurrent', False)
+        self.bank_enabled = getattr(adapter,'bank_enabled',False)
         self.optimizer = torch.optim.Adam(self.model.parameters(), lr=config.learning_rate)
         self.scaler = torch.amp.GradScaler("cuda", enabled=adapter.precision == "fp16")
         self.rng = np.random.default_rng(seed)
@@ -159,7 +186,12 @@ class PPOTrainer:
         if self.failed:
             raise RuntimeError("Trainer failed; restart session")
         memory=self.adapter.transition_memory(args[2]) if self.recurrent else None
-        self.buffer.add(*args,memory=memory)
+        bank=None
+        if self.bank_enabled:
+            slot,_,info,row=args[:4]
+            start=self.buffer.bank_segment_start(slot,identity(info),min(self.config.sequence_length,self.config.minibatch))
+            bank=self.adapter.transition_bank(info,before=start,after=not row[2])
+        self.buffer.add(*args,memory=memory,bank=bank)
 
     def discard(self):
         self.buffer.clear()
@@ -174,11 +206,15 @@ class PPOTrainer:
             logits, values = self.model(x)
         return logits.float(), values.float().reshape(-1)
 
-    def _recurrent_forward(self, windows, hidden):
+    def _recurrent_forward(self, windows, hidden, bank=None):
         torch = self.torch
         from torch.utils.checkpoint import checkpoint
         x=torch.from_numpy(self.buffer.pixels(windows)[:,-1]).to(self.adapter.device,dtype=torch.float32).div_(255)
         h=torch.as_tensor(hidden,device=self.adapter.device,dtype=torch.float32).unsqueeze(1)
+        if self.bank_enabled:
+            if bank is None:
+                raise ValueError("Missing initial bank for recurrent forward")
+            h=(h,torch.as_tensor(bank,device=self.adapter.device,dtype=torch.float32).unsqueeze(1))
         with torch.autocast(device_type=self.adapter.device.type,
                             dtype=torch.bfloat16 if self.adapter.precision=="bf16" else torch.float16,
                             enabled=self.adapter.precision!="fp32"):
@@ -207,12 +243,28 @@ class PPOTrainer:
             for i in indices:
                 if current:
                     prev=rows[current[-1]]
-                    if prev.terminated or prev.truncated or prev.next_key!=rows[i].key or len(current)==limit:
+                    if prev.terminated or prev.truncated or prev.next_key!=rows[i].key or len(current)==limit or (
+                            self.bank_enabled and rows[i].bank_before is not None):
                         segments.append(current)
                         current=[]
                 current.append(i)
             if current:
                 segments.append(current)
+        if self.bank_enabled:
+            # Never split a bank segment at a location lacking its snapshot.
+            batch,size=[],0
+            for index in self.rng.permutation(len(segments)):
+                ids=segments[index]
+                if rows[ids[0]].bank_before is None:
+                    raise ValueError("Missing bank segment snapshot")
+                if batch and size+len(ids)>cfg.minibatch:
+                    yield batch
+                    batch,size=[],0
+                batch.append(np.asarray(ids,dtype=np.int64))
+                size+=len(ids)
+            if batch:
+                yield batch
+            return
         # Exact transition-count minibatches; only split at chronological boundaries.
         batch,size=[],0
         for index in self.rng.permutation(len(segments)):
@@ -243,7 +295,7 @@ class PPOTrainer:
         with self.torch.no_grad():
             if self.recurrent:
                 for i in pending:
-                    _,v=self._recurrent_forward([rows[i].next_window],rows[i].hidden_after)
+                    _,v=self._recurrent_forward([rows[i].next_window],rows[i].hidden_after,rows[i].bank_after)
                     result[i]=v.item()
             else:
                 for start in range(0,len(pending),self.config.microbatch):
@@ -287,7 +339,7 @@ class PPOTrainer:
                     self.optimizer.zero_grad(set_to_none=True)
                     for ix in segments:
                         if self.recurrent:
-                            logits,v=self._recurrent_forward([rows[i].window for i in ix],rows[ix[0]].hidden_before)
+                            logits,v=self._recurrent_forward([rows[i].window for i in ix],rows[ix[0]].hidden_before,rows[ix[0]].bank_before)
                         else:
                             logits,v=self._forward([rows[i].window for i in ix])
                         dist = torch.distributions.Categorical(logits=logits)

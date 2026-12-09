@@ -7,6 +7,26 @@ from .env import load_manifest
 from .frame_buffer import SHAPE
 
 
+def _parts(state):
+    return state if isinstance(state,tuple) else (state,)
+
+
+def _pack(parts):
+    return tuple(parts) if len(parts)>1 else parts[0]
+
+
+def _clone(state):
+    return _pack([x.clone() for x in _parts(state)])
+
+
+def _slice(state,i):
+    return _pack([x[:,i:i+1].clone() for x in _parts(state)])
+
+
+def _cat(states,torch):
+    return _pack([torch.cat(xs,dim=1) for xs in zip(*map(_parts,states))])
+
+
 class ModelAdapter:
     def __init__(self, factory, action_count, device="auto", checkpoint=None, seed=123, *, cache=False, deduplicate=False, precision="fp32", max_frames=0, model_options=None):
         import torch
@@ -17,19 +37,35 @@ class ModelAdapter:
         if not sep or not module or not name:
             raise ValueError("Model factory must be module:function")
         self.model = getattr(importlib.import_module(module), name)(action_count, **(model_options or {})).to(self.device)
+        self.bank_enabled = getattr(self.model,'memory_bank',None) is not None
         if checkpoint:
             # Full checkpoints can also initialize a fresh policy. Never restore
             # optimizer/counters through this path; never unpickle executable code.
             payload = torch.load(checkpoint, map_location="cpu", weights_only=True)
             if isinstance(payload,dict) and payload.get("format") == FORMAT:
                 meta = payload["metadata"]
+                source=architecture(factory,meta.get("architecture"))
+                target=architecture(factory,model_options)
+                def base(a):
+                    return {k:v for k,v in a.items() if not k.startswith("memory_")}
+                adding_bank=(factory=="cdda_agent:create_model" and self.bank_enabled
+                             and not source.get("memory_enabled",False) and base(source)==base(target))
                 if (meta.get("factory") != factory
-                        or architecture(factory,meta.get("architecture")) != architecture(factory,model_options)
+                        or (source != target and not adding_bank)
                         or meta.get("manifest_hash") != load_manifest()[2]
                         or meta.get("observation_shape") != list(SHAPE)):
                     raise ValueError("Checkpoint weights incompatible with model or action manifest")
                 payload = payload["model"]
-            self.model.load_state_dict(payload, strict=True)
+            # Only the explicit upgrade from a complete base state is allowed.
+            expected=set(self.model.state_dict())
+            supplied=set(payload)
+            fresh={k for k in expected if k.startswith("memory_bank.")}
+            if self.bank_enabled and fresh and supplied==expected-fresh:
+                result=self.model.load_state_dict(payload,strict=False)
+                if set(result.missing_keys)!=fresh or result.unexpected_keys:
+                    raise ValueError("Incomplete base weights")
+            else:
+                self.model.load_state_dict(payload,strict=True)
         self.model.eval()
         self.action_count = action_count
         self.recurrent = all(callable(getattr(self.model, k, None)) for k in
@@ -72,7 +108,15 @@ class ModelAdapter:
         entry = self._memory[self._identity(info)]
         if entry["step"] != info["step_id"]:
             raise ValueError("Recurrent action identity mismatch")
-        return tuple(h[:, 0].float().cpu().numpy().copy() for h in (entry["before"], entry["after"]))
+        return tuple(_parts(h)[0][:,0].float().cpu().numpy().copy() for h in (entry["before"],entry["after"]))
+
+    def transition_bank(self,info,*,before,after):
+        entry=self._memory[self._identity(info)]
+        if entry["step"]!=info["step_id"] or not self.bank_enabled:
+            raise ValueError("Bank snapshot identity mismatch")
+        def copy(which,enabled):
+            return entry[which][1][:,0].float().cpu().numpy().copy() if enabled else None
+        return copy("before",before),copy("after",after)
 
     def _predict_recurrent(self, pixels, infos):
         torch = self.torch
@@ -117,11 +161,11 @@ class ModelAdapter:
         if pending:
             encoded = self._encode(inputs) if inputs else None
             z = torch.stack([encoded[j] if j is not None else f for j,f in zip(frame_ids,features)])
-            out,val,after = self.model.recurrent_features(z.unsqueeze(1),torch.cat(hidden,dim=1))
+            out,val,after = self.model.recurrent_features(z.unsqueeze(1),_cat(hidden,torch))
             for j,(i,key,step,raw) in enumerate(pending):
                 logits[i],values[i] = out[j,0],val[j,0]
-                next_memory[key] = dict(step=step,raw=raw,before=hidden[j].clone(),
-                                        after=after[:,j:j+1].clone(),logits=logits[i],value=values[i],
+                next_memory[key] = dict(step=step,raw=raw,before=_clone(hidden[j]),
+                                        after=_slice(after,j),logits=logits[i],value=values[i],
                                         revision=self._revision)
                 if self.cache and infos is not None:
                     self._frame_cache[key]=(raw,z[j].clone())
@@ -129,7 +173,7 @@ class ModelAdapter:
         if logits.shape != (len(keys),self.action_count) or values.shape not in ((len(keys),),(len(keys),1)):
             raise ValueError("Unexpected recurrent output shape")
         if not torch.isfinite(logits).all() or not torch.isfinite(values).all() or any(
-                not torch.isfinite(e["after"]).all() for e in next_memory.values()):
+                not torch.isfinite(part).all() for e in next_memory.values() for part in _parts(e["after"])):
             raise ValueError("Nonfinite recurrent model output")
         if infos is not None:
             self._memory=next_memory

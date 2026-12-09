@@ -5,6 +5,7 @@
 """
 import torch
 import torch.nn as nn
+from memory_bank import MemoryBank
 
 
 class CNNEncoder(nn.Module):
@@ -113,7 +114,11 @@ class CDDAAgent(nn.Module):
         gru_hidden_size=256,
         gru_num_layers=1,
         adaptive_pool_size=(4, 4),
-        mlp_heads=False
+        mlp_heads=False,
+        memory_enabled=False,
+        memory_slots=512,
+        memory_dimension=256,
+        memory_read_heads=1
     ):
         super().__init__()
         self.cnn = CNNEncoder(feature_size=cnn_feature_size, adaptive_pool_size=adaptive_pool_size)
@@ -126,6 +131,9 @@ class CDDAAgent(nn.Module):
             input_size=gru_hidden_size,
             num_actions=num_actions
         )
+        if type(memory_enabled) is not bool:
+            raise ValueError('memory_enabled must be boolean')
+        self.memory_bank = MemoryBank(gru_hidden_size,memory_slots,memory_dimension,memory_read_heads) if memory_enabled else None
         if mlp_heads:
             self.actor_critic.actor = nn.Sequential(nn.Linear(gru_hidden_size, 256), nn.ReLU(), nn.Linear(256, num_actions))
             self.actor_critic.critic = nn.Sequential(nn.Linear(gru_hidden_size, 256), nn.ReLU(), nn.Linear(256, 1))
@@ -135,16 +143,31 @@ class CDDAAgent(nn.Module):
 
     def predict_from_features(self, features):
         # Offline independent sequence helper, not the live policy.
+        if self.memory_bank is not None:
+            logits,value,_=self.recurrent_features(features)
+            return logits[:,-1],value[:,-1]
         return self.actor_critic(self.temporal(features))
 
     def initial_hidden(self, batch_size):
         g = self.temporal.gru
-        return g.weight_hh_l0.new_zeros(g.num_layers, batch_size, g.hidden_size)
+        h=g.weight_hh_l0.new_zeros(g.num_layers,batch_size,g.hidden_size)
+        return (h,self.memory_bank.initial(batch_size)) if self.memory_bank is not None else h
 
     def recurrent_features(self, features, hidden=None):
-        output, hidden = self.temporal.sequence(features, hidden)
-        logits, value = self.actor_critic(output)
-        return logits, value, hidden
+        if self.memory_bank is None:
+            output, hidden = self.temporal.sequence(features, hidden)
+            logits, value = self.actor_critic(output)
+            return logits, value, hidden
+        h,bank=self.initial_hidden(features.shape[0]) if hidden is None else hidden
+        # The bank influences the heads; writes depend on the current GRU
+        # and retrieved context. No future observation enters the current read.
+        output,h=self.temporal.sequence(features,h)
+        fused=[]
+        for t in range(output.shape[1]):
+            z,bank=self.memory_bank(output[:,t],bank)
+            fused.append(z)
+        logits,value=self.actor_critic(torch.stack(fused,dim=1))
+        return logits,value,(h,bank)
 
     def forward_step(self, frame, hidden=None):
         logits, value, hidden = self.recurrent_features(self.encode_frames(frame).unsqueeze(1), hidden)

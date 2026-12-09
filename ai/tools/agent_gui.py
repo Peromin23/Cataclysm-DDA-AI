@@ -152,6 +152,21 @@ def main():
         w = ttk.Checkbutton(model_tab,text=label,variable=var)
         w.grid(row=i,column=0,columnspan=2,sticky="w",pady=4)
         settings_widgets.append((w,"normal"))
+    bank_widgets=[]
+    model_vars["memory_enabled"]=tk.BooleanVar(value=False)
+    bank_toggle=ttk.Checkbutton(model_tab,text="Обучаемый банк воспоминаний",variable=model_vars["memory_enabled"],
+                                command=lambda: refresh_buttons())
+    bank_toggle.grid(row=8,column=0,columnspan=2,sticky="w",pady=4)
+    settings_widgets.append((bank_toggle,"normal"))
+    for row,(key,label,default,choices) in enumerate((
+        ("memory_slots","Ячеек памяти","512",("64","128","256","512","1024","2048")),
+        ("memory_dimension","Размер ключа и значения","256",("64","128","256","512")),
+        ("memory_read_heads","Голов чтения","1",("1","2","4"))),start=9):
+        ttk.Label(model_tab,text=label).grid(row=row,column=0,sticky="w",padx=5,pady=4)
+        model_vars[key]=tk.StringVar(value=default)
+        w=ttk.Combobox(model_tab,textvariable=model_vars[key],values=choices,state="disabled")
+        w.grid(row=row,column=1,sticky="w")
+        bank_widgets.append(w)
     ttk.Label(model_tab,text="Изменение сетки, GRU или голов требует совместимых весов. Stateful GRU: память на весь эпизод. FIFO: 10 кадров для просмотра.\nНастройки применяются при запуске.").grid(row=7,column=0,columnspan=2,sticky="w",pady=10)
     train_tab = ttk.Frame(tabs, padding=12)
     tabs.add(train_tab, text="Обучение PPO")
@@ -370,7 +385,11 @@ def main():
             opts = dict(cache=model_vars["cache"].get(), deduplicate=model_vars["deduplicate"].get(),
                         precision=model_vars["precision"].get(), max_frames=int(model_vars["microbatch"].get()),
                         model_options=dict(adaptive_pool_size=pool, gru_hidden_size=int(model_vars["hidden"].get()),
-                                           mlp_heads=model_vars["mlp"].get()))
+                                           mlp_heads=model_vars["mlp"].get(),
+                                           memory_enabled=model_vars["memory_enabled"].get(),
+                                           memory_slots=int(model_vars["memory_slots"].get()),
+                                           memory_dimension=int(model_vars["memory_dimension"].get()),
+                                           memory_read_heads=int(model_vars["memory_read_heads"].get())))
             train_opts = None
             if policy.get() == "training":
                 train_opts = {k:type(v)(ppo_vars[k].get()) for k,v in defaults.items()}
@@ -521,6 +540,8 @@ def main():
         ready = bool((last_snapshot or {}).get("ready"))
         for w, normal in settings_widgets:
             w.configure(state="disabled" if active or busy or stopping else normal)
+        for w in bank_widgets:
+            w.configure(state="readonly" if model_vars["memory_enabled"].get() and not (active or busy or stopping) else "disabled")
         for key,b in buttons.items():
             enabled = ((key == "start" and not active and not busy and not stopping)
                        or (key == "stop" and (active or busy) and not stopping)

@@ -21,7 +21,10 @@ def architecture(factory, options):
     options = dict(options or {})
     if factory == "cdda_agent:create_model":
         options = dict(cnn_feature_size=256, gru_hidden_size=256, gru_num_layers=1,
-                       adaptive_pool_size=(4,4), mlp_heads=False) | options
+                       adaptive_pool_size=(4,4), mlp_heads=False,
+                       memory_enabled=False,memory_slots=512,memory_dimension=256,memory_read_heads=1) | options
+        if not options["memory_enabled"]:
+            options.update(memory_slots=512,memory_dimension=256,memory_read_heads=1)
     return canonical(options)
 
 

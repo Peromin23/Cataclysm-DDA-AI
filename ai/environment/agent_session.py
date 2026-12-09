@@ -157,7 +157,7 @@ class AgentSession:
                                 capture_profiles=sorted(set(x["capture_profile_id"] for x in self.infos)),
                                 rewards=rewards, slots=n)
                 if getattr(self.model, 'recurrent', False):
-                    metadata['memory_mode']='stateful-gru-v1'
+                    metadata['memory_mode']='stateful-gru-bank-v1' if getattr(self.model,'bank_enabled',False) else 'stateful-gru-v1'
                 base = Path(checkpoint_directory or ROOT / "checkpoints").expanduser().resolve()
                 run_dir = base / (datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8])
                 self.checkpoints = CheckpointManager(run_dir, metadata, checkpoint_keep)
