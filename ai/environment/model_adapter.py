@@ -38,6 +38,7 @@ class ModelAdapter:
             raise ValueError("Model factory must be module:function")
         self.model = getattr(importlib.import_module(module), name)(action_count, **(model_options or {})).to(self.device)
         self.bank_enabled = getattr(self.model,'memory_bank',None) is not None
+        self.action_input = hasattr(self.model,'action_embedding')
         if checkpoint:
             # Full checkpoints can also initialize a fresh policy. Never restore
             # optimizer/counters through this path; never unpickle executable code.
@@ -59,10 +60,13 @@ class ModelAdapter:
             # Only the explicit upgrade from a complete base state is allowed.
             expected=set(self.model.state_dict())
             supplied=set(payload)
-            fresh={k for k in expected if k.startswith("memory_bank.")}
-            if self.bank_enabled and fresh and supplied==expected-fresh:
+            bank_keys={k for k in expected if k.startswith("memory_bank.")}
+            action_keys={k for k in expected if k.startswith(("action_embedding.","action_projection."))}
+            missing=expected-supplied
+            allowed=[set(),bank_keys,action_keys,bank_keys|action_keys]
+            if missing and missing in allowed and not supplied-expected:
                 result=self.model.load_state_dict(payload,strict=False)
-                if set(result.missing_keys)!=fresh or result.unexpected_keys:
+                if set(result.missing_keys)!=missing or result.unexpected_keys:
                     raise ValueError("Incomplete base weights")
             else:
                 self.model.load_state_dict(payload,strict=True)
@@ -147,13 +151,17 @@ class ModelAdapter:
         prior = self._memory if infos is not None else {}
         next_memory, logits, values = {}, [None]*len(keys), [None]*len(keys)
         pending, inputs, hidden, frame_ids, unique, features = [], [], [], [], {}, []
+        prev_actions=[]
         for i,key in enumerate(keys):
             step = infos[i]["step_id"] if infos is not None else 0
             old = prior.get(key)
+            previous=int(infos[i].get("previous_action",-1)) if infos is not None else -1
+            if not -1<=previous<self.action_count or (step==0 and previous!=-1):
+                raise ValueError("Invalid previous action")
             rgb = pixels[i,-1]
             raw = rgb.tobytes()
             if old is not None and step == old["step"]:
-                if raw != old["raw"]:
+                if raw != old["raw"] or previous!=old.get("previous_action",-1):
                     raise ValueError("Changed pixels for the same recurrent step")
                 if old["revision"] == self._revision:
                     next_memory[key] = old
@@ -177,15 +185,17 @@ class ModelAdapter:
                         unique[raw] = index
             pending.append((i,key,step,raw))
             hidden.append(h)
+            prev_actions.append(previous)
             frame_ids.append(index)
             features.append(z)
         if pending:
             encoded = self._encode(inputs) if inputs else None
             z = torch.stack([encoded[j] if j is not None else f for j,f in zip(frame_ids,features)])
-            out,val,after = self.model.recurrent_features(z.unsqueeze(1),_cat(hidden,torch))
+            kwargs=dict(previous_actions=torch.tensor(prev_actions,device=self.device).reshape(-1,1)) if self.action_input else {}
+            out,val,after = self.model.recurrent_features(z.unsqueeze(1),_cat(hidden,torch),**kwargs)
             for j,(i,key,step,raw) in enumerate(pending):
                 logits[i],values[i] = out[j,0],val[j,0]
-                next_memory[key] = dict(step=step,raw=raw,before=_clone(hidden[j]),
+                next_memory[key] = dict(step=step,raw=raw,previous_action=prev_actions[j],before=_clone(hidden[j]),
                                         after=_slice(after,j),logits=logits[i],value=values[i],
                                         revision=self._revision)
                 if self.bank_enabled:

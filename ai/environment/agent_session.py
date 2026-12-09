@@ -193,6 +193,8 @@ class AgentSession:
                                 rewards=rewards, slots=n)
                 if getattr(self.model, 'recurrent', False):
                     metadata['memory_mode']='stateful-gru-bank-v1' if getattr(self.model,'bank_enabled',False) else 'stateful-gru-v1'
+                if getattr(self.model,"action_input",False):
+                    metadata["action_input"]="previous-action-residual-v1"
                 base = Path(checkpoint_directory or ROOT / "checkpoints").expanduser().resolve()
                 run_dir = base / (datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8])
                 self.checkpoints = CheckpointManager(run_dir, metadata, checkpoint_keep)
@@ -485,7 +487,7 @@ class AgentSession:
                 or info["input_source"] != "initial"
                 or not all(np.array_equal(obs[0], frame) for frame in obs[1:])):
             raise ValueError("Invalid initial observation/FIFO")
-        self.observations[i], self.infos[i] = obs, dict(info)
+        self.observations[i], self.infos[i] = obs, dict(info,previous_action=-1)
         self.records[i].update(episode_reward=0.0, reward=None, action=None,
                                value=None, probability=None, episode_steps=0, episode_game_seconds=0.0)
         self.faults.pop(i, None)
@@ -515,7 +517,7 @@ class AgentSession:
             self._record_demo(old[-1],prev,action,row)
         if self.trainer is not None:
             self.trainer.record(i, old, prev, row, action, value, log_prob)
-        self.observations[i], self.infos[i] = obs, dict(info)
+        self.observations[i], self.infos[i] = obs, dict(info,previous_action=int(action))
         record = self.records[i]
         record["steps"] += 1
         record["episode_steps"] += 1

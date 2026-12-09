@@ -57,6 +57,7 @@ def _epoch(adapter,items,config,optimizer=None,scaler=None,cancel=None,progress=
         # Each contiguous recording starts with empty hidden/bank; a mid-episode
         # recording is a new segment, never reconstruct an unseen prefix.
         state=model.initial_hidden(1)
+        previous=-1
         for data in iter_chunks(path,meta):
             for start in range(0,len(data["actions"]),config.sequence_length):
                 _check_cancel(cancel)
@@ -69,7 +70,9 @@ def _epoch(adapter,items,config,optimizer=None,scaler=None,cancel=None,progress=
                       enabled=adapter.precision!="fp32"):
                     z=torch.cat([checkpoint(model.encode_frames,part,use_reentrant=False) if training else
                                  model.encode_frames(part) for part in x.split(config.microbatch)],dim=0)
-                    logits,_,next_state=model.recurrent_features(z.unsqueeze(0),state)
+                    prev=torch.cat((y.new_tensor([previous]),y[:-1])).unsqueeze(0)
+                    logits,_,next_state=model.recurrent_features(z.unsqueeze(0),state,previous_actions=prev)
+                    previous=int(data["actions"][stop-1])
                     logits=logits[0].float()
                     loss=torch.nn.functional.cross_entropy(logits,y)
                 if not torch.isfinite(loss):

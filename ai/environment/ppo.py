@@ -61,6 +61,7 @@ class Transition:
     hidden_after: object = None
     bank_before: object = None
     bank_after: object = None
+    previous_action: int = -1
 
 
 class RolloutBuffer:
@@ -133,7 +134,7 @@ class RolloutBuffer:
             self.bank_tails[slot]=(len(self.rows),count)
         self.rows.append(Transition(slot, key, next_key, window, next_window, int(action),
                                     float(reward), float(value), float(log_prob),
-                                    bool(terminated), bool(truncated), elapsed, before, after, bank_before, bank_after))
+                                    bool(terminated), bool(truncated), elapsed, before, after, bank_before, bank_after,int(info.get('previous_action',-1))))
         if terminated or truncated:
             self.tails.pop(slot, None)
         else:
@@ -206,7 +207,7 @@ class PPOTrainer:
             logits, values = self.model(x)
         return logits.float(), values.float().reshape(-1)
 
-    def _recurrent_forward(self, windows, hidden, bank=None):
+    def _recurrent_forward(self, windows, hidden, bank=None, previous_actions=None):
         torch = self.torch
         from torch.utils.checkpoint import checkpoint
         x=torch.from_numpy(self.buffer.pixels(windows)[:,-1]).to(self.adapter.device,dtype=torch.float32).div_(255)
@@ -222,7 +223,8 @@ class PPOTrainer:
                    if torch.is_grad_enabled() else self.model.encode_frames(chunk)
                    for chunk in x.split(self.config.microbatch)]
             z=torch.cat(parts,dim=0).unsqueeze(0)
-            logits,values,_=self.model.recurrent_features(z,h)
+            kwargs=dict(previous_actions=torch.as_tensor(previous_actions,device=self.adapter.device,dtype=torch.long).reshape(1,-1)) if previous_actions is not None and hasattr(self.model,'action_embedding') else {}
+            logits,values,_=self.model.recurrent_features(z,h,**kwargs)
         return logits[0].float(),values[0].float().reshape(-1)
 
     def _minibatches(self,rows):
@@ -295,7 +297,7 @@ class PPOTrainer:
         with self.torch.no_grad():
             if self.recurrent:
                 for i in pending:
-                    _,v=self._recurrent_forward([rows[i].next_window],rows[i].hidden_after,rows[i].bank_after)
+                    _,v=self._recurrent_forward([rows[i].next_window],rows[i].hidden_after,rows[i].bank_after,[rows[i].action])
                     result[i]=v.item()
             else:
                 for start in range(0,len(pending),self.config.microbatch):
@@ -340,7 +342,7 @@ class PPOTrainer:
                     self.optimizer.zero_grad(set_to_none=True)
                     for ix in segments:
                         if self.recurrent:
-                            logits,v=self._recurrent_forward([rows[i].window for i in ix],rows[ix[0]].hidden_before,rows[ix[0]].bank_before)
+                            logits,v=self._recurrent_forward([rows[i].window for i in ix],rows[ix[0]].hidden_before,rows[ix[0]].bank_before,[rows[i].previous_action for i in ix])
                         else:
                             logits,v=self._forward([rows[i].window for i in ix])
                         dist = torch.distributions.Categorical(logits=logits)

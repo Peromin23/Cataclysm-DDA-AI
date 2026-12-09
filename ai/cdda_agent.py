@@ -134,6 +134,11 @@ class CDDAAgent(nn.Module):
         if type(memory_enabled) is not bool:
             raise ValueError('memory_enabled must be boolean')
         self.memory_bank = MemoryBank(gru_hidden_size,memory_slots,memory_dimension,memory_read_heads) if memory_enabled else None
+        # Preserve old GRU dimensions. Zero-initialized residual admits old weights.
+        self.action_count=num_actions
+        self.action_embedding=nn.Embedding(num_actions+1,32,padding_idx=num_actions)
+        self.action_projection=nn.Linear(32,cnn_feature_size,bias=False)
+        nn.init.zeros_(self.action_projection.weight)
         if mlp_heads:
             self.actor_critic.actor = nn.Sequential(nn.Linear(gru_hidden_size, 256), nn.ReLU(), nn.Linear(256, num_actions))
             self.actor_critic.critic = nn.Sequential(nn.Linear(gru_hidden_size, 256), nn.ReLU(), nn.Linear(256, 1))
@@ -153,7 +158,13 @@ class CDDAAgent(nn.Module):
         h=g.weight_hh_l0.new_zeros(g.num_layers,batch_size,g.hidden_size)
         return (h,self.memory_bank.initial(batch_size)) if self.memory_bank is not None else h
 
-    def recurrent_features(self, features, hidden=None):
+    def recurrent_features(self, features, hidden=None, previous_actions=None):
+        if previous_actions is not None:
+            if previous_actions.shape!=features.shape[:2]:
+                raise ValueError('Previous-action sequence shape mismatch')
+            ids=previous_actions.to(device=features.device,dtype=torch.long)
+            ids=torch.where(ids<0,self.action_count,ids)
+            features=features+self.action_projection(self.action_embedding(ids))
         if self.memory_bank is None:
             output, hidden = self.temporal.sequence(features, hidden)
             logits, value = self.actor_critic(output)
@@ -169,8 +180,9 @@ class CDDAAgent(nn.Module):
         logits,value=self.actor_critic(torch.stack(fused,dim=1))
         return logits,value,(h,bank)
 
-    def forward_step(self, frame, hidden=None):
-        logits, value, hidden = self.recurrent_features(self.encode_frames(frame).unsqueeze(1), hidden)
+    def forward_step(self, frame, hidden=None, previous_actions=None):
+        prev=None if previous_actions is None else previous_actions.reshape(-1,1)
+        logits, value, hidden = self.recurrent_features(self.encode_frames(frame).unsqueeze(1), hidden,prev)
         return logits[:, 0], value[:, 0], hidden
 
     def forward(self, x):
