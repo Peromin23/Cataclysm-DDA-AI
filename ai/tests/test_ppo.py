@@ -209,6 +209,44 @@ class OptimizerTests(unittest.TestCase):
         self.assertGreater(metrics["bank_grad_norm"],0.)
         self.assertFalse(trainer.buffer.rows)
 
+    def test_cancel_partial_update_never_checkpointable(self):
+        import torch
+        from threading import Event
+        from environment.autonomy import StopRequested
+        class Net(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.actor=torch.nn.Linear(12,2)
+                self.critic=torch.nn.Linear(12,1)
+            def forward(self,x):
+                x=x.flatten(1)
+                return self.actor(x),self.critic(x)
+        model=Net()
+        adapter=SimpleNamespace(torch=torch,model=model,device=torch.device("cpu"),
+                                precision="fp32",clear_cache=lambda:None)
+        trainer=PPOTrainer(adapter,PPOConfig(horizon=2,epochs=3,minibatch=1),1)
+        x=np.zeros((3,1,2,2),np.uint8)
+        y=x.copy();y[-1]=255
+        z=y.copy();z[:-1]=y[1:];z[-1]=100
+        for i,(before,after) in enumerate(((x,y),(y,z))):
+            with torch.no_grad():
+                logits,v=model(torch.from_numpy(before[None]).float()/255)
+                lp=torch.distributions.Categorical(logits=logits).log_prob(torch.tensor([0]))
+            trainer.record(0,before,info(i),(after,float(i+1),i==1,False,info(i+1)),0,v.item(),lp.item())
+        cancel=Event()
+        progress=[]
+        def notify(p):
+            progress.append(p)
+            if p["minibatches"]==1:cancel.set()
+        with self.assertRaises(StopRequested):
+            trainer.update(progress=notify,cancel=cancel)
+        self.assertTrue(trainer.failed)
+        self.assertEqual(trainer.updates,0)
+        self.assertEqual(trainer.trained_steps,0)
+        self.assertFalse(trainer.buffer.rows)
+        self.assertEqual(progress[-1]["minibatches"],1)
+        with self.assertRaises(RuntimeError):trainer.update()
+
     def test_tiny_training(self):
         import torch
         class Net(torch.nn.Module):
