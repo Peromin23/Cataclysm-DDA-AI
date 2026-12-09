@@ -15,20 +15,12 @@ import zipfile
 import numpy as np
 from .env import load_manifest
 from .frame_buffer import SHAPE
+from .safe_io import atomic_json,read_json,require_plain,load_npz
 
 FORMAT="cdda-human-demo-v1"
 FRAME_SHAPE=SHAPE[1:]
 IDENTITY=("instance_id","generation_id","episode_id","capture_profile_id")
 MAX_CHUNK=256
-
-
-def atomic_json(path,data):
-    tmp=path.with_name(path.name+".tmp")
-    with tmp.open("w",encoding="utf-8") as stream:
-        json.dump(data,stream,ensure_ascii=False,indent=2,allow_nan=False,default=str)
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.replace(tmp,path)
 
 
 def identity(info):
@@ -138,22 +130,30 @@ class DemoWriter:
 
 
 def read_meta(path):
-    path=Path(path).resolve()
-    meta=json.loads((path/"metadata.json").read_text(encoding="utf-8"))
+    path=require_plain(path)
+    meta=read_json(path/"metadata.json")
+    if not isinstance(meta,dict):
+        raise ValueError("Invalid demonstration metadata")
     actions,version,digest=load_manifest()
     if (meta.get("format")!=FORMAT or meta.get("source")!="human" or meta.get("manifest_hash")!=digest or
             meta.get("manifest_version")!=version or meta.get("action_count")!=len(actions) or
             meta.get("frame_shape")!=list(FRAME_SHAPE)):
         raise ValueError(f"Incompatible demonstration: {path}")
-    if (set(meta["identity"])!=set(IDENTITY) or type(meta["start_step"]) is not int or meta["start_step"]<0 or
+    if (not isinstance(meta["identity"],dict) or set(meta["identity"])!=set(IDENTITY) or
+            any(not isinstance(v,str) or not v or len(v)>256 for v in meta["identity"].values()) or
+            type(meta["start_step"]) is not int or not 0<=meta["start_step"]<2**63 or
             type(meta["chunk_size"]) is not int or not 1<=meta["chunk_size"]<=MAX_CHUNK or
-            type(meta["steps"]) is not int or meta["steps"]<0):
+            type(meta["steps"]) is not int or not 0<=meta["steps"]<2**63-meta["start_step"] or
+            not isinstance(meta["chunks"],list) or not isinstance(meta.get("settings",{}),dict) or
+            (meta.get("seed") is not None and type(meta["seed"]) is not int)):
+
         raise ValueError("Invalid demonstration metadata")
     total=0
     for i,chunk in enumerate(meta["chunks"]):
         if (chunk["file"]!=f"chunk-{i:08d}.npz" or type(chunk["count"]) is not int or
                 not 1<=chunk["count"]<=meta["chunk_size"] or not (path/chunk["file"]).is_file()):
             raise ValueError("Invalid demonstration chunk index")
+        require_plain(path/chunk["file"])
         total+=chunk["count"]
     if total!=meta["steps"]:
         raise ValueError("Demonstration count mismatch")
@@ -171,7 +171,7 @@ def list_demos(root):
         try:
             m=read_meta(path)
             if m["steps"]:
-                result.append(dict(path=str(path.resolve()),**m))
+                result.append(dict(m,path=str(path.resolve())))
         except (OSError,ValueError,TypeError,KeyError):
             # Invalid directories stay on disk; explicit selection reports error.
             continue
@@ -179,7 +179,7 @@ def list_demos(root):
 
 
 def iter_chunks(path,meta=None):
-    path=Path(path).resolve()
+    path=require_plain(path)
     meta=read_meta(path) if meta is None else meta
     next_step=meta["start_step"]
     previous=None
@@ -189,15 +189,17 @@ def iter_chunks(path,meta=None):
         target=path/chunk["file"]
         if ended:
             raise ValueError("Data after terminal")
-        # Bound uncompressed bytes before NumPy loads data.
-        with zipfile.ZipFile(target) as z:
-            if sum(x.file_size for x in z.infolist())>(n+1)*int(np.prod(FRAME_SHAPE))+n*65536+65536:
-                raise ValueError("Oversized demonstration chunk")
-        with np.load(target,allow_pickle=False) as data:
-            required={"frames","actions","rewards","elapsed","terminated","truncated","steps","breakdown","reason"}
-            if set(data.files)!=required:
-                raise ValueError("Unexpected demonstration arrays")
-            d={key:data[key] for key in required}
+        def exact(shape,dtype):
+            return lambda s,d:s==shape and d==np.dtype(dtype)
+        def text(s,d):
+            return s==(n,) and d.kind=="U" and d.itemsize<=32768
+        rules=dict(frames=exact((n+1,)+FRAME_SHAPE,np.uint8),
+                   actions=exact((n,),np.int64),steps=exact((n,),np.int64),
+                   rewards=exact((n,),np.float64),elapsed=exact((n,),np.float64),
+                   terminated=exact((n,),np.bool_),truncated=exact((n,),np.bool_),
+                   breakdown=text,reason=text)
+        d=load_npz(target,rules,(n+1)*math.prod(FRAME_SHAPE)+n*65536+65536)
+        required=set(rules)
         frames=d["frames"]
         if frames.shape!=(n+1,)+FRAME_SHAPE or frames.dtype!=np.uint8:
             raise ValueError("Invalid recorded frames")
@@ -230,7 +232,7 @@ def split_demos(paths,validation_fraction,seed):
     profiles=set()
     seen=set()
     for path in paths:
-        path=Path(path).resolve()
+        path=require_plain(path)
         if path in seen:
             continue
         seen.add(path)

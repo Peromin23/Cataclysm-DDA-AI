@@ -15,6 +15,7 @@ from .demonstrations import read_meta,iter_chunks,atomic_json
 from .checkpoint import FORMAT,architecture
 from .env import load_manifest
 from .frame_buffer import SHAPE
+from .safe_io import linked,require_plain,read_json
 
 MODEL_FORMAT="cdda-model-card-v1"
 FACTORY="cdda_agent:create_model"
@@ -65,13 +66,15 @@ def model_info(path):
 
 def _safe_tree(root):
     root=Path(root)
-    if not root.is_dir() or root.is_symlink() or getattr(root,"is_junction",lambda:False)():
+    if not root.is_dir():
         return
+    try:require_plain(root)
+    except (OSError,ValueError):return
     for current,dirs,files in os.walk(root,followlinks=False):
-        dirs[:]=[d for d in dirs if not (Path(current)/d).is_symlink() and not getattr(Path(current)/d,"is_junction",lambda:False)()]
+        dirs[:]=[d for d in dirs if not linked(Path(current)/d)]
         for name in files:
             p=Path(current)/name
-            if not p.is_symlink() and p.is_file():
+            if p.is_file() and not linked(p):
                 yield p
 
 def model_files(root):
@@ -145,13 +148,16 @@ def export_demos(paths,output):
         Path(tmp).unlink(missing_ok=True)
 
 def import_demos(source,root):
-    root=Path(root).resolve()
+    root=Path(root).absolute()
     root.mkdir(parents=True,exist_ok=True)
+    require_plain(root)
     stage=Path(tempfile.mkdtemp(prefix=".import-",dir=root))
     published=[]
     try:
         with zipfile.ZipFile(source) as z:
             entries=z.infolist()
+            if len(entries)>100000:
+                raise ValueError("Too many archive entries")
             names=set()
             total=0
             for entry in entries:
@@ -212,9 +218,9 @@ def resource_inventory(root):
     return result
 
 def _direct_child(path,base):
-    raw=Path(path)
-    base=Path(base).resolve()
-    if raw.is_symlink() or getattr(raw,"is_junction",lambda:False)() or raw.resolve().parent!=base:
+    raw=require_plain(path)
+    base=require_plain(base)
+    if raw.parent!=base:
         raise ValueError("Not a managed direct child")
     return raw.resolve()
 
@@ -225,12 +231,12 @@ def delete_demo(path,root):
     for current,dirs,files in os.walk(path,followlinks=False):
         for name in dirs+files:
             p=Path(current)/name
-            if p.is_symlink() or getattr(p,"is_junction",lambda:False)():
+            if linked(p):
                 raise ValueError("Linked demo is not removable")
     shutil.rmtree(path)
 
 def delete_model(path,root,protected=()):
-    p=Path(path)
+    p=require_plain(path)
     allowed={Path(x["path"]) for x in model_files(root)}
     if p.is_symlink() or p.resolve() not in allowed or p.resolve() in {Path(x).resolve() for x in protected if x}:
         raise ValueError("Model is not managed or is in use")
@@ -258,14 +264,14 @@ def stopped_worlds(root):
                 continue
 
 def delete_world(path,root,*,allow_kept=False):
-    p=Path(path).resolve()
+    p=require_plain(path)
     worlds={x:m for x,m in stopped_worlds(root)}
     if p not in worlds or (worlds[p].get("keep_worlds",True) and not allow_kept):
         raise ValueError("World is not a confirmed stopped managed instance")
     for current,dirs,files in os.walk(p,followlinks=False):
         for name in dirs+files:
             child=Path(current)/name
-            if child.is_symlink() or getattr(child,"is_junction",lambda:False)():
+            if linked(child):
                 raise ValueError("Linked world is not removable")
     size=sum(x.stat().st_size for x in _safe_tree(p))
     shutil.rmtree(p)
@@ -301,6 +307,7 @@ def cleanup(root,keep=5,replay_days=30,protected=(),world_days=0):
         if p.is_dir():
             result.append((str(p),delete_world(p,root)))
             continue
+        require_plain(p)
         size=p.stat().st_size
         p.unlink()
         for suffix in (".model.json",".json"):

@@ -74,9 +74,12 @@ class ReplayRecorder:
 
 
 def load_replay(path):
-    with np.load(path,allow_pickle=False) as data:
-        metadata=json.loads(str(data["metadata"].item()))
-        frames=data["frames"]
+    from .safe_io import load_npz
+    data=load_npz(path,dict(frames=lambda s,d:len(s)==4 and 1<=s[0]<=257 and s[1:]==(3,480,640) and d==np.dtype(np.uint8),
+                            metadata=lambda s,d:s==() and d.kind=="U" and d.itemsize<=2*1024**2),
+                  257*3*480*640+3*1024**2)
+    metadata=json.loads(str(data["metadata"].item()))
+    frames=data["frames"]
     if (metadata.get("format")!="cdda-replay-v1" or frames.dtype!=np.uint8
             or frames.ndim!=4 or frames.shape[1]!=3 or not 1<=len(frames)<=257
             or len(metadata["events"])!=len(frames)):

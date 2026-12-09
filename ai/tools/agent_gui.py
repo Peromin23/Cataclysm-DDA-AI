@@ -15,6 +15,7 @@ from PIL import Image, ImageTk
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from environment.agent_session import AgentSession
+from environment.safe_io import DataRootLease
 from environment.ppo import PPOConfig
 from environment.autonomy import AutonomyConfig, StopRequested
 from environment.replay import load_replay
@@ -33,6 +34,12 @@ def main():
     parser.add_argument("--ui-check", action="store_true", help="Build and close the UI without launching games")
     args = parser.parse_args()
     root = tk.Tk()
+    try:
+        lease=DataRootLease(Path(os.environ.get("CDDA_AI_DATA_DIR",str(ROOT)))) if not args.ui_check else None
+    except (OSError,ValueError,RuntimeError) as exc:
+        messagebox.showerror("CDDA AI Studio",str(exc),parent=root)
+        root.destroy()
+        return
     root.title("CDDA AI Studio | Управление агентом")
     root.geometry("1320x880")
     root.minsize(1000, 680)
