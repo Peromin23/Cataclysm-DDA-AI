@@ -15,9 +15,11 @@ import zipfile
 import numpy as np
 from .env import load_manifest
 from .frame_buffer import SHAPE
+from .frame_archive import write_delta_npz,decode_delta_frames
 from .safe_io import atomic_json,read_json,require_plain,load_npz
 
-FORMAT="cdda-human-demo-v1"
+LEGACY_FORMAT="cdda-human-demo-v1"
+FORMAT="cdda-human-demo-v2"
 FRAME_SHAPE=SHAPE[1:]
 IDENTITY=("instance_id","generation_id","episode_id","capture_profile_id")
 MAX_CHUNK=256
@@ -101,7 +103,7 @@ class DemoWriter:
         action,reward,elapsed,terminated,truncated,breakdown,reason=zip(*self.rows)
         try:
             with tmp.open("wb") as stream:
-                np.savez_compressed(stream,frames=np.stack(self.frames),actions=np.asarray(action,np.int64),
+                write_delta_npz(stream,self.frames,actions=np.asarray(action,np.int64),
                     rewards=np.asarray(reward,np.float64),elapsed=np.asarray(elapsed,np.float64),
                     terminated=np.asarray(terminated,np.bool_),truncated=np.asarray(truncated,np.bool_),
                     steps=np.arange(self.next_step-n,self.next_step,dtype=np.int64),
@@ -136,7 +138,7 @@ def read_meta(path):
     if not isinstance(meta,dict):
         raise ValueError("Invalid demonstration metadata")
     actions,version,digest=load_manifest()
-    if (meta.get("format")!=FORMAT or meta.get("source")!="human" or meta.get("manifest_hash")!=digest or
+    if (meta.get("format") not in (FORMAT,LEGACY_FORMAT) or meta.get("source")!="human" or meta.get("manifest_hash")!=digest or
             meta.get("manifest_version")!=version or meta.get("action_count")!=len(actions) or
             meta.get("frame_shape")!=list(FRAME_SHAPE)):
         raise ValueError(f"Incompatible demonstration: {path}")
@@ -204,6 +206,8 @@ def iter_chunks(path,meta=None):
         d=load_npz(target,rules,(n+1)*math.prod(FRAME_SHAPE)+n*65536+65536)
         required=set(rules)
         frames=d["frames"]
+        if meta["format"]==FORMAT:
+            decode_delta_frames(frames)
         if frames.shape!=(n+1,)+FRAME_SHAPE or frames.dtype!=np.uint8:
             raise ValueError("Invalid recorded frames")
         if any(d[k].shape!=(n,) for k in required-{"frames"}):
