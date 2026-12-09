@@ -1,0 +1,43 @@
+"""Versioned local UI settings and inexpensive configuration-only RAM estimates."""
+from pathlib import Path
+from types import SimpleNamespace
+from environment.safe_io import read_json, atomic_json
+from environment.memory_budget import estimate_memory
+from environment.ppo import PPOConfig
+from environment.frame_buffer import FRAME_BYTES, HISTORY
+
+
+def load_settings(path, variables):
+    if not Path(path).exists():
+        return
+    data=read_json(path)
+    if not isinstance(data,dict) or data.get("version")!=1 or not isinstance(data.get("values"),dict):
+        raise ValueError("Неподдерживаемый формат настроек Studio")
+    for key,var in variables.items():
+        value=data["values"].get(key)
+        if type(value) is type(var.get()) and (not isinstance(value,str) or len(value)<=8192):
+            var.set(value)
+
+
+def save_settings(path,variables):
+    atomic_json(path,dict(version=1,values={key:var.get() for key,var in variables.items()}))
+
+
+def forecast(slots,policy,ppo,model,replay,evaluation_slots=0):
+    if type(slots) is not int or not 1<=slots<=64:
+        raise ValueError("Количество игр должно быть от 1 до 64")
+    if policy=="manual":
+        slots=1
+    if policy!="training":
+        return dict(typical_bytes=slots*(HISTORY+1)*FRAME_BYTES,
+                    upper_buffer_bytes=slots*(HISTORY+1)*FRAME_BYTES,slots=slots,evaluation_slots=0)
+    config=PPOConfig(**ppo)
+    gru=SimpleNamespace(num_layers=1,hidden_size=int(model["gru_hidden_size"]))
+    bank=SimpleNamespace(slots=int(model["memory_slots"]),dimension=int(model["memory_dimension"])) if model["memory_enabled"] else None
+    net=SimpleNamespace(temporal=SimpleNamespace(gru=gru),memory_bank=bank)
+    n=int(replay["frames"]) if replay["enabled"] else 0
+    if not 0<=n<=256:
+        raise ValueError("Некорректное число кадров Replay")
+    b=estimate_memory(slots,config,SimpleNamespace(recurrent=True,model=net),n)
+    b.update(slots=slots,evaluation_slots=evaluation_slots)
+    return b
