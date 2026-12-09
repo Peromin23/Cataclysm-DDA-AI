@@ -75,6 +75,25 @@ class LauncherTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 launcher.validate_active(root,state)
 
+    def test_download_url_and_redirect_policy(self):
+        import urllib.request
+        from unittest.mock import patch
+        good="https://github.com/Peromin23/Cataclysm-DDA-AI/releases/download/test/agent.zip"
+        for url in (good,"https://api.github.com/repos/example/test",
+                    "https://release-assets.githubusercontent.com/example",
+                    "https://www.python.org/ftp/python/test.exe"):
+            self.assertEqual(launcher.validate_download_url(url),url)
+        for url in ("file:///tmp/test", "http://github.com/test",
+                    "https://github.com.evil.example/test",
+                    "https://evil.example/test","https://user@github.com/test",
+                    "https://github.com:444/test"):
+            with self.assertRaises(ValueError):launcher.validate_download_url(url)
+            with self.assertRaises(ValueError):launcher.TrustedRedirect().redirect_request(
+                urllib.request.Request(good),None,302,"",{},url)
+        with patch("urllib.request.build_opener") as opener:
+            with self.assertRaises(ValueError):launcher.request("file:///tmp/test")
+            opener.assert_not_called()
+
     def test_extract(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
