@@ -27,9 +27,9 @@ Python, Git and manual compilation are not needed for the installer. NVIDIA driv
 
 ## Results and limitations
 
-A historical CPU smoke test completed 4,096 transitions and four PPO updates with checkpoint recovery (older model). A matched 160-transition CPU experiment improved throughput from 3.139 to 4.623 transitions/s (+47.3%) with 20 identical exported frame hashes. These are engineering measurements, not evidence that the agent has learned to survive. CUDA throughput, long-run policy quality and interactive Windows validation are not established.
+The v0.2.2 recurrent agent completed 4,096 CPU transitions and four PPO updates. A matched 160-transition CPU benchmark on the release game binary improved throughput from 3.838 to 5.319 transitions/s (+38.6%). Recovery and crash-injection regressions remain open. These are engineering measurements, not evidence that the agent has learned to survive. CUDA throughput, long-run policy quality and interactive Windows validation are not established.
 
-[Verification status](ai/docs/STATUS.md) · [Benchmark data](ai/research/results/2026-12-09-cpu-comparison.json) · [Methodology](ai/docs/BENCHMARK.md)
+[Verification status](ai/docs/STATUS.md) · [Benchmark data](ai/research/results/2026-12-09-v022-cpu-comparison.json) · [Methodology](ai/docs/BENCHMARK.md)
 
 ## Documentation
 

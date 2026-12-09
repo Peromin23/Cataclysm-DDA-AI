@@ -99,11 +99,12 @@ def main():
     p.add_argument("--game-commit",help="Require this previously verified compatible game revision")
     p.add_argument("--installer",required=True,type=Path)
     p.add_argument("--output",required=True,type=Path)
+    p.add_argument("--qualify-only",action="store_true",help="Validate candidate without creating a release")
     args=p.parse_args()
     out=args.output.resolve();out.mkdir(parents=True,exist_ok=True)
     manifests=release_manifests()
     previous=next((m for _,m in manifests if m["format"]==2),None)
-    if previous and previous["agent"]["version"]==args.head:
+    if previous and previous["agent"]["version"]==args.head and not args.qualify_only:
         print("This commit is already published")
         return
     release_version=bump(previous["release_version"]) if previous else "0.2.0"
@@ -170,6 +171,9 @@ def main():
     # Qualify the exact candidate before any public release or tag is created.
     qualify(out, manifest, args.head)
     files.append(out/"qualification.json")
+    if args.qualify_only:
+        print("Candidate qualification passed; no release published")
+        return
     previous_head=previous["agent"]["version"] if previous else None
     changes=change_notes(previous_head,args.head)
     notes=(f"## Components\n\nGame v{game['display_version']} — {game['version'][:9]}\n"

@@ -1,0 +1,19 @@
+{
+  "date": "2026-12-09",
+  "run": "https://github.com/Peromin23/Cataclysm-DDA-AI/actions/runs/48302528380",
+  "baseline": "dd15a06fed71ac627420505b2292a78faa4e0b4d",
+  "optimized": "1edc0856ec469b186103aa4ee1cdc253ac21b549",
+  "game": "8a071d6c52367528f8054ab769af3cc5a666331f",
+  "device": "CPU",
+  "torch": "2.14.1+cpu",
+  "slots": 4,
+  "transitions": 160,
+  "epochs": 2,
+  "seed": 123,
+  "game_seed": 12345,
+  "baseline_transitions_per_second": 3.83779937206737,
+  "optimized_transitions_per_second": 5.318662865551257,
+  "speedup": 1.3858626650111119,
+  "changed_frames_per_trial": 91,
+  "limitations": "Transcribed from successful benchmark trials in workflow logs; overall workflow failed later in crash injection. No claim of full qualification or policy skill."
+}

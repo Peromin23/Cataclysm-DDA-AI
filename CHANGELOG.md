@@ -10,7 +10,7 @@ Dates UTC. Experimental releases; game, agent and installer versions are indepen
 - Game 0.1.1, agent 0.2.2, installer 1.1.4.
 - Recurrent model with previous-action input, optional trainable memory, human gameplay demonstrations and BC, experiment queue and model/resource management.
 - PPO/FIFO performance improvements, direct SDL capture and bounded polling, compressed event/demo archives, Studio operator-interface improvements.
-- Exact-release quick tests passed; clean-install qualification failed on console encoding. See [status](ai/docs/STATUS.md).
+- Exact-release quick tests and four-update recurrent CPU training passed; clean-install qualification failed on console encoding. Crash-injection and recovery tests also failed. See [status](ai/docs/STATUS.md).
 
 ## [0.2.1](https://github.com/Peromin23/Cataclysm-DDA-AI/releases/tag/ai-v0.2.1) — 2026-12-09
 - Game 0.1.0 reused; agent 0.2.1, installer 1.1.1.
