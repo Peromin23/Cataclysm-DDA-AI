@@ -513,16 +513,18 @@ def main():
                     replay_options={k:type(v)(replay_vars[k].get()) for k,v in replay_defaults.items()})
 
     def apply_model(info,resume=False):
+        if resume and info.get('kind') not in ('PPO checkpoint','BC checkpoint'):
+            raise ValueError('Выберите контрольную точку PPO или BC')
         meta=info.get('metadata')
         if meta:
             from environment.env import load_manifest
             if meta.get("manifest_hash")!=load_manifest()[2]:
                 raise ValueError("Модель обучена с другим набором действий")
             if meta.get('factory')!='cdda_agent:create_model':raise ValueError('Неподдерживаемая модель')
-            if meta.get("frame_source") in ("ascii","human"):
-                source.set(meta["frame_source"])
             a=meta['architecture']
             if a.get('cnn_feature_size',256)!=256 or a.get('gru_num_layers',1)!=1:raise ValueError('Архитектура не поддерживается настройками Studio')
+            if meta.get("frame_source") in ("ascii","human"):
+                source.set(meta["frame_source"])
             model_vars['pool'].set('x'.join(map(str,a.get('adaptive_pool_size',[4,4]))))
             model_vars['hidden'].set(str(a.get('gru_hidden_size',256)))
             model_vars['mlp'].set(bool(a.get('mlp_heads',False)))
@@ -549,7 +551,7 @@ def main():
                 demos.table.selection_set([r['path'] for r in meta['expert_dataset'] if r['path'] in demos.rows])
         else:
             weights.set(info['path']);resume_path.set('')
-        library.model_text.set(json.dumps(info,ensure_ascii=False,default=str)[:2500])
+        library.describe_model(info)
         refresh_budget(force=True)
 
     def run_queue():
@@ -563,7 +565,7 @@ def main():
             queue_cancel.clear();submit('queue',library.queue.run,queue_cancel,queue_progress.put)
 
     library=LibraryPanel(tabs,Path(os.environ.get('CDDA_AI_DATA_DIR',str(ROOT))),submit,apply_model,experiment_settings,
-                         lambda:[weights.get(),resume_path.get(),demos.resume_path.get()],run_queue,queue_cancel.set)
+                         lambda:[weights.get(),resume_path.get(),demos.resume_path.get()],run_queue,queue_cancel.set,readers=readers)
 
     def step():
         if controller.active and policy.get()!="manual" and not controller.stopping and not controller.running and controller.pending is None and (last_snapshot or {}).get("ready"):
