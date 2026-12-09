@@ -85,15 +85,28 @@ class StudioPanels:
         hbar.pack(fill="x")
         ttk.Button(hbar,text="Обновить",command=self.refresh_history).pack(side="left")
         ttk.Button(hbar,text="Экспорт выбранного (JSON)",command=self.export_history).pack(side="left",padx=6)
-        self.history_table=self.table(self.history_tab,"Сессии (Ctrl/Shift — сравнение до 4)",
+        history_list=ttk.Frame(self.history_tab)
+        history_list.pack(fill="x")
+        self.history_table=self.table(history_list,"Сессии (Ctrl/Shift — сравнение до 4)",
                                       ("Начало","Режим","Банк","Шаги сессии","PPO","Эпизоды","Сред. жизнь, с","Вылеты","Статус"),
                                       (145,80,75,95,65,75,110,65,100))
         self.history_table.configure(selectmode="extended",height=7)
         self.history_table.bind("<<TreeviewSelect>>",lambda _:self.render_history())
+        metrics=ttk.Frame(self.history_tab)
+        metrics.pack(fill="x",pady=4)
+        ttk.Label(metrics,text="Сравнить:").pack(side="left")
+        self.history_metric=tk.StringVar(value="Выживание, с")
+        selector=ttk.Combobox(metrics,textvariable=self.history_metric,state="readonly",width=35,
+                             values=("Выживание, с","Награда с начала сессии","Игровое время, ч","Действий/с",
+                                     "RAM агента, МиБ","RAM игр, МиБ","VRAM, МиБ","Inference, мс","PPO entropy","PPO KL",
+                                     "Память: Read gate","Память: Write gate","Память: активная доля","Память: градиент",
+                                     "Здоровье, %","Гидратация, %","Питание, %","Бодрость, %"))
+        selector.pack(side="left",padx=4)
+        selector.bind("<<ComboboxSelected>>",lambda _:self.render_history())
         self.history_chart=tk.Canvas(self.history_tab,height=170,background="#f6f7f9",highlightthickness=0)
         self.history_chart.pack(fill="both",expand=True)
         self.history_chart.bind("<Configure>",lambda _:self.render_history())
-        ttk.Label(self.history_tab,text="Средняя длительность последних 20 завершённых жизней без вылетов; X — действия с начала сессии. Последние 500 эпизодов.").pack(anchor="w")
+        ttk.Label(self.history_tab,text="X — действия с начала сессии. Последние 500 записей; выживание — средняя последних 20 terminal без crash, потребности и память — среднее по доступным играм.").pack(anchor="w")
         self.history_detail=tk.Text(self.history_tab,height=10,wrap="word",state="disabled")
         self.history_detail.pack(fill="both",expand=True)
         self.history_rows={}
@@ -257,6 +270,41 @@ class StudioPanels:
         except Exception as exc:
             self.history_text.set("История: "+str(exc))
 
+    @staticmethod
+    def history_series(d,metric):
+        base=d["run"]["base_steps"]
+        if metric=="Выживание, с":
+            return [(x["steps"]-base,x["mean_seconds"]) for x in d["survival"]]
+        initial=d.get("baseline",{})
+        def val(s):
+            t=s.get("training") or {}
+            resources=s.get("resources",{})
+            if metric=="Награда с начала сессии":
+                return s.get("totals",{}).get("total_reward",0)-initial.get("totals",{}).get("total_reward",0)
+            if metric=="Игровое время, ч":
+                return (s.get("game_seconds",0)-initial.get("game_seconds",0))/3600
+            direct={"Действий/с":s.get("steps_per_second"),"RAM агента, МиБ":resources.get("agent_rss_mib"),
+                    "RAM игр, МиБ":s.get("game_ram_mib"),"VRAM, МиБ":resources.get("cuda_used_mib"),
+                    "Inference, мс":s.get("inference_ms"),"PPO entropy":t.get("entropy"),
+                    "PPO KL":t.get("approx_kl"),"Память: градиент":t.get("bank_grad_norm")}
+            if metric in direct:
+                return direct[metric]
+            if metric.startswith("Память:"):
+                rows=s.get("memory",[])
+                key={"Память: Read gate":"read_gate","Память: Write gate":"write_gate"}.get(metric)
+                values=[r[key] for r in rows if key in r] if key else [
+                    r["active"]/max(1,r["slots"]) for r in rows]
+            else:
+                key={"Здоровье, %":"health","Гидратация, %":"hydration","Питание, %":"nutrition","Бодрость, %":"alertness"}.get(metric)
+                values=[r["values"][key] for r in s.get("needs",[]) if key in r.get("values",{})]
+            return sum(values)/len(values) if values else None
+        result=[]
+        for row in d["samples"]:
+            y=val(row["data"])
+            if y is not None and math.isfinite(y):
+                result.append((row["steps"]-base,y))
+        return result
+
     def render_history(self):
         canvas=self.history_chart
         canvas.delete("all")
@@ -267,7 +315,7 @@ class StudioPanels:
                 d=read_run(self.history_path,key)
                 r=d["run"]
                 last=d["samples"][-1]["data"] if d["samples"] else {}
-                series.append((colors[i],[(x["steps"]-r["base_steps"],x["mean_seconds"]) for x in d["survival"]]))
+                series.append((colors[i],self.history_series(d,self.history_metric.get())))
                 detail.append(f"Сессия {key[:8]} ({colors[i]})\nКонфигурация: "+json.dumps(r["metadata"],ensure_ascii=False,default=str)+
                               "\nПоследний снимок: "+json.dumps(last,ensure_ascii=False,default=str)+
                               "\nПричины окончания: "+json.dumps(d["reasons"],ensure_ascii=False))
@@ -275,17 +323,21 @@ class StudioPanels:
             w,h=max(100,canvas.winfo_width()),max(80,canvas.winfo_height())
             if points:
                 x_max=max(1,max(x for x,y in points))
-                y_max=max(1,max(y for x,y in points))
-                canvas.create_text(4,4,anchor="nw",text=f"{y_max:.1f} с")
+                y_min=min(0,min(y for x,y in points))
+                y_max=max(0,max(y for x,y in points))
+                if y_max==y_min:
+                    y_max=y_min+1
+                canvas.create_text(4,4,anchor="nw",text=f"{y_max:.3g}")
+                canvas.create_text(4,h-4,anchor="sw",text=f"{y_min:.3g}")
                 canvas.create_text(w-4,h-4,anchor="se",text=f"{x_max} шагов")
                 for color,line in series:
-                    xy=[z for x,y in line for z in (60+x*(w-70)/x_max,8+(1-y/y_max)*(h-28))]
+                    xy=[z for x,y in line for z in (60+x*(w-70)/x_max,8+(y_max-y)/(y_max-y_min)*(h-28))]
                     if len(xy)>=4:
                         canvas.create_line(*xy,fill=color,width=2)
                     elif xy:
                         canvas.create_oval(xy[0]-2,xy[1]-2,xy[0]+2,xy[1]+2,fill=color,outline="")
             else:
-                canvas.create_text(w/2,h/2,text="Нет завершённых жизней для графика")
+                canvas.create_text(w/2,h/2,text="Нет данных для выбранной метрики")
         except Exception as exc:
             detail.append("Ошибка: "+str(exc))
         self.history_detail.configure(state="normal")

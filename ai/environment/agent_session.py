@@ -245,6 +245,8 @@ class AgentSession:
                       actions=dict((self.actions[i]["name"],n) for i,n in self.action_counts.items()),
                       rewards=dict(self.reward_totals),totals=totals,resources=self.history_resources,game_ram_mib=self.history_ram,
                       inference_ms=self.inference_ms,game_ms=self.game_ms,
+                      steps_per_second=(self.total_steps-self.history_last_steps)/(now-self.history_sample_at)
+                          if self.history_last_steps>=0 and self.total_steps>self.history_last_steps and now>self.history_sample_at else None,
                       training=None if self.trainer is None else self.trainer.status(),
                       memory=self.history_memory,
                       needs=[dict(slot=i+1,step=info['step_id'],values=info.get('needs',{}))

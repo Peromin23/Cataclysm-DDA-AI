@@ -160,3 +160,5 @@ PPO: hidden_before/after сохраняются как раньше; bank_before
 ## Диагностика и синтетический recall
 
 `python ai/tools/memory_probe.py --device auto --output memory-results.json --ablate` сравнивает обе архитектуры на одинаковых seeded последовательностях: one-hot cue, независимый шум, query. Используется актуальная GRU/Actor/MemoryBank с меньшей размерностью (по умолчанию hidden=64, slots=32, dimension=32), CNN bypass; cross-entropy на последнем ответе. Curriculum 2/4/8/12, 200 updates, TBPTT=16 (`--tbptt 0` полная BPTT); оценка на новых seed, задержки 16/64/256/1024, chance=1/classes, ablation сбрасывает банк на каждом шаге. Это диагностика representational/learning capacity, не on-policy PPO и не доказательство survival. Малый smoke проверяет код, для статистических выводов нужны несколько seeds и достаточное число итераций. Реальные CUDA и длительное обучение пока отложены.
+
+Для отдельного короткого исследовательского CI: commit marker `[ai-memory-probe]` или manual workflow CDDA AI quick tests. Он сохраняет JSON сравнения 120 updates, 32 held-out примера на delay, включая ablation. Это пилотный эксперимент, не статистический вывод.

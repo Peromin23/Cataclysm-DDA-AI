@@ -63,3 +63,13 @@ jobs:
         run: python -m unittest discover -s ai/tests -p test_checkpoint.py -v
       - name: Synthetic benchmark (no training)
         run: python ai/tools/benchmark_model.py --device cpu --instances 1 --steps 3
+      - name: Delayed recall pilot (no game)
+        if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[ai-memory-probe]')
+        run: python ai/tools/memory_probe.py --device cpu --updates 120 --eval-examples 32 --ablate --output build/memory-probe.json
+      - name: Upload delayed recall report
+        if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[ai-memory-probe]')
+        uses: actions/upload-artifact@v4
+        with:
+          name: cdda-ai-memory-probe-${{ github.sha }}
+          path: build/memory-probe.json
+          retention-days: 7

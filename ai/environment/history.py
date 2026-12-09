@@ -109,5 +109,6 @@ def read_run(path,run_id,limit=500):
               ORDER BY id DESC LIMIT ?""",(run_id,limit))]
         curve.reverse()
         reasons=[dict(x) for x in db.execute("SELECT reason,COUNT(*) count FROM episodes WHERE run_id=? GROUP BY reason",(run_id,))]
-        return dict(run=dict(dict(r),metadata=json.loads(r["metadata"])),samples=tail("samples",True),
+        first=db.execute("SELECT data FROM samples WHERE run_id=? ORDER BY id LIMIT 1",(run_id,)).fetchone()
+        return dict(run=dict(dict(r),metadata=json.loads(r["metadata"])),baseline=json.loads(first[0]) if first else {},samples=tail("samples",True),
                     episodes=tail("episodes"),events=tail("events",True),survival=curve,reasons=reasons)
