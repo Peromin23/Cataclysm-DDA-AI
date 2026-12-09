@@ -14,7 +14,7 @@
 - GRU input 256, hidden 256, 1 слой, batch_first. Вход (B,10,256), результат последнего шага (B,256).
 - Actor Linear 256→N (logits), Critic Linear 256→1. Выбор клавиши при обучении через Categorical(logits=...). N определяется manifest.
 
-Все числовые параметры модели настраиваемы. Первоначальный GRU обрабатывает окно из десяти кадров с нулевым начальным состоянием; долгосрочный hidden state — отдельный эксперимент. Не переносить память между эпизодами; при stateful-варианте не прогонять перекрывающиеся окна повторно с перенесённым hidden без согласованного алгоритма.
+Все числовые параметры модели настраиваемы. Первоначальный GRU обрабатывал окно из десяти кадров с нулевым начальным состоянием; долгосрочный hidden state теперь реализован как единственный live-режим. Не переносить память между эпизодами; при stateful-варианте не прогонять перекрывающиеся окна повторно с перенесённым hidden без согласованного алгоритма.
 
 Для разрешения 640×480 после pooling получаются (32,120,160), (64,60,80), (128,30,40). AdaptiveAvgPool 4×4 может потерять мелкий текст/пространственные признаки: проверить экспериментально, не менять модель без согласования.
 
@@ -50,4 +50,4 @@ python ai/tools/benchmark.py --profile model --model cdda_agent:create_model --d
 
 ## Варианты развития
 
-[MODEL_VARIANTS.md](MODEL_VARIANTS.md) описывает реализованные cache/dedup, precision/microbatch, configurable pooling/MLP и предлагаемые Stateful GRU, bounded memory, residual CNN и attention. A0 по умолчанию неизменна. На первом этапе измерить скорость CUDA с учётом update, сравнить с random, попробовать выживание базовой модели. Human demonstrations отложены: сейчас нет захвата gameplay. Gamma оставлен .99 до первых результатов. Оптимизацию minibatch и target KL рассмотреть позднее. Reward-v2 согласован и записан в JSON и C++ defaults; см. REWARDS.md. Старые checkpoint v1 использовать как начальные веса, а не для полного resume с v2.
+[MODEL_VARIANTS.md](MODEL_VARIANTS.md) описывает реализованные cache/dedup, precision/microbatch, configurable pooling/MLP и реализованную Stateful GRU и предлагаемые bounded memory, residual CNN и attention. Встроенная модель теперь Stateful GRU; новый кадр на шаг, отдельное состояние на слот, TBPTT до 16 решений. FIFO 10 сохраняется для просмотра. На первом этапе измерить скорость CUDA с учётом update, сравнить с random, попробовать выживание Stateful GRU. Human demonstrations отложены: сейчас нет захвата gameplay. Gamma оставлен .99 до первых результатов. Оптимизацию minibatch и target KL рассмотреть позднее. Reward-v2 согласован и записан в JSON и C++ defaults; см. REWARDS.md. Старые checkpoint v1 использовать как начальные веса, а не для полного resume с v2.
