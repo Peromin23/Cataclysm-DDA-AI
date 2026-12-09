@@ -8,6 +8,9 @@ import shutil
 import subprocess
 import tempfile
 import zipfile
+import os
+
+from qualify_distribution import qualify
 
 REPO="Peromin23/Cataclysm-DDA-AI"
 ROOT=Path(__file__).resolve().parents[2]
@@ -26,7 +29,9 @@ def compatible(binary,head):
     c=api(f"compare/{binary}...{head}")
     paths=c.get("files",[])
     return c.get("status") in ("ahead","identical") and len(paths)<300 and all(
-        x["filename"].startswith(("ai/",".github/")) or x["filename"]=="README.md" for x in paths)
+        x["filename"].startswith(("ai/",".github/")) or x["filename"] in (
+            "README.md", "README.ru.md", "CHANGELOG.md", "CONTRIBUTING.md",
+            "CODE_OF_CONDUCT.md", "ISSUES.md", "SECURITY.md") for x in paths)
 
 
 def asset(path,version,tag,display_version):
@@ -68,6 +73,24 @@ def release_manifests():
             m=json.loads((Path(tmp)/"distribution.json").read_text(encoding="utf-8"))
         result.append((tag,m))
     return result
+
+
+def change_notes(previous, head):
+    """Derive a bounded change list from the actual source range."""
+    if not previous:
+        return "- Initial versioned distribution."
+    comparison=api(f"compare/{previous}...{head}")
+    commits=comparison.get("commits", [])
+    lines=[]
+    for commit in commits[-30:]:
+        message=commit["commit"]["message"].splitlines()[0].strip()
+        message=message.replace("@","＠").replace("<","&lt;").replace(">","&gt;")
+        lines.append(f"- {message} ({commit['sha'][:9]})")
+    lines.reverse()
+    if not lines:
+        lines=["- No commit subjects returned; consult the source comparison."]
+    lines.append(f"\n[Full comparison](https://github.com/{REPO}/compare/{previous}...{head})")
+    return "\n".join(lines)
 
 
 def main():
@@ -144,9 +167,19 @@ def main():
     files.append(path)
     installer=out/"CDDA-AI-Setup.exe"
     shutil.copyfile(args.installer,installer);files.append(installer)
-    notes=(f"Game v{game['display_version']} — {game['version'][:9]}\n"
+    # Qualify the exact candidate before any public release or tag is created.
+    qualify(out, manifest, args.head)
+    files.append(out/"qualification.json")
+    previous_head=previous["agent"]["version"] if previous else None
+    changes=change_notes(previous_head,args.head)
+    notes=(f"## Components\n\nGame v{game['display_version']} — {game['version'][:9]}\n"
            f"Agent v{agent_version} — {args.head[:9]}\n"
            f"Installer v{installer_version}\n\n"
+           f"## Changes\n\n{changes}\n\n"
+           f"[Changelog](https://github.com/{REPO}/blob/{args.head}/CHANGELOG.md)\n\n"
+           "## Qualification\n\nInstaller unit tests, standalone EXE UI smoke and candidate CPU clean install / Studio smoke / idempotent reinstall passed in the distribution workflow. Candidate local archives were checked against the manifest; public release discovery is separate. Real-game, CUDA and policy-quality qualification are separate.\n\n"
+           f"[Distribution run](https://github.com/{REPO}/actions/runs/{os.environ.get('GITHUB_RUN_ID','')}) · [Verification status](https://github.com/{REPO}/blob/{args.head}/ai/docs/STATUS.md)\n\n"
+           "## Download and sources\n\n"
            f"Game archive: {game['url']}\n"
            f"AI source (exact revision): https://github.com/{REPO}/tree/{args.head}/ai\n"
            f"Game source (exact revision): https://github.com/{REPO}/tree/{game['version']}\n"

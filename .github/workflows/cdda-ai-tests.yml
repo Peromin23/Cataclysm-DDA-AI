@@ -3,6 +3,9 @@ on:
   push:
     branches: [feature/ai-environment]
     paths: ['ai/**', 'src/**', '.github/workflows/cdda-ai-tests.yml']
+  pull_request:
+    branches: [feature/ai-environment]
+    paths: ['ai/**', 'src/**', '.github/workflows/cdda-ai-tests.yml', '.github/workflows/cdda-ai-distribution.yml']
   workflow_dispatch:
 permissions:
   contents: read

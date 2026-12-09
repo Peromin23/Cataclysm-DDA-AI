@@ -1,5 +1,7 @@
 # План реализации и порядок согласования
 
+> Historical engineering log. See [current roadmap](ROADMAP_CURRENT.md) and [verification status](STATUS.md). Prior release procedure below is superseded by [RELEASE.md](RELEASE.md).
+
 Актуализация 2026-12-09: базовая цепочка Windows CDDA → визуальное наблюдение → PPO → checkpoint проверена четырёхцикловым CPU CI ([run 48063837541](https://github.com/Peromin23/Cataclysm-DDA-AI/actions/runs/48063837541)): 4096 переходов, 4 обновления, сохранение и восстановление. Это smoke-test новых весов, не доказательство освоения игры; CUDA, длительное обучение и качество всех кадров требуют проверки. Этот CPU smoke относится к прежней оконной модели; новая рекуррентная версия требует отдельной проверки.
 
 Правило: обсуждать алгоритмы, интерфейсы, граничные условия и тесты с владельцем до реализации. Ветка feature/ai-environment, master не изменять. Агент получает только пиксели и выбирает клавишу; скрытые данные только для наград/диагностики.

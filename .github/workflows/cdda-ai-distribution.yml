@@ -13,7 +13,10 @@ jobs:
   package:
     if: github.ref == 'refs/heads/feature/ai-environment' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[ai-package]'))
     runs-on: windows-2022
-    timeout-minutes: 75
+    timeout-minutes: 90
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -42,56 +45,22 @@ jobs:
             ai/WEIGHTS-LICENSE.md
           if-no-files-found: error
           retention-days: 7
-      - name: Publish durable release
+      - name: Qualify candidate and publish durable prerelease
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $extra = @()
-          if ('${{ contains(github.event.head_commit.message, '[ai-release-test]') }}' -eq 'true') {
-            $extra += @('--game-commit', '8a071d6c52367528f8054ab769af3cc5a666331f')
-          }
-          python ai/installer/publish_distribution.py --head "$env:GITHUB_SHA" --installer build/installer/CDDA-AI-Setup.exe --output build/distribution @extra
+          [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
+          python -u ai/installer/publish_distribution.py --head "$env:GITHUB_SHA" --installer build/installer/CDDA-AI-Setup.exe --output build/distribution 2>&1 | Tee-Object build/release-install.log
           exit $LASTEXITCODE
-      - name: Clean install published release and verify activation
-        if: contains(github.event.head_commit.message, '[ai-release-test]')
-        timeout-minutes: 45
-        shell: pwsh
-        run: |
-          $env:CDDA_RELEASE_TEST_ROOT = Join-Path $env:RUNNER_TEMP "cdda-release-install"
-          @'
-          import os, sys
-          from pathlib import Path
-          sys.path.insert(0, str(Path("ai/installer").resolve()))
-          import launcher
-          root = Path(os.environ["CDDA_RELEASE_TEST_ROOT"])
-          state = launcher.install(root, "cpu", lambda msg: print(msg, flush=True))
-          assert state["manifest"]["agent"]["version"] == os.environ["GITHUB_SHA"], "Wrong release agent"
-          assert state["manifest"]["game"]["version"] == "8a071d6c52367528f8054ab769af3cc5a666331f", "Wrong game revision"
-          agent, game, python = launcher.validate_active(root, launcher.config_object(root/"active.json"))
-          config = launcher.configure_data(root, agent, game)
-          env = launcher.child_env()
-          env["CDDA_AI_DATA_DIR"] = str(root/"data")
-          launcher.run([python, agent/"ai/tools/agent_gui.py", "--config", config, "--ui-check"], print, env=env, cwd=root/"data")
-          # Exercise an idempotent update without losing user settings.
-          data = launcher.config_object(config)
-          data["instance_count"] = 1
-          launcher.atomic_json(config, data)
-          again = launcher.install(root, "cpu", lambda msg: print(msg, flush=True))
-          assert again["manifest"] == state["manifest"]
-          assert launcher.config_object(config)["instance_count"] == 1
-          launcher.validate_active(root, again)
-          print("CLEAN INSTALL AND REINSTALL PASSED", flush=True)
-          '@ | Set-Content build/release-install-check.py -Encoding utf8
-          python -u build/release-install-check.py 2>&1 | Tee-Object build/release-install.log
-          exit $LASTEXITCODE
-      - name: Upload release install report
-        if: always() && contains(github.event.head_commit.message, '[ai-release-test]')
+      - name: Upload qualification report
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: cdda-ai-release-install-${{ github.sha }}
           path: |
             build/release-install.log
             build/distribution/distribution.json
+            build/distribution/qualification.json
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 30
