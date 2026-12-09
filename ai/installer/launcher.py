@@ -16,12 +16,13 @@ import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 import urllib.request
+from urllib.parse import urlsplit
 import uuid
 import zipfile
 
 REPO = "Peromin23/Cataclysm-DDA-AI"
 CHANNEL = "ai-package-"
-VERSION = "1.1.3"
+VERSION = "1.1.4"
 SEMVER = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
 RELEASE_PREFIX = "ai-v"
 DEFAULT_ROOT = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "CDDA AI"
@@ -29,7 +30,7 @@ SHA = re.compile(r"[0-9a-f]{40}\Z")
 HASH = re.compile(r"[0-9a-f]{64}\Z")
 PYTHON = re.compile(r"3\.\d{1,2}\.\d{1,3}\Z")
 TORCH = re.compile(r"\d+\.\d+\.\d+\Z")
-BACKENDS = ("cpu", "cu128", "cu126", "cu118")
+BACKENDS = ("cpu", "cu126", "cu130", "cu128", "cu118")
 
 
 def atomic_json(path, data):
@@ -78,8 +79,27 @@ def read_json(path):
         return parse_json(stream.read(JSON_LIMIT + 1))
 
 
+def validate_download_url(url):
+    parts=urlsplit(url)
+    host=parts.hostname or ""
+    if (parts.scheme!="https" or parts.username is not None or parts.password is not None
+            or parts.port not in (None,443)
+            or not (host in ("github.com","api.github.com","www.python.org")
+                    or host.endswith(".githubusercontent.com"))):
+        raise ValueError("Untrusted download URL")
+    return url
+
+
+class TrustedRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        validate_download_url(newurl)
+        return super().redirect_request(req,fp,code,msg,headers,newurl)
+
+
 def request(url, headers=None):
-    return urllib.request.urlopen(urllib.request.Request(url,headers={
+    validate_download_url(url)
+    opener=urllib.request.build_opener(TrustedRedirect())
+    return opener.open(urllib.request.Request(url,headers={
         "User-Agent":"CDDA-AI-Installer/"+VERSION, **(headers or {})}),timeout=60)
 
 
@@ -332,7 +352,7 @@ def runtime(root,m,backend,agent,log):
             shutil.rmtree(dest)
         dest.parent.mkdir(parents=True,exist_ok=True)
         run([python,"-m","venv",dest],log)
-        run([exe,"-m","pip","install","-r",req,"pillow"],log)
+        run([exe,"-m","pip","install","--upgrade","-r",req,"pillow"],log)
         run([exe,"-m","pip","install","torch=="+m["torch"],"--index-url",
              "https://download.pytorch.org/whl/"+backend],log)
         run([exe,"-m","pip","check"],log)
@@ -464,7 +484,7 @@ def main():
     window.title("CDDA AI "+VERSION+" — установка и обновление")
     window.geometry("760x510")
     root_var=tk.StringVar(value=str(DEFAULT_ROOT))
-    backend=tk.StringVar(value="cu128")
+    backend=tk.StringVar(value="cu126")
     status=tk.StringVar(value="Выберите каталог и нажмите «Установить / обновить».")
     messages=queue.Queue()
     busy=False
@@ -479,7 +499,7 @@ def main():
     choose=ttk.Button(form,text="…",command=browse);choose.grid(row=0,column=2)
     ttk.Label(form,text="PyTorch").grid(row=1,column=0,sticky="w",pady=8)
     combo=ttk.Combobox(form,textvariable=backend,values=BACKENDS,state="readonly");combo.grid(row=1,column=1,sticky="w",padx=8)
-    ttk.Label(form,text="cu128 — NVIDIA; CPU — без CUDA. Драйвер NVIDIA устанавливается отдельно.").grid(row=2,column=0,columnspan=3,sticky="w")
+    ttk.Label(form,text="cu126 / cu130 — NVIDIA; CPU — без CUDA. Старые backend только для прежних релизов.").grid(row=2,column=0,columnspan=3,sticky="w")
     bar=ttk.Frame(window,padding=8);bar.pack(fill="x")
     logbox=tk.Text(window,height=16,wrap="word",state="disabled")
     logbox.pack(fill="both",expand=True,padx=12,pady=4)
