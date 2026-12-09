@@ -2,6 +2,7 @@
 from dataclasses import dataclass, asdict
 import math
 import time
+import zlib
 
 import numpy as np
 
@@ -67,7 +68,8 @@ class Transition:
 
 class RolloutBuffer:
     """One copied frame per sequential transition; frame indices never cross episodes."""
-    def __init__(self):
+    def __init__(self, deduplicate=False):
+        self.deduplicate = deduplicate
         self.clear()
 
     def clear(self):
@@ -75,10 +77,22 @@ class RolloutBuffer:
         self.rows = []
         self.tails = {}
         self.bank_tails = {}
+        self._frame_index = {}
+        self.frame_reuses = 0
 
     def _frame(self, rgb):
-        self.frames.append(np.array(rgb, dtype=np.uint8, copy=True))
-        return len(self.frames)-1
+        rgb = np.ascontiguousarray(rgb, dtype=np.uint8)
+        if self.deduplicate:
+            key = (rgb.shape, zlib.crc32(rgb))
+            for i in self._frame_index.get(key, ()):
+                if np.array_equal(self.frames[i], rgb):
+                    self.frame_reuses += 1
+                    return i
+        i = len(self.frames)
+        self.frames.append(rgb.copy())
+        if self.deduplicate:
+            self._frame_index.setdefault(key, []).append(i)
+        return i
 
     def bank_segment_start(self,slot,key,limit):
         previous=self.bank_tails.get(slot)
@@ -182,7 +196,8 @@ class PPOTrainer:
         self.optimizer = torch.optim.Adam(self.model.parameters(), lr=config.learning_rate)
         self.scaler = torch.amp.GradScaler("cuda", enabled=adapter.precision == "fp16")
         self.rng = np.random.default_rng(seed)
-        self.buffer = RolloutBuffer()
+        self.buffer = RolloutBuffer(deduplicate=self.recurrent)
+        self.training_frame_reuses = 0
         self.updates = 0
         self.trained_steps = 0
         self.metrics = {}
@@ -232,7 +247,15 @@ class PPOTrainer:
     def _recurrent_forward(self, windows, hidden, bank=None, previous_actions=None):
         torch = self.torch
         from torch.utils.checkpoint import checkpoint
-        x=torch.from_numpy(self.buffer.latest_pixels(windows)).to(self.adapter.device,dtype=torch.float32).div_(255)
+        # Exact identity dedup within this graph only; no stale CNN features.
+        # External encoders can have batch-dependent/stochastic layers.
+        ids = [w[-1] for w in windows]
+        unique = list(dict.fromkeys(ids)) if getattr(self.model, "deterministic_frame_encoder", False) else ids
+        positions = {v:i for i,v in enumerate(unique)}
+        inverse = [positions[v] for v in ids] if len(unique) != len(ids) else None
+        if torch.is_grad_enabled():
+            self.training_frame_reuses += len(ids)-len(unique)
+        x=torch.from_numpy(self.buffer.latest_pixels([(i,) for i in unique])).to(self.adapter.device,dtype=torch.float32).div_(255)
         h=torch.as_tensor(hidden,device=self.adapter.device,dtype=torch.float32).unsqueeze(1)
         if self.bank_enabled:
             if bank is None:
@@ -244,7 +267,10 @@ class PPOTrainer:
             parts=[checkpoint(self.model.encode_frames,chunk,use_reentrant=False)
                    if torch.is_grad_enabled() else self.model.encode_frames(chunk)
                    for chunk in x.split(self.config.microbatch)]
-            z=torch.cat(parts,dim=0).unsqueeze(0)
+            z=torch.cat(parts,dim=0)
+            if inverse is not None:
+                z=z.index_select(0,torch.as_tensor(inverse,device=z.device))
+            z=z.unsqueeze(0)
             kwargs=dict(previous_actions=torch.as_tensor(previous_actions,device=self.adapter.device,dtype=torch.long).reshape(1,-1)) if previous_actions is not None and hasattr(self.model,'action_embedding') else {}
             logits,values,_=self.model.recurrent_features(z,h,**kwargs)
         return logits[0].float(),values[0].float().reshape(-1)
@@ -318,9 +344,12 @@ class PPOTrainer:
                 pending.append(i)
         with self.torch.no_grad():
             if self.recurrent:
+                values = []
                 for i in pending:
                     _,v=self._recurrent_forward([rows[i].next_window],rows[i].hidden_after,rows[i].bank_after,[rows[i].action])
-                    result[i]=v.item()
+                    values.append(v)
+                if values:
+                    result[pending]=self.torch.cat(values).cpu().numpy()
             else:
                 for start in range(0,len(pending),self.config.microbatch):
                     ids=pending[start:start+self.config.microbatch]
@@ -354,11 +383,12 @@ class PPOTrainer:
             adv = (adv-adv.mean())/(adv.std()+1e-8)
             if not np.isfinite(adv).all() or not np.isfinite(returns).all():
                 raise ValueError("nonfinite GAE")
-            metrics = np.zeros(5, dtype=np.float64)
+            metrics = torch.zeros(5, dtype=torch.float64, device=self.adapter.device)
+            self.training_frame_reuses = 0
             samples = 0
             optimizer_steps = 0
             bank_grad_sum = None
-            expert_sum=0.
+            expert_sum=torch.zeros((),device=self.adapter.device,dtype=torch.float64)
             if cfg.bc_coef and not self.expert_items:
                 raise ValueError("Select human demonstrations for BC auxiliary")
             if cfg.bc_coef and self.expert_stream is None:
@@ -391,14 +421,14 @@ class PPOTrainer:
                         with torch.no_grad():
                             kl = ((ratio-1)-logratio).mean()
                             clipfrac = ((ratio-1).abs()>cfg.clip).float().mean()
-                            metrics += len(ix)*np.array([actor.item(),critic.item(),entropy.item(),kl.item(),clipfrac.item()])
+                            metrics += len(ix)*torch.stack((actor,critic,entropy,kl,clipfrac)).detach().to(torch.float64)
                             samples += len(ix)
                     if cfg.bc_coef:
                         expert_loss=next(self.expert_stream)
                         if not torch.isfinite(expert_loss):
                             raise ValueError("Nonfinite auxiliary BC loss")
                         self.scaler.scale(cfg.bc_coef*expert_loss).backward()
-                        expert_sum+=float(expert_loss.detach())
+                        expert_sum+=expert_loss.detach().to(torch.float64)
                         del expert_loss
                     self.scaler.unscale_(self.optimizer)
                     if self.bank_enabled:
@@ -414,11 +444,13 @@ class PPOTrainer:
             self.updates += 1
             self.trained_steps += len(rows)
             names = ("actor_loss","value_loss","entropy","approx_kl","clip_fraction")
-            self.metrics = dict(zip(names,(metrics/samples).tolist()))
+            self.metrics = dict(zip(names,(metrics/samples).cpu().tolist()))
             self.metrics.update(update_seconds=time.monotonic()-started, optimizer_steps=optimizer_steps,
-                                rollout_reward=float(np.mean([r.reward for r in rows])))
+                                rollout_reward=float(np.mean([r.reward for r in rows])),
+                                rollout_frame_reuses=self.buffer.frame_reuses,
+                                training_frame_reuses=self.training_frame_reuses)
             if cfg.bc_coef:
-                self.metrics["bc_loss"]=expert_sum/optimizer_steps
+                self.metrics["bc_loss"]=float((expert_sum/optimizer_steps).item())
             if bank_grad_sum is not None:
                 self.metrics["bank_grad_norm"]=float((bank_grad_sum/optimizer_steps).item())
         except BaseException:
