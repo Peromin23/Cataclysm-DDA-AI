@@ -164,7 +164,11 @@ class RolloutBuffer:
 
     @property
     def nbytes(self):
-        return sum(f.nbytes for f in self.frames)+sum(a.nbytes for r in self.rows for a in (r.hidden_before,r.hidden_after,r.bank_before,r.bank_after) if a is not None)
+        return sum(f.nbytes for f in self.frames)+sum(a.nbytes for r in self.rows for a in (r.hidden_before,r.hidden_after,r.bank_before,r.bank_after) if a is not None and getattr(getattr(a,'device',None),'type','cpu')=='cpu')
+
+    @property
+    def device_nbytes(self):
+        return sum(a.nbytes for r in self.rows for a in (r.bank_before,r.bank_after) if a is not None and getattr(getattr(a,'device',None),'type','cpu')!='cpu')
 
 
 def advantages(rows, next_values, gamma, lam):
@@ -228,7 +232,10 @@ class PPOTrainer:
         if self.bank_enabled:
             slot,_,info,row=args[:4]
             start=self.buffer.bank_segment_start(slot,identity(info),min(self.config.sequence_length,self.config.minibatch))
-            bank=self.adapter.transition_bank(info,before=start,after=not row[2])
+            if callable(getattr(self.adapter,'transition_bank_deferred',None)):
+                bank=self.adapter.transition_bank_deferred(info,before=start,after=not row[2],truncated=row[3])
+            else:
+                bank=self.adapter.transition_bank(info,before=start,after=not row[2])
         self.buffer.add(*args,memory=memory,bank=bank)
 
     def discard(self):
@@ -467,5 +474,6 @@ class PPOTrainer:
     def status(self):
         return dict(config=asdict(self.config), collected=len(self.buffer.rows),
                     target=self.slots*self.config.horizon, buffer_bytes=self.buffer.nbytes,
+                    buffer_device_bytes=self.buffer.device_nbytes,
                     updates=self.updates, trained_steps=self.trained_steps,
                     failed=self.failed, **self.metrics)
