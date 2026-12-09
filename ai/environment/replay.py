@@ -8,6 +8,7 @@ import uuid
 
 import numpy as np
 from .frame_archive import write_delta_npz,decode_delta_frames
+from .frame_buffer import retain_frame
 
 
 class ReplayRecorder:
@@ -31,7 +32,7 @@ class ReplayRecorder:
         obs, reward, terminated, truncated, info = row
         ring = self.windows[slot]
         # Each stored frame is the observation used to choose the labelled action.
-        ring.append((before[-1].copy(), dict(step=info["step_id"], action=int(action),
+        ring.append((retain_frame(before[-1]), dict(step=info["step_id"], action=int(action),
             action_name=name, reward=float(reward), game_seconds=float(seconds),
             synthetic_terminal=bool(info.get("synthetic_terminal",False)))))
         reason = info.get("reason") or ("terminated" if terminated else "truncated" if truncated else "")
@@ -51,7 +52,7 @@ class ReplayRecorder:
         frames = [f for f,_ in ring]
         events = [e for _,e in ring]
         if not info.get("synthetic_terminal"):
-            frames.append(obs[-1].copy())
+            frames.append(retain_frame(obs[-1]))
             events.append(dict(step=info["step_id"], observation_after_action=True))
         meta = dict(format="cdda-replay-v2",slot=slot+1, episode=info["episode_id"],
                     generation=info["generation_id"], capture_profile=info["capture_profile_id"],
