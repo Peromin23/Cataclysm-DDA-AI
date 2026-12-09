@@ -1,5 +1,6 @@
 """CDDA AI Installer: versioned components, isolated Python, persistent user data."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import math
@@ -20,7 +21,7 @@ import zipfile
 
 REPO = "Peromin23/Cataclysm-DDA-AI"
 CHANNEL = "ai-package-"
-VERSION = "1.1.2"
+VERSION = "1.1.3"
 SEMVER = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
 RELEASE_PREFIX = "ai-v"
 DEFAULT_ROOT = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "CDDA AI"
@@ -312,13 +313,17 @@ def component(root,kind,asset,log):
     return dest
 
 
-def runtime(root,m,backend,agent,log):
-    python=install_python(root,m["python"],log)
-    req=agent/"ai/requirements-environment.txt"
+def runtime_version(m,backend,agent):
     h=hashlib.sha256()
     for path in sorted((agent/"ai").glob("requirements*.txt")):
         h.update(path.name.encode()); h.update(path.read_bytes())
-    version=f"{m['python']}-{m['torch']}-{backend}-{h.hexdigest()[:16]}"
+    return f"{m['python']}-{m['torch']}-{backend}-{h.hexdigest()[:16]}"
+
+
+def runtime(root,m,backend,agent,log):
+    python=install_python(root,m["python"],log)
+    req=agent/"ai/requirements-environment.txt"
+    version=runtime_version(m,backend,agent)
     dest=root/"runtime"/version
     exe=dest/"Scripts/python.exe"
     marker=dest/".ready.json"
@@ -338,27 +343,63 @@ def runtime(root,m,backend,agent,log):
     return exe
 
 
-def configure_data(root,agent,game):
+@contextmanager
+def data_lease(data):
+    """Same cooperative OS lock as Studio. Never remove the lock file."""
+    data.mkdir(parents=True,exist_ok=True)
+    with (data/".studio.lock").open("a+b") as lock:
+        lock.seek(0,os.SEEK_END)
+        if not lock.tell():
+            lock.write(b"0"); lock.flush()
+        lock.seek(0)
+        try:
+            if os.name=="nt":
+                import msvcrt
+                msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
+            else:
+                import fcntl
+                fcntl.flock(lock.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except OSError as exc:
+            raise RuntimeError("Каталог данных используется Studio. Закройте Studio.") from exc
+        yield
+        # Closing the descriptor releases the OS lock, even on error.
+
+
+def config_object(path):
+    value=read_json(path)
+    if not isinstance(value,dict):
+        raise ValueError("JSON configuration must be an object: "+str(path))
+    return value
+
+
+def configure_data(root,agent,game,*,update_existing=True):
     data=root/"data"
     data.mkdir(parents=True,exist_ok=True)
-    for name in ("rewards.json","character.json","environment.json"):
+    for name in ("rewards.json","character.json"):
         target=data/name
         if not target.exists():
-            shutil.copyfile(agent/"ai/config"/name,target)
+            atomic_json(target,config_object(agent/"ai/config"/name))
     path=data/"environment.json"
-    config=read_json(path)
-    defaults=read_json(agent/"ai/config/environment.json")
+    existed=path.exists()
+    defaults=config_object(agent/"ai/config/environment.json")
+    config=config_object(path) if existed else defaults
     config={**defaults,**{k:v for k,v in config.items() if k in defaults}}
     game_exe=next(game.rglob("cataclysm-tiles.exe"))
     config.update(executable=str(game_exe),instances_directory=str(data/"instances"),
                   reward_config=str(data/"rewards.json"),character_profile=str(data/"character.json"))
-    atomic_json(path,config)
+    if update_existing or not existed:
+        atomic_json(path,config)
     return path
 
 
 def install(root,backend,log):
     root=root.resolve()
     root.mkdir(parents=True,exist_ok=True)
+    with data_lease(root/"data"):
+        return _install_locked(root,backend,log)
+
+
+def _install_locked(root,backend,log):
     m=latest()
     if backend not in m["backends"]:
         raise ValueError("Выбранный backend недоступен в этом выпуске")
@@ -371,7 +412,7 @@ def install(root,backend,log):
     agent=component(root,"agent",m["agent"],log)
     python=runtime(root,m,backend,agent,log)
     data=root/"data"
-    config=configure_data(root,agent,game)
+    config=configure_data(root,agent,game,update_existing=False)
     state={"manifest":m,"backend":backend,"agent":str(agent),"game":str(game),
            "python":str(python),"config":str(config)}
     atomic_json(root/"active.json",state)
@@ -379,13 +420,40 @@ def install(root,backend,log):
     return state
 
 
+def validate_active(root,state):
+    """Reject inconsistent local activation records before executing a child."""
+    m=validate_manifest(state["manifest"])
+    backend=state["backend"]
+    if backend not in m["backends"]:
+        raise ValueError("Invalid active backend")
+    agent=root/"agent"/m["agent"]["version"]
+    game=root/"game"/m["game"]["version"]
+    python=root/"runtime"/runtime_version(m,backend,agent)/"Scripts/python.exe"
+    config=root/"data"/"environment.json"
+    for key,expected in (("agent",agent),("game",game),("python",python),("config",config)):
+        actual=Path(state[key])
+        if not actual.is_absolute() or actual.resolve()!=expected.resolve():
+            raise ValueError("Invalid active path: "+key)
+    for directory,key in ((agent,"agent"),(game,"game")):
+        marker=config_object(directory/".installed.json")
+        if marker.get("sha256")!=m[key]["sha256"]:
+            raise ValueError("Installed component does not match manifest: "+key)
+    if not python.is_file() or not (agent/"ai/tools/agent_gui.py").is_file():
+        raise ValueError("Active runtime or agent is incomplete")
+    return agent,game,python
+
+
 def start_studio(root,log):
-    s=read_json(root/"active.json")
+    root=root.resolve()
+    s=config_object(root/"active.json")
+    agent,game,python=validate_active(root,s)
     env=child_env()
     env["CDDA_AI_DATA_DIR"]=str(root/"data")
-    # Reapply paths for this selected installation, including offline launches.
-    config=configure_data(root,Path(s["agent"]),Path(s["game"]))
-    run([s["python"],Path(s["agent"])/"ai/tools/agent_gui.py","--config",config],log,env=env,cwd=root/"data")
+    # Update the shared configuration only when no Studio owns it. Release
+    # before spawning; Studio acquires its own lease on startup.
+    with data_lease(root/"data"):
+        config=configure_data(root,agent,game)
+    run([python,agent/"ai/tools/agent_gui.py","--config",config],log,env=env,cwd=root/"data")
 
 
 def main():
