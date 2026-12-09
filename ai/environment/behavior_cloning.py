@@ -1,0 +1,162 @@
+"""Offline supervised imitation of confirmed human decisions, never PPO data."""
+from dataclasses import dataclass,asdict
+import math
+from pathlib import Path
+import time
+import numpy as np
+
+from .demonstrations import iter_chunks,split_demos,atomic_json
+from .env import load_manifest
+from .checkpoint import atomic_torch_save,architecture
+from .model_adapter import ModelAdapter
+
+
+@dataclass(frozen=True)
+class BCConfig:
+    epochs:int=10
+    learning_rate:float=.0003
+    sequence_length:int=32
+    microbatch:int=1
+    validation_fraction:float=.2
+    seed:int=123
+
+    def __post_init__(self):
+        if any(type(x) is not int or x<1 for x in (self.epochs,self.sequence_length,self.microbatch)):
+            raise ValueError("Invalid BC epoch/sequence/microbatch")
+        if self.sequence_length>256 or self.microbatch>self.sequence_length:
+            raise ValueError("BC sequence must be <=256 and microbatch <= sequence")
+        if not math.isfinite(self.learning_rate) or not 0<self.learning_rate<=1:
+            raise ValueError("Invalid BC learning rate")
+        if not 0<=self.validation_fraction<1 or type(self.seed) is not int or not 0<=self.seed<2**32:
+            raise ValueError("Invalid BC validation/seed")
+
+
+class Cancelled(RuntimeError):
+    pass
+
+
+def _detach(state):
+    return tuple(t.detach() for t in state) if isinstance(state,tuple) else state.detach()
+
+
+def _check_cancel(cancel):
+    if cancel is not None and cancel.is_set():
+        raise Cancelled("Обучение на демонстрациях остановлено")
+
+
+def _epoch(adapter,items,config,optimizer=None,scaler=None,cancel=None,progress=None):
+    torch=adapter.torch
+    from torch.utils.checkpoint import checkpoint
+    model=adapter.model
+    training=optimizer is not None
+    model.train(training)
+    count=correct=top5=0
+    loss_sum=0.
+    by_action=np.zeros((adapter.action_count,2),dtype=np.int64)
+    for path,meta in items:
+        # Each contiguous recording starts with empty hidden/bank; a mid-episode
+        # recording is a new segment, never reconstruct an unseen prefix.
+        state=model.initial_hidden(1)
+        for data in iter_chunks(path,meta):
+            for start in range(0,len(data["actions"]),config.sequence_length):
+                _check_cancel(cancel)
+                stop=min(start+config.sequence_length,len(data["actions"]))
+                # O_t only. frames[stop] is the outcome after the last label.
+                x=torch.from_numpy(data["frames"][start:stop]).to(adapter.device,dtype=torch.float32).div_(255)
+                y=torch.as_tensor(data["actions"][start:stop],device=adapter.device,dtype=torch.long)
+                with torch.set_grad_enabled(training),torch.autocast(device_type=adapter.device.type,
+                      dtype=torch.bfloat16 if adapter.precision=="bf16" else torch.float16,
+                      enabled=adapter.precision!="fp32"):
+                    z=torch.cat([checkpoint(model.encode_frames,part,use_reentrant=False) if training else
+                                 model.encode_frames(part) for part in x.split(config.microbatch)],dim=0)
+                    logits,_,next_state=model.recurrent_features(z.unsqueeze(0),state)
+                    logits=logits[0].float()
+                    loss=torch.nn.functional.cross_entropy(logits,y)
+                if not torch.isfinite(loss):
+                    raise ValueError("Nonfinite BC loss")
+                if training:
+                    optimizer.zero_grad(set_to_none=True)
+                    scaler.scale(loss).backward()
+                    scaler.unscale_(optimizer)
+                    torch.nn.utils.clip_grad_norm_(model.parameters(),.5,error_if_nonfinite=True)
+                    scaler.step(optimizer)
+                    scaler.update()
+                state=_detach(next_state)
+                with torch.no_grad():
+                    pred=logits.argmax(-1)
+                    ok=pred==y
+                    n=len(y)
+                    count+=n
+                    correct+=int(ok.sum())
+                    top5+=int((logits.topk(min(5,adapter.action_count),dim=-1).indices==y[:,None]).any(-1).sum())
+                    loss_sum+=float(loss.detach())*n
+                    labels=y.cpu().numpy()
+                    np.add.at(by_action[:,0],labels,1)
+                    np.add.at(by_action[:,1],labels,ok.cpu().numpy().astype(np.int64))
+                if progress:
+                    progress(count)
+    if not count:
+        raise ValueError("No training transitions")
+    return dict(steps=count,loss=loss_sum/count,accuracy=correct/count,top5=top5/count,
+                by_action={str(i):dict(count=int(n),correct=int(k)) for i,(n,k) in enumerate(by_action) if n})
+
+
+def train(paths,output,*,config=None,device="auto",checkpoint=None,model_options=None,
+          precision="fp32",cancel=None,progress=None):
+    config=config or BCConfig()
+    output=Path(output).expanduser().resolve()
+    if output.suffix.lower() not in (".pt",".pth"):
+        raise ValueError("Use a .pt or .pth output file")
+    report_path=output.with_suffix(output.suffix+".json")
+    if output.exists() or report_path.exists():
+        raise FileExistsError("Choose a new weights filename")
+    train_items,valid_items=split_demos(paths,config.validation_fraction,config.seed)
+    train_steps=sum(m["steps"] for _,m in train_items)
+    valid_steps=sum(m["steps"] for _,m in valid_items)
+    _check_cancel(cancel)
+    actions,_,digest=load_manifest()
+    factory="cdda_agent:create_model"
+    adapter=ModelAdapter(factory,len(actions),device,checkpoint,config.seed,
+                         precision=precision,model_options=model_options)
+    torch=adapter.torch
+    model=adapter.model
+    # Critic parameters receive no CE gradient; shared encoder/GRU still change.
+    optimizer=torch.optim.Adam(model.parameters(),lr=config.learning_rate)
+    scaler=torch.amp.GradScaler("cuda",enabled=precision=="fp16")
+    rng=np.random.default_rng(config.seed)
+    report=dict(format="cdda-bc-report-v1",architecture=architecture(factory,model_options),
+                manifest_hash=digest,capture_profile=train_items[0][1]["identity"]["capture_profile_id"],
+                config=asdict(config),device=str(adapter.device),precision=precision,
+                initialized_from=str(checkpoint) if checkpoint else None,
+                train=[str(p) for p,_ in train_items],validation=[str(p) for p,_ in valid_items],
+                train_steps=train_steps,validation_steps=valid_steps,epochs=[])
+    best=None
+    best_state=None
+    started=time.monotonic()
+    for epoch in range(1,config.epochs+1):
+        order=[train_items[i] for i in rng.permutation(len(train_items))]
+        def notify(phase,count,total):
+            if progress:
+                progress(dict(epoch=epoch,epochs=config.epochs,phase=phase,steps=count,total=total))
+        notify("train",0,train_steps)
+        tr=_epoch(adapter,order,config,optimizer,scaler,cancel,lambda n:notify("train",n,train_steps))
+        _check_cancel(cancel)
+        va=None
+        if valid_items:
+            notify("validation",0,valid_steps)
+            va=_epoch(adapter,valid_items,config,cancel=cancel,progress=lambda n:notify("validation",n,valid_steps))
+        row=dict(epoch=epoch,train=tr,validation=va)
+        report["epochs"].append(row)
+        if progress:
+            progress(dict(epoch=epoch,epochs=config.epochs,phase="metrics",metrics=row))
+        # Select the best held-out loss, otherwise final epoch; CPU copy only.
+        if va is None or best is None or va["loss"]<best:
+            best=va["loss"] if va is not None else None
+            best_state={k:v.detach().cpu().clone() for k,v in model.state_dict().items()}
+            report["selected_epoch"]=epoch
+    _check_cancel(cancel)
+    report.update(seconds=time.monotonic()-started,weights=str(output))
+    # No optimizer or fake PPO log probabilities. Export normal state_dict for Studio.
+    atomic_torch_save(torch,best_state,output)
+    atomic_json(report_path,report)
+    return report
