@@ -23,8 +23,8 @@ jobs:
           python-version: '3.12'
       - uses: actions/download-artifact@v4
         with:
-          name: cdda-ai-windows-3fdede5f66e4705993dcc1086fbdef49b5795586
-          run-id: 48053495041
+          name: cdda-ai-windows-8a071d6c52367528f8054ab769af3cc5a666331f
+          run-id: 48295801960
           github-token: ${{ github.token }}
           path: build/ai-install
       - name: Install dependencies
@@ -41,7 +41,7 @@ jobs:
         run: |
           $exe = Get-ChildItem build/ai-install -Recurse -Filter cataclysm-tiles.exe | Select-Object -First 1
           if (-not $exe) { throw "Compiled executable not found" }
-          python -u ai/tools/ci_training.py --exe "$($exe.FullName)" --output build/training-test --device cpu --cycles 4 --binary-commit 3fdede5f66e4705993dcc1086fbdef49b5795586
+          python -u ai/tools/ci_training.py --exe "$($exe.FullName)" --output build/training-test --device cpu --cycles 4 --binary-commit 8a071d6c52367528f8054ab769af3cc5a666331f
           exit $LASTEXITCODE
       - name: Publish report
         if: always()
@@ -86,8 +86,8 @@ jobs:
           python-version: '3.12'
       - uses: actions/download-artifact@v4
         with:
-          name: cdda-ai-windows-3fdede5f66e4705993dcc1086fbdef49b5795586
-          run-id: 48053495041
+          name: cdda-ai-windows-8a071d6c52367528f8054ab769af3cc5a666331f
+          run-id: 48295801960
           github-token: ${{ github.token }}
           path: build/ai-install
       - name: Dependencies
