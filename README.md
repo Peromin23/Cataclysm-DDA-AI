@@ -170,6 +170,8 @@ python ai/tools/ci_training.py --exe "C:\path\to\cataclysm-tiles.exe" --output b
 
 ## Документация проекта
 
+[Решения и план развития на 2026-12-09](ai/docs/ROADMAP.md): долговременная память Stateful GRU и ограниченная ассоциативная память — предложения, reward-v2 — вариант коэффициентов для согласования, действующий reward-v1 и crash penalty сохраняются. Приоритет — измерить CUDA и получить первые результаты выживания базовой модели; демонстрации человека и дальнейшие оптимизации отложены. 
+
 [Архитектура](ai/docs/ARCHITECTURE.md) · [Bridge и сборка](ai/docs/BRIDGE.md) · [Кадры](ai/docs/FRAME_CAPTURE.md) · [Ввод](ai/docs/INPUT_CONTROLLER.md) · [Эпизоды](ai/docs/EPISODE_MANAGER.md) · [API](ai/docs/API.md) · [Награды](ai/docs/REWARDS.md) · [Модель](ai/docs/MODEL_VARIANTS.md) · [PPO и автономность](ai/docs/PPO_DESIGN.md) · [Benchmark](ai/docs/BENCHMARK.md) · [Дорожная карта](ai/docs/ROADMAP.md).
 
 ---
