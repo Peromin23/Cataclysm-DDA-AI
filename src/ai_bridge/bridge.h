@@ -323,6 +323,22 @@ class bridge
             return { outcome::accepted };
         }
 
+        // Bounded wait for a previously accepted command. Never enqueue or
+        // advance an action here, and release the mutex while the game runs.
+        std::shared_ptr<const result> wait_completed( const command &cmd,
+                std::chrono::milliseconds timeout ) {
+            std::unique_lock<std::mutex> lock( mutex_ );
+            changed_.wait_for( lock, timeout, [&]() {
+                return ( latest_ && cmd.same( latest_->request ) ) ||
+                       stage_ == phase::stopping ||
+                       ( !active_ && !pending_ );
+            } );
+            if( latest_ && cmd.same( latest_->request ) ) {
+                return latest_;
+            }
+            return nullptr;
+        }
+
         // Nonblocking. Call ONLY at a genuine decision boundary, never from
         // periodic UI/activity polls. The returned command is consumed once.
         std::optional<command> take() {
@@ -426,6 +442,7 @@ class bridge
                 control_ = mode::manual;
                 manual_requested_ = false;
             }
+            changed_.notify_all();
         }
 
         // Pending but not yet consumed commands can be cancelled safely.
