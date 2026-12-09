@@ -1,6 +1,6 @@
 # Cataclysm-DDA-AI
 
-Экспериментальная среда обучения визуального агента с подкреплением на базе [Cataclysm: Dark Days Ahead](https://github.com/CleverRaven/Cataclysm-DDA). Агент получает десять последних RGB-кадров 640×480 и выбирает клавишу из manifest. Состояние организма используется для расчёта наград, не передаётся модели. CNN + GRU + Actor-Critic, PPO на PyTorch, независимые экземпляры игры через локальный ZeroMQ.
+Экспериментальная среда обучения визуального агента с подкреплением на базе [Cataclysm: Dark Days Ahead](https://github.com/CleverRaven/Cataclysm-DDA). Агент получает новый RGB-кадр 640×480, сохраняет состояние GRU на протяжении эпизода и выбирает клавишу из manifest. FIFO из десяти кадров остаётся для просмотра в Studio. Состояние организма используется для расчёта наград, не передаётся модели. CNN + GRU + Actor-Critic, PPO на PyTorch, независимые экземпляры игры через локальный ZeroMQ.
 
 Ветка разработки: `feature/ai-environment`. Обычный режим игры сохраняется. Реализованы управляемые миры, кадры ASCII/human, GUI, PPO, checkpoint, автоматическая оценка, запись событий и ограниченное автовосстановление. Компонентные тесты и [первый полный четырёхцикловый тест реального обучения на CPU](https://github.com/Peromin23/Cataclysm-DDA-AI/actions/runs/48063837541) успешно пройдены: 4096 переходов, четыре обновления PPO, проверены сохранение и восстановление checkpoint. Обучение на CUDA ещё не подтверждено. Целевая машина: Windows 11, RTX 4060 Ti 8 GB, RAM 32 GB. Фактическая скорость и VRAM требуют измерений.
 
@@ -124,7 +124,7 @@ py -3.12 -m venv .venv
 
 ## Первое обучение
 
-Выберите training, оставьте базовую модель (4×4, GRU 256, обычные головы), четыре экземпляра, 10 кадров FIFO. Для начала используйте FP32, cache и dedup включены, CNN микробатч 4. AMP FP16/BF16 требует CUDA; параметры архитектуры должны совпадать с весами.
+Выберите training, оставьте базовую модель (4×4, Stateful GRU 256, обычные головы), четыре экземпляра. FIFO из 10 кадров используется для просмотра. Для начала используйте FP32, cache и dedup включены, CNN микробатч 4. AMP FP16/BF16 требует CUDA; параметры архитектуры должны совпадать с весами.
 
 | PPO | Значение | Смысл |
 |---|---:|---|
@@ -138,7 +138,8 @@ py -3.12 -m venv .venv
 | entropy_coef | 0.01 | Стимул исследования действий |
 | value_coef | 0.5 | Вес ошибки Critic |
 | max_grad_norm | 0.5 | Ограничение нормы градиента |
-| microbatch | 1 | Окон наблюдений за backward с накоплением градиента |
+| microbatch | 1 | Размер CNN chunk для activation checkpointing |
+| sequence_length | 16 | Максимальная длина последовательности TBPTT (не больше minibatch) |
 
 На один цикл приходится 1024 перехода, при четырёх циклах — 4096 обучающих переходов и 1024 optimizer steps при полном rollout. Уникальные кадры одного rollout занимают около 0.9 GiB без накладных расходов. Игры ждут на время обновления весов, после него продолжают текущие эпизоды. Смерть/подтверждённый crash завершают эпизод; новый мир не наследует историю кадра. Неопределённый технический сбой отбрасывает rollout; фактическое количество действий может превысить число обученных переходов.
 
@@ -170,7 +171,7 @@ python ai/tools/ci_training.py --exe "C:\path\to\cataclysm-tiles.exe" --output b
 
 ## Документация проекта
 
-[Решения и план развития на 2026-12-09](ai/docs/ROADMAP.md): долговременная память Stateful GRU и ограниченная ассоциативная память — предложения, reward-v2 согласован и применяется при следующем запуске; crash penalty -100 сохранён. Приоритет — измерить CUDA и получить первые результаты выживания базовой модели; демонстрации человека и дальнейшие оптимизации отложены. 
+[Решения и план развития на 2026-12-09](ai/docs/ROADMAP.md): Stateful GRU и recurrent PPO реализованы, ограниченная ассоциативная память — предложение, reward-v2 согласован и применяется при следующем запуске; crash penalty -100 сохранён. Приоритет — измерить CUDA и получить первые результаты выживания базовой модели; демонстрации человека и дальнейшие оптимизации отложены. 
 
 [Архитектура](ai/docs/ARCHITECTURE.md) · [Bridge и сборка](ai/docs/BRIDGE.md) · [Кадры](ai/docs/FRAME_CAPTURE.md) · [Ввод](ai/docs/INPUT_CONTROLLER.md) · [Эпизоды](ai/docs/EPISODE_MANAGER.md) · [API](ai/docs/API.md) · [Награды](ai/docs/REWARDS.md) · [Модель](ai/docs/MODEL_VARIANTS.md) · [PPO и автономность](ai/docs/PPO_DESIGN.md) · [Benchmark](ai/docs/BENCHMARK.md) · [Дорожная карта](ai/docs/ROADMAP.md).
 
@@ -262,3 +263,6 @@ Please submit an issue on [our GitHub page](https://github.com/CleverRaven/Catac
 #### I would like to make a suggestion. What should I do?
 
 Please submit an issue on [our GitHub page](https://github.com/CleverRaven/Cataclysm-DDA/issues/) using [feature request template](https://github.com/CleverRaven/Cataclysm-DDA/issues/new?template=feature_request.yaml).
+
+
+**Переход на Stateful GRU:** прежние совместимые веса можно загрузить как инициализацию, но полный resume старого checkpoint запрещён (memory_mode). Скрытое состояние сохраняется в обычных PPO updates, обнуляется при reset/потере последовательности/rollback. Старый CPU smoke проверял оконную версию; новая версия требует отдельного CI и CUDA теста.
