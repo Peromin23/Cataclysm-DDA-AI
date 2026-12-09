@@ -13,7 +13,7 @@ import time
 import numpy as np
 
 from .env import load_manifest
-from .frame_buffer import SHAPE
+from .frame_buffer import SHAPE, initial_history, consecutive_history
 from .instance_manager import InstanceManager, InstanceLost, ROOT
 from .model_adapter import ModelAdapter
 from .ppo import PPOConfig, PPOTrainer
@@ -156,6 +156,8 @@ class AgentSession:
             if not math.isfinite(self.crash_penalty) or self.crash_penalty > 0:
                 raise ValueError("Invalid crash penalty")
             self.last_transitions = {}
+            if isinstance(manager, InstanceManager):
+                manager.lazy_history = True
             manager.start()
             env = manager.vector_env
             if env.action_space.n != len(self.actions):
@@ -487,7 +489,7 @@ class AgentSession:
             self.recorder.reset(i)
         if (obs.shape != SHAPE or obs.dtype != np.uint8 or info["step_id"] != 0
                 or info["input_source"] != "initial"
-                or not all(np.array_equal(obs[0], frame) for frame in obs[1:])):
+                or not initial_history(obs)):
             raise ValueError("Invalid initial observation/FIFO")
         self.observations[i], self.infos[i] = obs, dict(info,previous_action=-1)
         self.records[i].update(episode_reward=0.0, reward=None, action=None,
@@ -508,7 +510,7 @@ class AgentSession:
         obs, reward, terminated, truncated, info = row
         old, prev = self.observations[i], self.infos[i]
         if (obs.shape != SHAPE or obs.dtype != np.uint8
-                or not np.array_equal(old[1:], obs[:-1])
+                or not consecutive_history(old, obs)
                 or any(info[k] != prev[k] for k in ("instance_id", "generation_id", "episode_id", "capture_profile_id"))
                 or info["step_id"] != prev["step_id"] + 1
                 or info["input_source"] != "ai"
