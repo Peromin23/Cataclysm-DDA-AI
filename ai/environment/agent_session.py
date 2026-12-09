@@ -667,6 +667,8 @@ class AgentSession:
         else:
             actions = self.rng.integers(env.action_space.n, size=env.num_envs)
             values = probs = [None] * env.num_envs
+        if self.trainer is not None and callable(getattr(self.model,'prepare_transition_memory',None)):
+            self.model.prepare_transition_memory(self.infos)
         self.inference_ms = (time.perf_counter() - t) * 1000
         self.last_attempt = [
             dict(slot=i, instance_id=info["instance_id"], generation_id=info["generation_id"],
@@ -707,11 +709,28 @@ class AgentSession:
                 self.last_transitions[i] = row
             except Exception as exc:
                 failures[i] = exc
-        for i in terminal_slots:
+        if terminal_slots and callable(getattr(env,"reset_many",None)):
             try:
-                self._initial(i, *env.reset_at(i))
+                resets = env.reset_many(terminal_slots)
+                if set(resets) != set(terminal_slots):
+                    raise ValueError("Invalid reset slot set")
+            except VectorError as exc:
+                resets = exc.results
+                failures.update(exc.errors)
             except Exception as exc:
-                failures[i] = exc
+                resets = {}
+                failures.update({i:exc for i in terminal_slots})
+            for i, initial in resets.items():
+                try:
+                    self._initial(i,*initial)
+                except Exception as exc:
+                    failures[i]=exc
+        else:
+            for i in terminal_slots:
+                try:
+                    self._initial(i, *env.reset_at(i))
+                except Exception as exc:
+                    failures[i] = exc
         for i, exc in list(failures.items()):
             if (self.auto_recover_crashes and i not in rows and isinstance(exc, InstanceLost)
                     and exc.exit_code is not None and exc.exit_code != 0
