@@ -82,3 +82,38 @@ jobs:
           name: cdda-ai-memory-probe-${{ github.sha }}
           path: build/memory-probe.json
           retention-days: 7
+
+  security:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[ai-audit]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install representative CPU runtime and separate audit tools
+        run: |
+          python -m venv .audit-runtime
+          .audit-runtime/bin/python -m pip install -r ai/requirements-environment.txt pillow
+          .audit-runtime/bin/python -m pip install torch==2.7.1 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install pip-audit==2.10.1 bandit==1.9.4
+      - name: Audit dependencies and Python source
+        run: |
+          mkdir -p build/security
+          .audit-runtime/bin/python -m pip freeze > build/security/installed.txt
+          target=$(.audit-runtime/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
+          audit_status=0
+          pip-audit --path "$target" --format json --output build/security/dependencies.json || audit_status=1
+          bandit -r ai/environment ai/tools ai/installer ai/cdda_agent.py ai/memory_bank.py -x ai/installer/test_launcher.py -ll -ii -f json -o build/security/bandit.json || audit_status=1
+          exit "$audit_status"
+      - name: Upload security reports (including findings)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cdda-ai-security-${{ github.sha }}
+          path: build/security/
+          if-no-files-found: warn
+          retention-days: 7
