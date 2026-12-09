@@ -24,26 +24,39 @@ class ModelTests(unittest.TestCase):
         self.assertTrue(torch.isfinite(logits).all())
         self.assertTrue(torch.isfinite(values).all())
 
-    def test_cached_encoder_equivalence(self):
+    def test_stateful_equivalence_and_reset(self):
         import torch
         from environment.model_adapter import ModelAdapter
-        a = ModelAdapter("cdda_agent:create_model", 20, device="cpu", cache=True,
-                         deduplicate=True, max_frames=2)
-        pixels = np.zeros((1,10,3,480,640), dtype=np.uint8)
-        info = dict(instance_id="1",generation_id="g",episode_id=1,capture_profile_id="p",step_id=0)
-        for step in (0,1,1,4):
-            if step != info["step_id"]:
-                pixels[:, :-1] = pixels[:, 1:].copy()
-                pixels[:, -1] = step
-            info["step_id"] = step
-            actual = a.predict(pixels,[info])
+        a = ModelAdapter("cdda_agent:create_model",20,device="cpu",cache=True,
+                         deduplicate=True,max_frames=2)
+        pixels=np.zeros((2,10,3,480,640),dtype=np.uint8)
+        infos=[dict(instance_id=str(i),generation_id="g",episode_id=1,
+                    capture_profile_id="p",step_id=0) for i in range(2)]
+        h=None
+        for step in range(3):
+            pixels[0,-1]=step
+            pixels[1,-1]=step+7
+            for info in infos:
+                info["step_id"]=step
             with torch.inference_mode():
-                expected = a.model(torch.from_numpy(pixels).float()/255)
-            for x,y in zip(actual,expected):
-                torch.testing.assert_close(x,y,atol=1e-5,rtol=1e-4)
-            if step == 0:
-                self.assertEqual(a.encoded_frames,1)
-        self.assertEqual(a.encoded_frames,5)
+                logits,value,h=a.model.forward_step(torch.from_numpy(pixels[:,-1]).float()/255,h)
+            actual=a.predict(pixels,infos)
+            torch.testing.assert_close(actual[0],logits,atol=1e-5,rtol=1e-4)
+            torch.testing.assert_close(actual[1],value,atol=1e-5,rtol=1e-4)
+            for i,info in enumerate(infos):
+                np.testing.assert_allclose(a.transition_memory(info)[1],h[:,i].cpu().numpy(),atol=1e-5)
+        count=a.encoded_frames
+        a.predict(pixels,infos)
+        self.assertEqual(a.encoded_frames,count)
+        a.clear_cache()
+        infos[0].update(episode_id=2,step_id=0)
+        infos[1]["step_id"]=3
+        a.predict(pixels,infos)
+        np.testing.assert_allclose(a.transition_memory(infos[0])[0],0)
+        np.testing.assert_allclose(a.transition_memory(infos[1])[0],h[:,1].cpu().numpy(),atol=1e-5)
+        a.reset_memory()
+        a.predict(pixels,infos)
+        np.testing.assert_allclose(a.transition_memory(infos[1])[0],0)
 
     def test_manifest_and_adapter(self):
         from environment.model_adapter import ModelAdapter
