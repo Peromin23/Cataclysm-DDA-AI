@@ -8,7 +8,7 @@ import numpy as np
 
 from .demonstrations import iter_chunks,split_demos,atomic_json
 from .env import load_manifest
-from .checkpoint import atomic_torch_save,architecture
+from .checkpoint import atomic_torch_save,architecture,load_weights,validate_model_state,validate_optimizer
 from .model_adapter import ModelAdapter
 
 
@@ -187,12 +187,16 @@ def train(paths,output,*,config=None,device="auto",checkpoint=None,model_options
                   action_input="previous-action-residual-v1",config={k:v for k,v in asdict(config).items() if k!="epochs"},dataset=signature,
                   precision=precision)
     if resume:
-        saved=torch.load(resume,map_location="cpu",weights_only=True)
+        saved=load_weights(torch,resume)
         if saved.get("format")!=BC_FORMAT or saved.get("settings")!=settings:
             raise ValueError("BC resume configuration/dataset mismatch")
         done=int(saved["epoch"])
         if not 0<=done<=config.epochs:
             raise ValueError("Invalid completed epoch count")
+        validate_model_state(torch,model,saved["model"])
+        validate_optimizer(torch,optimizer,saved["optimizer"])
+        if saved["best_state"] is not None:
+            validate_model_state(torch,model,saved["best_state"])
         model.load_state_dict(saved["model"],strict=True)
         optimizer.load_state_dict(saved["optimizer"])
         scaler.load_state_dict(saved["scaler"])

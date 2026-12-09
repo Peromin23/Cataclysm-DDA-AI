@@ -31,8 +31,9 @@ class DemoWriter:
     def __init__(self,root,info,frame,metadata=None,chunk_size=128,min_free_bytes=2*1024**3):
         if type(chunk_size) is not int or not 1<=chunk_size<=MAX_CHUNK:
             raise ValueError("Invalid demonstration chunk size")
-        self.root=Path(root).expanduser().resolve()
+        self.root=Path(root).expanduser().absolute()
         self.root.mkdir(parents=True,exist_ok=True)
+        require_plain(self.root)
         self.chunk_size=chunk_size
         self.min_free_bytes=min_free_bytes
         self._check_frame(frame)

@@ -15,6 +15,9 @@ class BridgeClient:
         self.context = zmq.Context()
         self.socket = self.context.socket(zmq.DEALER)
         self.socket.setsockopt(zmq.LINGER, 0)
+        self.socket.setsockopt(zmq.MAXMSGSIZE, 2*1024**2)
+        self.socket.setsockopt(zmq.RCVHWM, 8)
+        self.socket.setsockopt(zmq.SNDHWM, 8)
         self.socket.setsockopt(zmq.IDENTITY, secrets.token_bytes(16))
         self.socket.setsockopt(zmq.SNDTIMEO, timeout_ms)
         self.socket.setsockopt(zmq.RCVTIMEO, timeout_ms)
@@ -42,7 +45,7 @@ class BridgeClient:
         parts = self.socket.recv_multipart()
         self.outstanding = False
         self._request_fields = None
-        if not 1 <= len(parts) <= 2:
+        if not 1 <= len(parts) <= 2 or len(parts[0])>256*1024:
             raise BridgeError("Invalid multipart reply")
         try:
             header = json.loads(parts[0])

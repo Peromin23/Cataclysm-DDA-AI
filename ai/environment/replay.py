@@ -75,7 +75,7 @@ class ReplayRecorder:
 
 def load_replay(path):
     from .safe_io import load_npz
-    data=load_npz(path,dict(frames=lambda s,d:len(s)==4 and 1<=s[0]<=257 and s[1:]==(3,480,640) and d==np.dtype(np.uint8),
+    data=load_npz(path,dict(frames=lambda s,d:len(s)==4 and 1<=s[0]<=257 and s[1]==3 and 1<=s[2]<=480 and 1<=s[3]<=640 and d==np.dtype(np.uint8),
                             metadata=lambda s,d:s==() and d.kind=="U" and d.itemsize<=2*1024**2),
                   257*3*480*640+3*1024**2)
     metadata=json.loads(str(data["metadata"].item()))

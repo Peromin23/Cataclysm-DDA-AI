@@ -121,6 +121,13 @@ class CDDAAgent(nn.Module):
         memory_read_heads=1
     ):
         super().__init__()
+        for name,value,maximum in (("num_actions",num_actions,1024),("cnn_feature_size",cnn_feature_size,1024),("gru_hidden_size",gru_hidden_size,2048),("gru_num_layers",gru_num_layers,4)):
+            if type(value) is not int or not 1<=value<=maximum:
+                raise ValueError("Invalid "+name)
+        if not isinstance(adaptive_pool_size,(list,tuple)) or len(adaptive_pool_size)!=2 or any(type(x) is not int or not 1<=x<=32 for x in adaptive_pool_size) or adaptive_pool_size[0]*adaptive_pool_size[1]>256:
+            raise ValueError("Invalid adaptive pooling dimensions")
+        if type(mlp_heads) is not bool:
+            raise ValueError("Invalid mlp_heads")
         self.cnn = CNNEncoder(feature_size=cnn_feature_size, adaptive_pool_size=adaptive_pool_size)
         self.temporal = TemporalEncoder(
             input_size=cnn_feature_size,

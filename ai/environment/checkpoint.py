@@ -5,6 +5,9 @@ from pathlib import Path
 import random
 import tempfile
 import uuid
+import zipfile
+import math
+from .safe_io import require_plain
 from dataclasses import asdict
 
 import numpy as np
@@ -38,9 +41,65 @@ def compatibility(metadata, portable=False):
     return result
 
 
+MAX_WEIGHT_BYTES=2*1024**3
+
+def load_weights(torch,path):
+    """Trusted artifacts only. Bounded ZIP, tensor-only unpickler, CPU mapping."""
+    path=require_plain(path)
+    if not path.is_file() or not 0<path.stat().st_size<=MAX_WEIGHT_BYTES:
+        raise ValueError("Invalid or oversized weight file (2 GiB limit)")
+    if not zipfile.is_zipfile(path):
+        raise ValueError("Only modern ZIP-format PyTorch checkpoints are supported")
+    with zipfile.ZipFile(path) as z:
+        entries=z.infolist()
+        if len(entries)>100000 or len({e.filename for e in entries})!=len(entries) or sum(e.file_size for e in entries)>MAX_WEIGHT_BYTES:
+            raise ValueError("Oversized or ambiguous PyTorch archive")
+    return torch.load(path,map_location="cpu",weights_only=True)
+
+def validate_model_state(torch,model,state,allowed_missing=()):
+    if not isinstance(state,dict):
+        raise ValueError("Invalid model state")
+    expected=model.state_dict()
+    if set(expected)-set(state)!=set(allowed_missing) or set(state)-set(expected):
+        raise ValueError("Model state keys mismatch")
+    for k,t in state.items():
+        ref=expected[k]
+        if (not torch.is_tensor(t) or t.layout!=torch.strided or t.is_quantized or t.shape!=ref.shape or
+                t.dtype!=ref.dtype or not torch.isfinite(t).all()):
+            raise ValueError("Invalid or nonfinite model tensor: "+k)
+
+def validate_optimizer(torch,optimizer,state):
+    # This project persists Adam. Reject corrupt moment arrays before loading.
+    groups=state["param_groups"]
+    if len(groups)!=len(optimizer.param_groups):
+        raise ValueError("Optimizer parameter groups mismatch")
+    expected={}
+    for old,new in zip(groups,optimizer.param_groups):
+        if len(old["params"])!=len(new["params"]):
+            raise ValueError("Optimizer parameters mismatch")
+        for idx,p in zip(old["params"],new["params"]):
+            if type(idx) is not int or idx in expected:
+                raise ValueError("Invalid optimizer parameter ID")
+            expected[idx]=p
+        if not math.isfinite(old["lr"]) or old["lr"]<=0:
+            raise ValueError("Invalid optimizer learning rate")
+    for idx,values in state["state"].items():
+        if idx not in expected or not isinstance(values,dict):
+            raise ValueError("Invalid optimizer state")
+        for key,t in values.items():
+            if key not in ("step","exp_avg","exp_avg_sq","max_exp_avg_sq") or not torch.is_tensor(t) or t.layout!=torch.strided or not torch.isfinite(t).all():
+                raise ValueError("Invalid optimizer tensor")
+            if key=="step":
+                if t.numel()!=1 or t.item()<0:
+                    raise ValueError("Invalid optimizer step")
+            elif t.shape!=expected[idx].shape or t.dtype!=expected[idx].dtype:
+                raise ValueError("Invalid optimizer moment shape/dtype")
+
 def atomic_torch_save(torch, payload, path):
-    path = Path(path).resolve()
+    path = Path(path).absolute()
     path.parent.mkdir(parents=True, exist_ok=True)
+    require_plain(path.parent)
+    if path.exists() or path.is_symlink():require_plain(path)
     fd, tmp = tempfile.mkstemp(prefix=".checkpoint-", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as stream:
@@ -66,7 +125,7 @@ class CheckpointManager:
 
     @staticmethod
     def read(path, torch):
-        data = torch.load(path, map_location="cpu", weights_only=True)
+        data = load_weights(torch,path)
         if not isinstance(data, dict) or data.get("format") != FORMAT:
             raise ValueError("Unsupported training checkpoint format")
         return data
@@ -120,6 +179,8 @@ class CheckpointManager:
         matching_cuda = cuda and len(rng["cuda"]) == torch.cuda.device_count()
         if cuda and not matching_cuda and not portable:
             raise ValueError("Checkpoint CUDA RNG device count mismatch")
+        validate_model_state(torch,trainer.model,data["model"])
+        validate_optimizer(torch,trainer.optimizer,data["optimizer"])
         trainer.model.load_state_dict(data["model"], strict=True)
         trainer.optimizer.load_state_dict(data["optimizer"])
         # PyTorch moves Adam moment tensors to each parameter's device.

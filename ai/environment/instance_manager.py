@@ -38,6 +38,8 @@ def load_config(config, root=ROOT):
                 "unresponsive_heartbeats"):
         if type(c[key]) is not int or c[key] < 1:
             raise ValueError(f"Invalid {key}")
+    if c["instance_count"]>128:
+        raise ValueError("At most 128 game instances per session")
     if c["base_port"] + c["instance_count"] - 1 > 65535:
         raise ValueError("Port range exceeds 65535")
     for key in ("auto_episode", "auto_restart_episode", "restart_on_crash",

@@ -2,7 +2,7 @@
 import importlib
 import numpy as np
 
-from .checkpoint import FORMAT, architecture
+from .checkpoint import FORMAT, architecture, load_weights, validate_model_state
 from .env import load_manifest
 from .frame_buffer import SHAPE
 
@@ -42,7 +42,7 @@ class ModelAdapter:
         if checkpoint:
             # Full checkpoints can also initialize a fresh policy. Never restore
             # optimizer/counters through this path; never unpickle executable code.
-            payload = torch.load(checkpoint, map_location="cpu", weights_only=True)
+            payload = load_weights(torch,checkpoint)
             if isinstance(payload,dict) and payload.get("format") == FORMAT:
                 meta = payload["metadata"]
                 source=architecture(factory,meta.get("architecture"))
@@ -58,6 +58,8 @@ class ModelAdapter:
                     raise ValueError("Checkpoint weights incompatible with model or action manifest")
                 payload = payload["model"]
             # Only the explicit upgrade from a complete base state is allowed.
+            if not isinstance(payload,dict):
+                raise ValueError("Invalid weights")
             expected=set(self.model.state_dict())
             supplied=set(payload)
             bank_keys={k for k in expected if k.startswith("memory_bank.")}
@@ -65,10 +67,12 @@ class ModelAdapter:
             missing=expected-supplied
             allowed=[set(),bank_keys,action_keys,bank_keys|action_keys]
             if missing and missing in allowed and not supplied-expected:
+                validate_model_state(torch,self.model,payload,missing)
                 result=self.model.load_state_dict(payload,strict=False)
                 if set(result.missing_keys)!=missing or result.unexpected_keys:
                     raise ValueError("Incomplete base weights")
             else:
+                validate_model_state(torch,self.model,payload)
                 self.model.load_state_dict(payload,strict=True)
         self.model.eval()
         self.action_count = action_count

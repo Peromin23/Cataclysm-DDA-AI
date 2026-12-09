@@ -98,7 +98,8 @@ class LibraryPanel:
 
     def import_weights(self):
         p=filedialog.askopenfilename(filetypes=[("PyTorch","*.pt *.pth")])
-        if p:self.submit("model_import",import_model,p,self.root)
+        if p and messagebox.askyesno("Импорт весов","Загружайте только модели из доверенных источников. Проверки формата не гарантируют безопасность чужих PyTorch файлов. Продолжить?"):
+            self.submit("model_import",import_model,p,self.root)
 
     def load_model(self):
         s=self.model_table.selection()

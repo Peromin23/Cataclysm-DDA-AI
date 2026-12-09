@@ -12,7 +12,7 @@ import uuid
 import zipfile
 
 from .demonstrations import read_meta,iter_chunks,atomic_json
-from .checkpoint import FORMAT,architecture
+from .checkpoint import FORMAT,architecture,load_weights
 from .env import load_manifest
 from .frame_buffer import SHAPE
 from .safe_io import linked,require_plain,read_json
@@ -33,7 +33,7 @@ def model_info(path):
     """Read trusted tensor-only files; metadata-less old weights are not guessed."""
     import torch
     path=Path(path).resolve()
-    payload=torch.load(path,map_location="cpu",weights_only=True)
+    payload=load_weights(torch,path)
     if not isinstance(payload,dict):
         raise ValueError("Invalid weight file")
     fmt=payload.get("format")
@@ -51,13 +51,13 @@ def model_info(path):
         raise ValueError("Unsupported tensor weights")
     side=card_path(path)
     if side.is_file():
-        c=json.loads(side.read_text(encoding="utf-8"))
+        c=read_json(side)
         if c.get("format")!=MODEL_FORMAT:
             raise ValueError("Invalid model card")
         return dict(c,path=str(path),kind=c.get("kind","Weights"))
     report=Path(str(path)+".json")
     if report.is_file():
-        c=json.loads(report.read_text(encoding="utf-8"))
+        c=read_json(report,limit=16*1024**2)
         if c.get("format")=="cdda-bc-report-v1":
             return dict(path=str(path),kind="BC weights",metadata=dict(factory=FACTORY,architecture=c["architecture"],
                         manifest_hash=c["manifest_hash"],capture_profiles=[c["capture_profile"]]),
@@ -118,7 +118,10 @@ def annotate_demo(path,title,description,tags):
 
 def demo_annotation(path):
     try:
-        return json.loads((Path(path)/"annotation.json").read_text(encoding="utf-8"))
+        a=read_json(Path(path)/"annotation.json")
+        if not isinstance(a,dict) or not isinstance(a.get("title",""),str) or not isinstance(a.get("description",""),str) or not isinstance(a.get("tags",[]),list) or not all(isinstance(t,str) for t in a.get("tags",[])):
+            return {}
+        return a
     except (OSError,ValueError):
         return {}
 
@@ -256,7 +259,7 @@ def stopped_worlds(root):
                 continue
             p=marker.parent
             try:
-                m=json.loads(marker.read_text(encoding="utf-8"))
+                m=read_json(marker,limit=65536)
                 if (m.get("format")=="cdda-ai-owned-world-v1" and m.get("generation")==p.name and
                     re.fullmatch(r"[a-f0-9]{32}",p.name) and str(m.get("port"))==p.parent.name):
                     yield p,m
