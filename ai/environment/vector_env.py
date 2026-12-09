@@ -97,6 +97,12 @@ class VectorCDDAEnv:
             raise IndexError(index)
         return index
 
+    def reset_many(self, indices):
+        ids = [self._index(i) for i in indices]
+        if len(set(ids)) != len(ids):
+            raise ValueError('Duplicate reset slot')
+        return self._batch('reset', {i: () for i in ids})
+
     def reset_at(self, index):
         i = self._index(index)
         return self._batch("reset", {i: ()})[i]
