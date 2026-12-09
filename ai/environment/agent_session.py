@@ -156,6 +156,8 @@ class AgentSession:
                                 manifest_hash=load_manifest()[2], observation_shape=list(SHAPE),
                                 capture_profiles=sorted(set(x["capture_profile_id"] for x in self.infos)),
                                 rewards=rewards, slots=n)
+                if getattr(self.model, 'recurrent', False):
+                    metadata['memory_mode']='stateful-gru-v1'
                 base = Path(checkpoint_directory or ROOT / "checkpoints").expanduser().resolve()
                 run_dir = base / (datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8])
                 self.checkpoints = CheckpointManager(run_dir, metadata, checkpoint_keep)
@@ -246,6 +248,9 @@ class AgentSession:
         try:
             statistics = self.checkpoints.restore(target, self.trainer, self.rng, portable=True)
             self.last_evaluated = statistics.get("last_evaluated",0)
+            # Worlds are not rolled back; discard hidden state of the old policy.
+            if hasattr(self.model,"reset_memory"):
+                self.model.reset_memory()
         except Exception:
             self.trainer.failed = True
             raise
