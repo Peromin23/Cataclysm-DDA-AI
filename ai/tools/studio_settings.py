@@ -24,8 +24,8 @@ def save_settings(path,variables):
 
 
 def forecast(slots,policy,ppo,model,replay,evaluation_slots=0):
-    if type(slots) is not int or not 1<=slots<=64:
-        raise ValueError("Количество игр должно быть от 1 до 64")
+    if type(slots) is not int or not 1<=slots<=128:
+        raise ValueError("Количество игр должно быть от 1 до 128")
     if policy=="manual":
         slots=1
     if policy!="training":
