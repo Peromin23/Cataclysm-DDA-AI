@@ -24,6 +24,7 @@ from .replay import ReplayRecorder
 from .evaluation import EvaluationConfig, summarize, better
 from .history import SessionHistory
 from .demonstrations import DemoWriter
+from .safe_io import read_json
 from datetime import datetime
 from dataclasses import asdict
 import uuid
@@ -167,7 +168,7 @@ class AgentSession:
             self.crash_penalty = -100.0
             rewards = {}
             if cfg.get("reward_config"):
-                rewards = json.loads(Path(cfg["reward_config"]).read_text(encoding="utf-8"))
+                rewards = read_json(cfg['reward_config'])
                 penalty = rewards.get("crash", -100.0)
                 if type(penalty) not in (int, float):
                     raise ValueError("Invalid crash penalty")
