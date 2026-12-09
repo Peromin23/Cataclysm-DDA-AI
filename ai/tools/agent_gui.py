@@ -18,6 +18,7 @@ from environment.safe_io import DataRootLease, read_json, atomic_json
 from studio_runtime import Controller, Latest, ReadTasks
 from studio_widgets import GroupedNotebook, scroll_form, update_rows
 from studio_settings import load_settings, save_settings, forecast
+from studio_viewer import FrameViewer
 from environment.ppo import PPOConfig
 from environment.autonomy import AutonomyConfig, StopRequested
 from environment.replay import load_replay
@@ -306,34 +307,23 @@ def main():
         w=ttk.Checkbutton(replay_tab,variable=var) if type(value) is bool else ttk.Entry(replay_tab,textvariable=var,width=16)
         w.grid(row=i,column=1,sticky="w")
         settings_widgets.append((w,"normal"))
+    replay_viewer=None
     def open_replay():
+        nonlocal replay_viewer
         path=filedialog.askopenfilename(initialdir=checkpoint_dir.get(),filetypes=[("Replay","*.npz")])
         if not path:
             return
-        try:
-            frames,meta=load_replay(path)
-        except Exception as exc:
-            messagebox.showerror("Replay",str(exc))
-            return
-        window=tk.Toplevel(root)
-        window.title("Replay | "+", ".join(meta["tags"]))
-        caption=tk.StringVar()
-        ttk.Label(window,textvariable=caption,wraplength=680).pack(fill="x")
-        image=ttk.Label(window,anchor="center")
-        image.pack(fill="both",expand=True)
-        def show(value):
-            i=max(0,min(len(frames)-1,int(float(value))))
-            photo=ImageTk.PhotoImage(Image.fromarray(frames[i].transpose(1,2,0)))
-            image.configure(image=photo)
-            image.photo=photo
-            caption.set(f"Игра {meta['slot']} | эпизод {meta['episode']} | кадр {i+1}/{len(frames)}\n"+json.dumps(meta["events"][i],ensure_ascii=False))
-        scale=ttk.Scale(window,from_=0,to=len(frames)-1,command=show)
-        scale.pack(fill="x",padx=8,pady=8)
-        row=ttk.Frame(window)
-        row.pack(fill="x")
-        ttk.Button(row,text="←",command=lambda:scale.set(max(0,int(scale.get())-1))).pack(side="left")
-        ttk.Button(row,text="→",command=lambda:scale.set(min(len(frames)-1,int(scale.get())+1))).pack(side="left")
-        show(0)
+        if replay_viewer is not None and replay_viewer.alive():
+            replay_viewer.close()
+        def done(result):
+            nonlocal replay_viewer
+            frames,meta=result
+            def load(i):
+                event=meta["events"][i]
+                after=frames[i+1] if i+1<len(frames) and not event.get("synthetic_terminal") else None
+                return frames[i],after,f"Игра {meta['slot']} | эпизод {meta['episode']} | "+json.dumps(event,ensure_ascii=False)
+            replay_viewer=FrameViewer(root,readers,"replay-frame","Replay | "+", ".join(meta["tags"]),len(frames),load)
+        readers.request("replay-load",lambda:load_replay(path),done,lambda exc:messagebox.showerror("Replay",str(exc)))
     ttk.Button(replay_tab,text="Открыть запись…",command=open_replay).grid(row=5,column=0,sticky="w",padx=8,pady=10)
     ttk.Label(replay_tab,text="Записи содержат кадры, реально переданные агенту. При краше нового кадра нет.").grid(row=6,column=0,columnspan=2,sticky="w",padx=8)
     eval_tab_page,eval_tab=scroll_form(tabs)
@@ -397,6 +387,14 @@ def main():
     ttk.Spinbox(bar, from_=0, to=9, textvariable=history, width=4, state="readonly").pack(side="left")
     ttk.Label(bar, text="0 — старый, 9 — новый").pack(side="left", padx=4)
     ttk.Label(right, textvariable=detail, wraplength=480, justify="left", padding=(4, 8)).pack(fill="x")
+    def inspect_frame():
+        s=last_snapshot
+        if not s or s.get('rgb') is None or s['selected']!=selected():return
+        frame=s['rgb'].transpose(2,0,1).copy()
+        row=s['rows'][s['selected']]
+        if getattr(inspect_frame,'viewer',None) is not None and inspect_frame.viewer.alive():inspect_frame.viewer.close()
+        inspect_frame.viewer=FrameViewer(root,readers,'live-frame','Зафиксированный кадр',1,lambda _:(frame,None,f"Игра {row['index']+1} | шаг {row['step_id']} | FIFO {s['history']}"))
+    ttk.Button(bar,text='1:1 / PNG',command=inspect_frame).pack(side='right')
     ttk.Label(root, textvariable=status, wraplength=1240, padding=8).pack(fill="x")
 
     def selected():
