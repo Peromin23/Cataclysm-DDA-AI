@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path, PurePosixPath
 import queue
@@ -19,7 +20,7 @@ import zipfile
 
 REPO = "Peromin23/Cataclysm-DDA-AI"
 CHANNEL = "ai-package-"
-VERSION = "1.1.1"
+VERSION = "1.1.2"
 SEMVER = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
 RELEASE_PREFIX = "ai-v"
 DEFAULT_ROOT = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "CDDA AI"
@@ -36,7 +37,7 @@ def atomic_json(path, data):
     tmp = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
     try:
         with tmp.open("w",encoding="utf-8") as f:
-            json.dump(data,f,ensure_ascii=False,indent=2)
+            json.dump(data,f,ensure_ascii=False,indent=2,allow_nan=False)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp,path)
@@ -44,8 +45,36 @@ def atomic_json(path, data):
         tmp.unlink(missing_ok=True)
 
 
+JSON_LIMIT = 16 * 1024**2
+
+
+def parse_json(raw):
+    def invalid(value):
+        raise ValueError("Nonfinite JSON number")
+
+    def finite(value):
+        number = float(value)
+        if not math.isfinite(number):
+            invalid(value)
+        return number
+
+    def unique_pairs(items):
+        result = {}
+        for key, value in items:
+            if key in result:
+                raise ValueError("Duplicate JSON key")
+            result[key] = value
+        return result
+
+    if len(raw) > JSON_LIMIT:
+        raise ValueError("JSON exceeds size limit")
+    return json.loads(raw, parse_constant=invalid, parse_float=finite,
+                      object_pairs_hook=unique_pairs)
+
+
 def read_json(path):
-    return json.loads(Path(path).read_text(encoding="utf-8"))
+    with Path(path).open("rb") as stream:
+        return parse_json(stream.read(JSON_LIMIT + 1))
 
 
 def request(url, headers=None):
@@ -55,9 +84,7 @@ def request(url, headers=None):
 
 def get_json(url):
     with request(url) as response:
-        raw=response.read(16*1024**2+1)
-        if len(raw)>16*1024**2:raise ValueError("Слишком большой JSON ответа")
-        return json.loads(raw)
+        return parse_json(response.read(JSON_LIMIT + 1))
 
 
 def validate_manifest(m):
