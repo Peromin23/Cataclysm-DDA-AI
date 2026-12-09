@@ -51,6 +51,12 @@ class ModelTests(unittest.TestCase):
         torch.testing.assert_close(full[0],latest[0])
         torch.testing.assert_close(full[1],latest[1])
         self.assertEqual(a.encoded_frames,count)
+        actions,values,probs=a.select_latest([p[-1] for p in pixels],infos,deterministic=True)
+        np.testing.assert_array_equal(actions,full[0].argmax(dim=-1).cpu().numpy())
+        np.testing.assert_allclose(values,full[1].reshape(-1).cpu().numpy())
+        a.prepare_transition_memory(infos)
+        for i,info in enumerate(infos):
+            np.testing.assert_allclose(a.transition_memory(info)[1],h[:,i].cpu().numpy(),atol=1e-5)
         with self.assertRaises(ValueError):
             a.predict(pixels[:,-1].astype(np.float32),infos)
         with self.assertRaises(ValueError):
