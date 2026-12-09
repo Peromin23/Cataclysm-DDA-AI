@@ -51,11 +51,11 @@ class FakeManager:
         self.obs[i] = np.full(SHAPE, i+10*self.ids[i], dtype=np.uint8)
         return self.obs[i].copy(), self.info(i)
     def reset(self):
-        rows = [self.reset_at(i) for i in range(2)]
+        rows = [self.reset_at(i) for i in range(self.num_envs)]
         return np.stack([r[0] for r in rows]), [r[1] for r in rows]
     def step(self, actions):
         rows = {}
-        for i in range(2):
+        for i in range(self.num_envs):
             if i == self.fail:
                 continue
             self.steps[i] += 1
@@ -73,7 +73,7 @@ class FakeManager:
         return self.reset_at(i)
     def snapshot(self):
         return [dict(index=i, port=15001+i, state="running", generation_id=self.info(i)["generation_id"])
-                for i in range(2)]
+                for i in range(self.num_envs)]
     def call_at(self, i, cmd):
         self.window_request = (i, cmd)
 
@@ -101,6 +101,40 @@ class SessionTests(unittest.TestCase):
             self.assertEqual(row["latest_steps"],2)
             self.assertEqual(row["completed"],1)
             self.assertEqual(read_run(path,row["id"])["events"][0]["kind"],"reset")
+
+    def test_manual_recording_and_crash_boundary(self):
+        from unittest.mock import patch
+        from environment.demonstrations import DemoWriter,list_demos,iter_chunks
+        class One(FakeManager):
+            def __init__(self,config):
+                super().__init__(config)
+                self.num_envs=1
+        with tempfile.TemporaryDirectory() as tmp, patch("environment.agent_session.DemoWriter",
+                side_effect=lambda *a,**k:DemoWriter(*a,**k,chunk_size=2,min_free_bytes=0)):
+            self.s.close()
+            self.s.manager_factory=One
+            self.s.start({},policy="manual")
+            self.assertIsNone(self.s.model)
+            self.assertIsNone(self.s.trainer)
+            with self.assertRaises(ValueError):
+                self.s.step()
+            self.s.manual_step(3)  # not recorded
+            self.s.start_recording(tmp)
+            self.s.manual_step(5)
+            self.s.manual_step(5)
+            self.s.manager.fail=0
+            self.s.manager.crash=True
+            self.s.manual_step(7)  # crash has no real next frame
+            self.s.manual_step(9)  # new generation starts independent segment
+            self.s.stop_recording()
+            m=sorted(list_demos(tmp),key=lambda x:x["created"])
+            self.assertEqual([x["steps"] for x in m],[2,1])
+            self.assertEqual(m[0]["start_step"],1)
+            self.assertEqual(m[0]["end_reason"],"crash")
+            np.testing.assert_array_equal(next(iter_chunks(m[0]["path"]))["actions"],[5,5])
+            np.testing.assert_array_equal(next(iter_chunks(m[1]["path"]))["actions"],[9])
+            self.assertEqual(self.s.demo_count,3)
+            self.s.stop()
 
     def test_batch_and_preview(self):
         self.s.step()

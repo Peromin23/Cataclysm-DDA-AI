@@ -85,6 +85,7 @@ class AgentSession:
         self.demo_error=''
         self.demo_last_path=None
         self.demo_settings={}
+        self.demo_episode_seed=None
 
     def _event(self, message):
         self.events.append(f"{time.strftime('%H:%M:%S')}  {message}")
@@ -122,6 +123,7 @@ class AgentSession:
         self.demo_error=""
         self.demo_last_path=None
         self.demo_settings={}
+        self.demo_episode_seed=None
         self.trainer = None
         self.checkpoints = None
         self.autonomy = None
@@ -475,6 +477,8 @@ class AgentSession:
 
     def _initial(self, i, obs, info):
         self._finish_demo("new_episode")
+        if self.policy=="manual":
+            self.demo_episode_seed=info.get("seed")
         if self.recorder is not None:
             self.recorder.reset(i)
         if (obs.shape != SHAPE or obs.dtype != np.uint8 or info["step_id"] != 0
@@ -596,7 +600,7 @@ class AgentSession:
     def _record_demo(self,before,prev,action,row):
         try:
             if self.demo_writer is None:
-                self.demo_writer=DemoWriter(self.demo_root,prev,before,self.demo_settings)
+                self.demo_writer=DemoWriter(self.demo_root,dict(prev,seed=self.demo_episode_seed),before,self.demo_settings)
                 self.demo_last_path=str(self.demo_writer.path)
             self.demo_writer.append(before,prev,action,row)
             self.demo_count+=1

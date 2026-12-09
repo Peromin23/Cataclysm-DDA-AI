@@ -392,20 +392,14 @@ def main():
                 cfg["fixed_layout"] = True
             if not exe.get().strip():
                 raise ValueError("Укажи путь к EXE")
-            checkpoint = weights.get().strip() or None
+            checkpoint = None if policy.get()=="manual" else weights.get().strip() or None
             if checkpoint:
                 checkpoint = str(Path(checkpoint).resolve(strict=True))
             action_seed = int(seed.get())
             status.set("Загрузка модели, запуск процессов, генерация миров…")
-            pool = tuple(map(int, model_vars["pool"].get().split("x")))
-            opts = dict(cache=model_vars["cache"].get(), deduplicate=model_vars["deduplicate"].get(),
-                        precision=model_vars["precision"].get(), max_frames=int(model_vars["microbatch"].get()),
-                        model_options=dict(adaptive_pool_size=pool, gru_hidden_size=int(model_vars["hidden"].get()),
-                                           mlp_heads=model_vars["mlp"].get(),
-                                           memory_enabled=model_vars["memory_enabled"].get(),
-                                           memory_slots=int(model_vars["memory_slots"].get()),
-                                           memory_dimension=int(model_vars["memory_dimension"].get()),
-                                           memory_read_heads=int(model_vars["memory_read_heads"].get())))
+            opts = dict(cache=model_vars["cache"].get(),deduplicate=model_vars["deduplicate"].get(),
+                        precision=model_vars["precision"].get(),max_frames=int(model_vars["microbatch"].get()),
+                        model_options=model_options())
             train_opts = None
             if policy.get() == "training":
                 train_opts = {k:type(v)(ppo_vars[k].get()) for k,v in defaults.items()}
