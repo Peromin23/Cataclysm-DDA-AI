@@ -92,12 +92,15 @@ class BufferTests(unittest.TestCase):
         self.assertEqual(int(out[0, 0, 0, 0]), 6)
 
     def test_immutable_lazy_history_matches_array_api(self):
-        from environment.frame_buffer import consecutive_history, initial_history
+        from environment.frame_buffer import consecutive_history, initial_history, retain_frame
         b=FrameBuffer()
         b.reset(pixels(1))
         first=b.snapshot()
         self.assertTrue(initial_history(first))
         self.assertIs(first[0],first[-1])
+        self.assertIs(retain_frame(first[-1]),first[-1])
+        writable=first[-1].copy()
+        self.assertIsNot(retain_frame(writable),writable)
         with self.assertRaises(ValueError):
             first[-1].setflags(write=True)
         for i in range(2,15):
