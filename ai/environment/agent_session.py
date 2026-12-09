@@ -22,6 +22,7 @@ from .autonomy import Autonomy, AutonomyConfig, StopRequested
 from .replay import ReplayRecorder
 from .evaluation import EvaluationConfig, summarize, better
 from .history import RunHistory
+from .demonstrations import DemoWriter
 from datetime import datetime
 from dataclasses import asdict
 import uuid
@@ -78,6 +79,12 @@ class AgentSession:
         self.history_resources = {}
         self.history_ram = None
         self.history_memory = []
+        self.demo_root=None
+        self.demo_writer=None
+        self.demo_count=0
+        self.demo_error=''
+        self.demo_last_path=None
+        self.demo_settings={}
 
     def _event(self, message):
         self.events.append(f"{time.strftime('%H:%M:%S')}  {message}")
@@ -89,7 +96,7 @@ class AgentSession:
               deterministic_actions=False, history_path=None):
         if self.manager is not None:
             raise RuntimeError("Session already started")
-        if policy not in ("model", "random", "training"):
+        if policy not in ("model", "random", "training", "manual"):
             raise ValueError("Invalid policy")
         self.history_error = ''
         self.history_sample_at = 0.
@@ -109,6 +116,12 @@ class AgentSession:
         self.inference_ms = self.game_ms = 0.0
         self.rng = np.random.default_rng(seed)
         self.policy = policy
+        self.demo_root=None
+        self.demo_writer=None
+        self.demo_count=0
+        self.demo_error=""
+        self.demo_last_path=None
+        self.demo_settings={}
         self.trainer = None
         self.checkpoints = None
         self.autonomy = None
@@ -132,7 +145,7 @@ class AgentSession:
         ppo_config = PPOConfig(**(training_options or {})) if policy == "training" else None
         # Load the model before launching games; avoid spending their lease on imports.
         self.model = self.model_factory(factory, len(self.actions), device, checkpoint, seed, **(inference_options or {})) if policy in ("model", "training") else None
-        self.device = str(self.model.device) if self.model is not None else "random"
+        self.device = str(self.model.device) if self.model is not None else policy
         try:
             manager = self.manager_factory(config)
             self.manager = manager
@@ -154,6 +167,11 @@ class AgentSession:
             if env.action_space.n != len(self.actions):
                 raise ValueError("Action manifest mismatch")
             n = env.num_envs
+            if policy=="manual" and n!=1:
+                raise ValueError("Manual mode requires one instance")
+            self.demo_settings=dict(rewards=rewards,frame_source=cfg.get("frame_source"),seed=cfg.get("seed"),
+                                    seed_mode=cfg.get("seed_mode"),character_profile=str(cfg.get("character_profile","")),
+                                    executable=str(cfg.get("executable","")))
             if ppo_config is not None:
                 self.trainer = PPOTrainer(self.model, ppo_config, n, seed)
             self.observations = [None] * n
@@ -456,6 +474,7 @@ class AgentSession:
             self.close()
 
     def _initial(self, i, obs, info):
+        self._finish_demo("new_episode")
         if self.recorder is not None:
             self.recorder.reset(i)
         if (obs.shape != SHAPE or obs.dtype != np.uint8 or info["step_id"] != 0
@@ -488,6 +507,8 @@ class AgentSession:
                 or not math.isfinite(float(reward))
                 or (terminated and truncated)):
             raise ValueError("Invalid completed transition")
+        if self.policy=="manual" and self.demo_root is not None and not info.get("synthetic_terminal"):
+            self._record_demo(old[-1],prev,action,row)
         if self.trainer is not None:
             self.trainer.record(i, old, prev, row, action, value, log_prob)
         self.observations[i], self.infos[i] = obs, dict(info)
@@ -543,13 +564,68 @@ class AgentSession:
         self.records[i]["crashes"] += 1
         return row
 
-    def step(self):
+    def start_recording(self,root):
+        self._active()
+        if self.policy!="manual" or not self.ready:
+            raise RuntimeError("Recording requires a ready manual session")
+        if self.demo_root is not None:
+            raise RuntimeError("Already recording")
+        self.demo_root=Path(root).expanduser().resolve()
+        self.demo_root.mkdir(parents=True,exist_ok=True)
+        self.demo_count=0
+        self.demo_error=""
+        self.demo_last_path=None
+        self._event("Запись демонстрации включена")
+
+    def _finish_demo(self,reason):
+        writer,self.demo_writer=self.demo_writer,None
+        if writer is not None:
+            try:
+                writer.close(reason)
+                self.demo_last_path=str(writer.path)
+            except Exception as exc:
+                self.demo_error=str(exc)
+                self.demo_root=None
+                self._event("Ошибка записи демонстрации: "+str(exc))
+
+    def stop_recording(self):
+        self._finish_demo("stopped")
+        self.demo_root=None
+        self._event("Запись демонстрации остановлена")
+
+    def _record_demo(self,before,prev,action,row):
+        try:
+            if self.demo_writer is None:
+                self.demo_writer=DemoWriter(self.demo_root,prev,before,self.demo_settings)
+                self.demo_last_path=str(self.demo_writer.path)
+            self.demo_writer.append(before,prev,action,row)
+            self.demo_count+=1
+            if row[2] or row[3]:
+                self._finish_demo(row[4].get("reason") or ("terminated" if row[2] else "truncated"))
+        except Exception as exc:
+            self.demo_error=str(exc)
+            self.demo_root=None
+            self._finish_demo("recording_error")
+            self._event("Запись демонстрации отключена: "+str(exc))
+
+    def manual_step(self,action):
+        if self.policy!="manual":
+            raise RuntimeError("Not in manual mode")
+        return self.step(human_action=action)
+
+    def step(self,human_action=None):
         env = self._active()
         self.last_transitions = {}
         if not self.ready:
             raise RuntimeError("Recover or restart failed slots before continuing")
         t = time.perf_counter()
-        if self.model is not None:
+        if self.policy=="manual":
+            if human_action is None or not env.action_space.contains(human_action):
+                raise ValueError("Manual mode requires a valid human action")
+            actions,values,probs=[int(human_action)],[None],[None]
+        elif human_action is not None:
+            raise ValueError("Human action outside manual mode")
+        elif self.model is not None:
             actions, values, probs = (self.model.select(np.stack(self.observations), self.infos, deterministic=self.deterministic_actions)
                                       if isinstance(self.model, ModelAdapter) else self.model.select(np.stack(self.observations)))
         else:
@@ -575,6 +651,7 @@ class AgentSession:
             # requests and require new initial observations before another action.
             if self.trainer is not None:
                 self.trainer.discard()
+            self._finish_demo("unknown_transition")
             self.faults.update({i:str(exc) for i in range(len(self.infos))})
             raise
         self.game_ms = (time.perf_counter() - t) * 1000
@@ -596,6 +673,7 @@ class AgentSession:
                     and exc.exit_code is not None and exc.exit_code != 0
                     and exc.generation_id == self.infos[i]["generation_id"]):
                 try:
+                    self._finish_demo("crash")
                     row = self._crash_transition(i, exc, actions[i], values[i], probs[i])
                     self.last_transitions[i] = row
                     self.recover(i, automatic=True)
@@ -603,6 +681,7 @@ class AgentSession:
                 except Exception as recovery_error:
                     failures[i] = recovery_error
         if failures:
+            self._finish_demo("unknown_transition")
             if self.trainer is not None:
                 self.trainer.discard()
             for i, exc in failures.items():
@@ -692,7 +771,8 @@ class AgentSession:
                 summary=[dict(slot=i+1,**d) for i,info in enumerate(self.infos)
                          if (d:=self.model.memory_diagnostics(info)) is not None]
         self._history_sample(resources=resources,ram=sum(r.get("rss_bytes") or 0 for r in rows)/1048576,memory=summary)
-        return dict(memory=mem,memory_enabled=getattr(self.model,"bank_enabled",False),
+        return dict(demonstration=dict(recording=self.demo_root is not None,steps=self.demo_count,path=self.demo_last_path,error=self.demo_error),
+                    memory=mem,memory_enabled=getattr(self.model,"bank_enabled",False),
                     history_run=None if self.history_log is None else self.history_log.id,history_error=self.history_error,rows=rows, selected=index, history=history, rgb=rgb,
                     ready=self.ready, total_steps=self.total_steps,
                     elapsed=time.monotonic()-self.started, policy=self.policy, device=self.device,
@@ -711,6 +791,8 @@ class AgentSession:
                                     no_time_steps=self.no_time_steps, game_seconds=self.game_seconds), **resources)
 
     def close(self):
+        self._finish_demo("stopped")
+        self.demo_root=None
         self._history_sample(force=True)
         history,self.history_log=self.history_log,None
         if history is not None:
