@@ -59,7 +59,7 @@ jobs:
       - name: Dependencies
         run: |
           python -m pip install -r ai/requirements-environment.txt
-          python -m pip install torch==2.7.1 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install torch==2.14.1 --index-url https://download.pytorch.org/whl/cpu
       - name: Model equivalence and inference tests (no training)
         run: python -m unittest discover -s ai/tests -p test_cdda_agent.py -v
       - name: PPO synthetic optimizer test (tiny disposable model)
@@ -98,15 +98,17 @@ jobs:
         run: |
           python -m venv .audit-runtime
           .audit-runtime/bin/python -m pip install -r ai/requirements-environment.txt pillow
-          .audit-runtime/bin/python -m pip install torch==2.7.1 --index-url https://download.pytorch.org/whl/cpu
+          .audit-runtime/bin/python -m pip install torch==2.14.1 --index-url https://download.pytorch.org/whl/cpu
           python -m pip install pip-audit==2.10.1 bandit==1.9.4
       - name: Audit dependencies and Python source
         run: |
           mkdir -p build/security
-          .audit-runtime/bin/python -m pip freeze > build/security/installed.txt
-          target=$(.audit-runtime/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
+          .audit-runtime/bin/python -m pip freeze --all > build/security/installed.txt
+          # Local wheel suffix (+cpu) is not a PyPI version. Audit the
+          # public torch version and fail on any remaining skipped package.
+          sed -E 's/^(torch==[^+]+)\+cpu$/\1/I' build/security/installed.txt > build/security/audit-input.txt
           audit_status=0
-          pip-audit --path "$target" --format json --output build/security/dependencies.json || audit_status=1
+          pip-audit --strict --no-deps --disable-pip -r build/security/audit-input.txt --format json --output build/security/dependencies.json || audit_status=1
           bandit -r ai/environment ai/tools ai/installer ai/cdda_agent.py ai/memory_bank.py -x ai/installer/test_launcher.py -ll -ii -f json -o build/security/bandit.json || audit_status=1
           exit "$audit_status"
       - name: Upload security reports (including findings)
