@@ -223,7 +223,7 @@ def import_demos(source,root):
 def resource_inventory(root):
     root=Path(root).resolve()
     result=[]
-    for category in ("models","checkpoints","demos","instances","experiments"):
+    for category in ("models","checkpoints","demos","instances","experiments","benchmarks"):
         base=root/category
         for p in _safe_tree(base):
             try:
