@@ -12,12 +12,19 @@ from environment.library import export_demos,import_demos,annotate_demo,demo_ann
 
 
 from environment.human_input import action_from_key
+from studio_widgets import update_rows
+import numpy as np
 
 
 class DemoPanel:
-    def __init__(self,tabs,root_dir,on_action,on_record,on_stop_record,on_train,on_cancel,submit=None,protected_demos=None):
+    def __init__(self,tabs,root_dir,on_action,on_record,on_stop_record,on_train,on_cancel,submit=None,protected_demos=None,readers=None):
         self.root_dir=Path(root_dir)
         self.submit=submit
+        self.readers=readers
+        self.annotations={}
+        self.preview_window=None
+        self.last_render=None
+        self.preview_serial=0
         self.protected_demos=protected_demos or (lambda:[])
         self.manage_buttons=[]
         self.actions=load_manifest()[0]
@@ -59,6 +66,8 @@ class DemoPanel:
         for k,title,width in zip(cols,("Запись","Шаги","Профиль","Завершение"),(145,65,90,110)):
             self.table.heading(k,text=title)
             self.table.column(k,width=width)
+        y=ttk.Scrollbar(library,orient='vertical',command=self.table.yview);y.pack(side='right',fill='y')
+        self.table.configure(yscrollcommand=y.set)
         self.table.pack(fill="both",expand=True)
         self.table.bind("<<TreeviewSelect>>",lambda _:self.selection_info())
         self.details=tk.StringVar(value="Выберите записи (Ctrl/Shift)")
@@ -100,6 +109,7 @@ class DemoPanel:
     def tab_changed(self,_):
         if self.tabs.select()==str(self.tab):
             self.refresh()
+            self.draw_screen()
 
     def key(self,event):
         action=action_from_key(event.keysym,event.char,event.state,self.actions)
@@ -121,14 +131,22 @@ class DemoPanel:
     def snapshot(self,s):
         d=s.get("demonstration",{})
         if s["policy"]=="manual":
-            self.rgb=s["rgb"]
-            self.draw_screen()
+            if s["rgb"] is not None:
+                self.rgb=s["rgb"]
+                if self.tabs.select()==str(self.tab):
+                    self.draw_screen()
             self.record_text.set(("Запись: " if d.get("recording") else "Не записывается: ")+
                                  str(d.get("steps",0))+" действий"+(" | "+d["error"] if d.get("error") else ""))
-        else:
+        elif self.rgb is not None:
             self.clear()
 
     def draw_screen(self):
+        w,h=max(1,self.screen.winfo_width()-6),max(1,self.screen.winfo_height()-6)
+        old=self.last_render
+        if old is not None and old[0:2]==(w,h) and ((self.rgb is None and old[2] is None) or
+                (self.rgb is not None and old[2] is not None and np.array_equal(self.rgb,old[2]))):
+            return
+        self.last_render=(w,h,self.rgb)
         self.screen.delete("all")
         if self.rgb is None:
             self.photo=None
@@ -136,8 +154,8 @@ class DemoPanel:
                                     text="Ручной режим не запущен",fill="white")
             return
         im=Image.fromarray(self.rgb)
-        w,h=max(1,self.screen.winfo_width()-6),max(1,self.screen.winfo_height()-6)
-        im.thumbnail((w,h))
+        ratio=min(w/im.width,h/im.height)
+        im=im.resize((max(1,int(im.width*ratio)),max(1,int(im.height*ratio))),Image.Resampling.NEAREST)
         self.photo=ImageTk.PhotoImage(im)
         self.screen.create_image((w+6)/2,(h+6)/2,image=self.photo)
 
@@ -147,26 +165,29 @@ class DemoPanel:
         self.draw_screen()
         self.record_text.set("Выберите manual и запустите игру")
 
-    def refresh(self):
-        try:
-            old=set(self.table.selection())
-            self.rows={m["path"]:m for m in list_demos(self.root_dir)}
-            self.table.delete(*self.table.get_children())
-            for path,m in self.rows.items():
-                self.table.insert("","end",iid=path,values=(
-                    demo_annotation(path).get("title") or datetime.fromtimestamp(m["created"]).strftime("%Y-%m-%d %H:%M:%S"),
-                    m["steps"],m["identity"]["capture_profile_id"],
-                    m.get("end_reason") or "незавершена"))
-            self.table.selection_set([k for k in old if k in self.rows])
+    def refresh(self,selection=None):
+        def scan():
+            rows={m["path"]:m for m in list_demos(self.root_dir)}
+            return rows,{p:demo_annotation(p) for p in rows}
+        def done(result):
+            self.rows,self.annotations=result
+            update_rows(self.table,[(p,(self.annotations[p].get("title") or datetime.fromtimestamp(m["created"]).strftime("%Y-%m-%d %H:%M:%S"),
+                m["steps"],m["identity"]["capture_profile_id"],m.get("end_reason") or "незавершена"),()) for p,m in self.rows.items()])
+            if selection is not None:
+                self.table.selection_set([p for p in selection if p in self.rows])
             self.selection_info()
-        except Exception as exc:
-            self.details.set("Ошибка списка: "+str(exc))
+        def failed(exc):self.details.set("Ошибка списка: "+str(exc))
+        if self.readers is not None:
+            self.readers.request("demos",scan,done,failed)
+        else:
+            try:done(scan())
+            except Exception as exc:failed(exc)
 
     def selection_info(self):
         selected=[self.rows[k] for k in self.table.selection() if k in self.rows]
         suffix=""
         if len(selected)==1:
-            a=demo_annotation(selected[0]["path"])
+            a=self.annotations.get(selected[0]["path"],{})
             suffix=" | "+a.get("description","")+" | "+", ".join(a.get("tags",[]))
         self.details.set(f"Выбрано: {len(selected)} | действий: {sum(m['steps'] for m in selected)} | "
                          "Для валидации нужны разные эпизоды/seed."+suffix)
