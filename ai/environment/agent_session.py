@@ -23,6 +23,7 @@ from .replay import ReplayRecorder
 from .evaluation import EvaluationConfig, summarize, better
 from .history import RunHistory
 from datetime import datetime
+from dataclasses import asdict
 import uuid
 from .vector_env import VectorError
 
@@ -74,6 +75,9 @@ class AgentSession:
         self.history_error = ''
         self.history_sample_at = 0.
         self.history_last_steps = -1
+        self.history_resources = {}
+        self.history_ram = None
+        self.history_memory = []
 
     def _event(self, message):
         self.events.append(f"{time.strftime('%H:%M:%S')}  {message}")
@@ -90,6 +94,9 @@ class AgentSession:
         self.history_error = ''
         self.history_sample_at = 0.
         self.history_last_steps = -1
+        self.history_resources = {}
+        self.history_ram = None
+        self.history_memory = []
         self.faults.clear()
         self.events.clear()
         self.action_counts.clear()
@@ -188,7 +195,7 @@ class AgentSession:
                 try:
                     metadata=dict(factory=factory,architecture=architecture(factory,(inference_options or {}).get("model_options")),
                                   device=self.device,inference_options=inference_options or {},
-                                  ppo=None if ppo_config is None else __import__("dataclasses").asdict(ppo_config),
+                                  ppo=None if ppo_config is None else asdict(ppo_config),
                                   rewards=rewards,seed=seed,slots=n,manifest_hash=load_manifest()[2],
                                   capture_profiles=sorted(set(x["capture_profile_id"] for x in self.infos)),
                                   environment={k:cfg.get(k) for k in ("frame_source","seed_mode","seed","offscreen","fixed_layout","character_config","keep_worlds")},
@@ -222,6 +229,12 @@ class AgentSession:
     def _history_sample(self,force=False,resources=None,ram=None,memory=None):
         if self.history_log is None:
             return
+        if resources is not None:
+            self.history_resources=resources
+        if ram is not None:
+            self.history_ram=ram
+        if memory is not None:
+            self.history_memory=memory
         now=time.monotonic()
         if not force and (now-self.history_sample_at<5 or self.total_steps==self.history_last_steps):
             return
@@ -230,10 +243,10 @@ class AgentSession:
                     for k in ("episodes","crashes","total_reward")}
             data=dict(elapsed=now-self.started,game_seconds=self.game_seconds,no_time_steps=self.no_time_steps,
                       actions=dict((self.actions[i]["name"],n) for i,n in self.action_counts.items()),
-                      rewards=dict(self.reward_totals),totals=totals,resources=resources or {},game_ram_mib=ram,
+                      rewards=dict(self.reward_totals),totals=totals,resources=self.history_resources,game_ram_mib=self.history_ram,
                       inference_ms=self.inference_ms,game_ms=self.game_ms,
                       training=None if self.trainer is None else self.trainer.status(),
-                      memory=memory or [])
+                      memory=self.history_memory)
             self._history_call("sample",self.total_steps,data)
             self.history_sample_at=now
             self.history_last_steps=self.total_steps
@@ -666,7 +679,7 @@ class AgentSession:
         history = max(0, min(int(history), SHAPE[0]-1))
         rgb = self.observations[index][history].transpose(1, 2, 0).copy()
         mem=None
-        summary=[]
+        summary=None
         if getattr(self.model,"bank_enabled",False):
             mem=self.model.memory_diagnostics(self.infos[index],include_cells=True)
             if self.history_log is not None and time.monotonic()-self.history_sample_at>=5:

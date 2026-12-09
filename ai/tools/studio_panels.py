@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+from environment.history import list_runs, read_run
 
 
 class StudioPanels:
@@ -65,6 +66,35 @@ class StudioPanels:
                                        ("Игра","Эпизод","Шаги","Секунды","Награда","Причина"),
                                        (45,60,65,85,85,120))
         ttk.Button(stats, text="Экспорт статистики (JSON)", command=self.export).pack(anchor="w")
+        self.memory_tab=ttk.Frame(tabs,padding=10)
+        tabs.add(self.memory_tab,text="Память")
+        self.memory_text=tk.StringVar(value="Банк отключён")
+        ttk.Label(self.memory_tab,textvariable=self.memory_text,justify="left",wraplength=1150).pack(fill="x")
+        ttk.Label(self.memory_tab,text="Выбор игры — на вкладке «Экземпляры». Занятость: зелёный; чтение: синяя полоска; запись: оранжевая.").pack(anchor="w",pady=4)
+        self.memory_canvas=tk.Canvas(self.memory_tab,background="#f6f7f9",highlightthickness=0)
+        self.memory_canvas.pack(fill="both",expand=True)
+        self.memory_canvas.bind("<Configure>",lambda _:self.render_memory())
+        self.memory_latest=None
+        self.history_path=Path(os.environ.get("CDDA_AI_DATA_DIR",str(root_path)))/"training-history.sqlite3"
+        self.history_tab=ttk.Frame(tabs,padding=10)
+        tabs.add(self.history_tab,text="История обучения")
+        self.history_text=tk.StringVar(value=str(self.history_path))
+        ttk.Label(self.history_tab,textvariable=self.history_text,wraplength=1150,justify="left").pack(fill="x")
+        hbar=ttk.Frame(self.history_tab)
+        hbar.pack(fill="x")
+        ttk.Button(hbar,text="Обновить",command=self.refresh_history).pack(side="left")
+        ttk.Button(hbar,text="Экспорт выбранного (JSON)",command=self.export_history).pack(side="left",padx=6)
+        self.history_table=self.table(self.history_tab,"Сессии (Ctrl/Shift — сравнение до 4)",
+                                      ("Начало","Режим","Банк","Шаги сессии","PPO","Эпизоды","Сред. жизнь, с","Вылеты","Статус"),
+                                      (145,80,75,95,65,75,110,65,100))
+        self.history_table.configure(selectmode="extended",height=7)
+        self.history_table.bind("<<TreeviewSelect>>",lambda _:self.render_history())
+        self.history_chart=tk.Canvas(self.history_tab,height=170,background="#f6f7f9",highlightthickness=0)
+        self.history_chart.pack(fill="both",expand=True)
+        ttk.Label(self.history_tab,text="Средняя длительность последних 20 завершённых жизней без вылетов; X — действия с начала сессии. Последние 500 эпизодов.").pack(anchor="w")
+        self.history_detail=tk.Text(self.history_tab,height=10,wrap="word",state="disabled")
+        self.history_detail.pack(fill="both",expand=True)
+        self.history_rows={}
         tabs.bind("<<NotebookTabChanged>>", self.on_tab, add="+")
 
     @staticmethod
@@ -164,8 +194,115 @@ class StudioPanels:
         self.points.append((rate, sum(r["total_reward"] for r in snapshot["rows"]), ram,
                             snapshot["agent_rss_mib"] or 0))
         self.render_charts()
+        self.memory_latest=snapshot
+        if self.tabs.select()==str(self.memory_tab):
+            self.render_memory()
         if self.tabs.select() == str(self.stats_tab):
             self.render_tables()
+
+    def render_memory(self):
+        canvas=self.memory_canvas
+        canvas.delete("all")
+        s=self.memory_latest or {}
+        d=s.get("memory")
+        if not s.get("memory_enabled"):
+            self.memory_text.set("Банк отключён или нет активной сессии")
+            return
+        if not d:
+            self.memory_text.set("Новый эпизод: ожидание первого решения")
+            return
+        grad=(s.get("training") or {}).get("bank_grad_norm")
+        self.memory_text.set(f"Игра #{s['selected']+1}, наблюдение {d['step']} | активные (занятость ≥ 0.05): {d['active']}/{d['slots']} | "
+                             f"сумма занятости: {d['occupied']:.2f}\\n"
+                             f"Read gate: {d['read_gate']:.4f} | Write gate: {d['write_gate']:.4f} | "
+                             f"эффективное чтение: {d['effective_read']:.4f} | вклад памяти / hidden: {d['residual_ratio']:.4f} | "
+                             f"L2 градиента банка (последний PPO): {grad if grad is not None else '—'}")
+        n=d["slots"]
+        columns=max(1,math.ceil(math.sqrt(n*2)))
+        rows=math.ceil(n/columns)
+        size=max(1,min((max(2,canvas.winfo_width())-8)/columns,(max(2,canvas.winfo_height())-8)/rows))
+        read_max=max(d["read"],default=0) or 1
+        write_max=max(d["write"],default=0) or 1
+        for i,(mass,read,write) in enumerate(zip(d["occupancy"],d["read"],d["write"])):
+            x=4+(i%columns)*size
+            y=4+(i//columns)*size
+            m=max(0,min(1,mass))
+            color="#%02x%02x%02x"%(int(240-195*m),int(244-100*m),int(241-155*m))
+            canvas.create_rectangle(x,y,x+size-1,y+size-1,fill=color,outline="")
+            if read>0:
+                canvas.create_rectangle(x,y,x+(size-1)*read/read_max,y+max(1,size*.18),fill="#365eab",outline="")
+            if write>0:
+                canvas.create_rectangle(x,y+size-max(1,size*.18),x+(size-1)*write/write_max,y+size-1,fill="#b57624",outline="")
+
+    def refresh_history(self):
+        try:
+            selected=self.history_table.selection()
+            self.history_rows={r["id"]:r for r in list_runs(self.history_path)}
+            self.history_table.delete(*self.history_table.get_children())
+            for key,r in self.history_rows.items():
+                meta=r["metadata"]
+                d=r["latest"]
+                steps=d.get("training") or {}
+                self.history_table.insert("","end",iid=key,values=(
+                    __import__("datetime").datetime.fromtimestamp(r["started"]).strftime("%Y-%m-%d %H:%M"),
+                    r["policy"],"Да" if meta.get("architecture",{}).get("memory_enabled") else "Нет",
+                    sum(d.get("actions",{}).values())-r["base_steps"] if d.get("actions") else 0,
+                    steps.get("updates","—"),r["completed"],
+                    f"{r['mean_life']:.1f}" if r["mean_life"] is not None else "—",r["crashes"],r["status"]))
+            self.history_table.selection_set([k for k in selected if k in self.history_rows])
+            self.history_text.set(f"{self.history_path} | последних сессий: {len(self.history_rows)}")
+            self.render_history()
+        except Exception as exc:
+            self.history_text.set("История: "+str(exc))
+
+    def render_history(self):
+        canvas=self.history_chart
+        canvas.delete("all")
+        colors=("#365eab","#25804b","#b57624","#8e5cb4")
+        series,detail=[],[]
+        try:
+            for i,key in enumerate(self.history_table.selection()[:4]):
+                d=read_run(self.history_path,key)
+                r=d["run"]
+                last=d["samples"][-1]["data"] if d["samples"] else {}
+                series.append((colors[i],[(x["steps"]-r["base_steps"],x["mean_seconds"]) for x in d["survival"]]))
+                detail.append(f"Сессия {key[:8]} ({colors[i]})\\nКонфигурация: "+json.dumps(r["metadata"],ensure_ascii=False,default=str)+
+                              "\\nПоследний снимок: "+json.dumps(last,ensure_ascii=False,default=str)+
+                              "\\nПричины окончания: "+json.dumps(d["reasons"],ensure_ascii=False))
+            points=[p for _,line in series for p in line]
+            w,h=max(100,canvas.winfo_width()),max(80,canvas.winfo_height())
+            if points:
+                x_max=max(1,max(x for x,y in points))
+                y_max=max(1,max(y for x,y in points))
+                canvas.create_text(4,4,anchor="nw",text=f"{y_max:.1f} с")
+                canvas.create_text(w-4,h-4,anchor="se",text=f"{x_max} шагов")
+                for color,line in series:
+                    xy=[z for x,y in line for z in (60+x*(w-70)/x_max,8+(1-y/y_max)*(h-28))]
+                    if len(xy)>=4:
+                        canvas.create_line(*xy,fill=color,width=2)
+                    elif xy:
+                        canvas.create_oval(xy[0]-2,xy[1]-2,xy[0]+2,xy[1]+2,fill=color,outline="")
+            else:
+                canvas.create_text(w/2,h/2,text="Нет завершённых жизней для графика")
+        except Exception as exc:
+            detail.append("Ошибка: "+str(exc))
+        self.history_detail.configure(state="normal")
+        self.history_detail.delete("1.0","end")
+        self.history_detail.insert("end","\\n\\n".join(detail))
+        self.history_detail.configure(state="disabled")
+
+    def export_history(self):
+        ids=self.history_table.selection()[:4]
+        if not ids:
+            return
+        path=filedialog.asksaveasfilename(defaultextension=".json",filetypes=[("JSON","*.json")])
+        if path:
+            try:
+                # The DB retains the full history; this export is bounded to the latest 500 records per table.
+                Path(path).write_text(json.dumps([read_run(self.history_path,k) for k in ids],ensure_ascii=False,indent=2),encoding="utf-8")
+                self.status.set("Экспорт: последние 500 записей каждого типа на выбранную сессию")
+            except Exception as exc:
+                messagebox.showerror("История",str(exc))
 
     def render_charts(self):
         for i, series in enumerate((((0,"#25804b"),), ((1,"#365eab"),),
@@ -186,11 +323,17 @@ class StudioPanels:
 
     def on_tab(self, _event):
         self.render_charts()
+        if self.tabs.select()==str(self.memory_tab):
+            self.render_memory()
+        if self.tabs.select()==str(self.history_tab):
+            self.refresh_history()
         if self.tabs.select() == str(self.stats_tab):
             self.render_tables()
 
     def clear(self):
         self.points.clear()
+        self.memory_latest=None
+        self.render_memory()
         for canvas in self.charts:
             canvas.delete("all")
         self.monitor_text.set("Сессия остановлена")

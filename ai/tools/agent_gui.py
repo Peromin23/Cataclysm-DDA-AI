@@ -401,7 +401,8 @@ def main():
                    checkpoint_interval=int(checkpoint_interval.get()), checkpoint_keep=int(checkpoint_keep.get()),
                    autonomy_options={k:type(v)(auto_vars[k].get()) for k,v in auto_defaults.items()},
                    replay_options={k:type(v)(replay_vars[k].get()) for k,v in replay_defaults.items()},
-                   evaluation_options={k:int(eval_vars[k].get()) for k in eval_defaults})
+                   evaluation_options={k:int(eval_vars[k].get()) for k in eval_defaults},
+                   history_path=panels.history_path)
         except Exception as exc:
             status.set(str(exc))
 
@@ -452,6 +453,8 @@ def main():
                     f" | inference {s['inference_ms']:.1f} мс | игра {s['game_ms']:.1f} мс"
                     f" | RAM игр {ram:.0f} МиБ + агент {fmt(s['agent_rss_mib'],0)} МиБ" + cuda)
         panels.update(s, rate, ram)
+        if s.get('history_error'):
+            status.set('История SQLite: '+s['history_error'])
         tr = s.get("training")
         if tr is not None:
             train_progress.configure(maximum=tr["target"],value=tr["collected"])
