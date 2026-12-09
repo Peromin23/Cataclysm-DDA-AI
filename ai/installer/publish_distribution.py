@@ -136,7 +136,7 @@ def main():
     manifest=dict(format=2,release_version=release_version,installer_version=installer_version,
                   agent=asset(agent,args.head,tag,agent_version),game=game,
                   licenses={"agent":"AGPL-3.0-only","installer":"AGPL-3.0-only","project_weights":"AGPL-3.0-only","game":"CC-BY-SA-3.0"},
-                  python="3.12.10",torch="2.7.1",backends=["cpu","cu128","cu126","cu118"])
+                  python="3.12.10",torch="2.14.1",backends=["cpu","cu126","cu130"])
     path=out/"distribution.json"
     path.write_text(json.dumps(manifest,indent=2),encoding="utf-8")
     files.append(path)
