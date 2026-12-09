@@ -13,6 +13,7 @@ from environment.library import export_demos,import_demos,annotate_demo,demo_ann
 
 from environment.human_input import action_from_key
 from studio_widgets import update_rows
+from studio_viewer import FrameViewer
 import numpy as np
 
 
@@ -266,40 +267,34 @@ class DemoPanel:
         if len(ids)!=1:
             self.details.set("Для просмотра выберите одну запись")
             return
-        try:
-            path=Path(ids[0])
-            m=read_meta(path)
-            win=tk.Toplevel(self.tab)
-            win.title("Демонстрация "+path.name)
-            label=ttk.Label(win)
-            label.pack()
-            text=tk.StringVar()
-            ttk.Label(win,textvariable=text).pack()
-            cache={"index":None,"data":None}
+        if self.readers is None:
+            self.details.set("Фоновый просмотр недоступен")
+            return
+        path=Path(ids[0])
+        if self.preview_window is not None and self.preview_window.alive():
+            self.preview_window.close()
+        self.preview_serial+=1
+        serial=self.preview_serial
+        def done(m):
+            if serial!=self.preview_serial:return
             offsets=[]
             n=0
             for chunk in m["chunks"]:
                 offsets.append(n)
                 n+=chunk["count"]
-            def show(value):
-                try:
-                    step=min(n-1,max(0,int(float(value))))
-                    i=max(i for i,start in enumerate(offsets) if start<=step)
-                    if cache["index"]!=i:
-                        # Bounded RAM: only one chunk. Validate prefix on seek.
-                        for j,data in enumerate(iter_chunks(path,m)):
-                            if j==i:
-                                cache.update(index=i,data=data)
-                                break
-                    d=cache["data"]
-                    k=step-offsets[i]
-                    im=Image.fromarray(d["frames"][k].transpose(1,2,0))
-                    label.image=ImageTk.PhotoImage(im)
-                    label.configure(image=label.image)
-                    text.set(f"Шаг {step+1}/{n} | клавиша {self.actions[int(d['actions'][k])]['name']} | reward {d['rewards'][k]:+.3f}")
-                except Exception as exc:
-                    text.set(str(exc))
-            ttk.Scale(win,from_=0,to=max(0,n-1),command=show).pack(fill="x")
-            show(0)
-        except Exception as exc:
-            messagebox.showerror("Демонстрация",str(exc))
+            cache={"index":None,"data":None}
+            def load(step):
+                i=max(i for i,start in enumerate(offsets) if start<=step)
+                if cache["index"]!=i:
+                    cache.update(index=None,data=None)
+                    # Preserve prefix validation; only a single chunk remains cached.
+                    for j,data in enumerate(iter_chunks(path,m)):
+                        if j==i:
+                            cache.update(index=i,data=data)
+                            break
+                d=cache["data"]
+                k=step-offsets[i]
+                name=self.actions[int(d["actions"][k])]["name"]
+                return d["frames"][k].copy(),d["frames"][k+1].copy(),f"Клавиша {name} | reward {d['rewards'][k]:+.3f}"
+            self.preview_window=FrameViewer(self.tab,self.readers,"demo-frame","Демонстрация "+path.name,n,load)
+        self.readers.request("demo-meta",lambda:read_meta(path),done,lambda exc:self.details.set(str(exc)))
