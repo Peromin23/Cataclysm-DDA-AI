@@ -267,6 +267,12 @@ class PPOTrainer:
         # Eval mode matches the rollout policy (no dropout or batch-stat changes).
         # Autograd remains enabled during optimization.
         self.model.eval()
+        # CUDA cuDNN GRU requires a training-mode forward to retain its
+        # reserve space for backward. The built-in GRU has dropout=0;
+        # train mode does not change its policy distribution.
+        gru = getattr(getattr(self.model, "temporal", None), "gru", None)
+        if self.recurrent and isinstance(gru, torch.nn.GRU) and gru.dropout == 0:
+            gru.train()
         try:
             adv, returns = advantages(rows, self._bootstrap(), cfg.gamma, cfg.gae_lambda)
             adv = (adv-adv.mean())/(adv.std()+1e-8)
@@ -321,6 +327,7 @@ class PPOTrainer:
             raise
         finally:
             self.optimizer.zero_grad(set_to_none=True)
+            self.model.eval()
             self.discard()
         return dict(self.metrics)
 
