@@ -103,7 +103,7 @@ jobs:
     needs: build
     if: always() && github.ref == 'refs/heads/feature/ai-environment' && (contains(github.event.head_commit.message, '[ai-smoke]') || contains(github.event.head_commit.message, '[ai-model-smoke]') || contains(github.event.head_commit.message, '[ai-gui-smoke]') || contains(github.event.head_commit.message, '[ai-stress]') || (contains(github.event.head_commit.message, '[ai-replay]') || contains(github.event.head_commit.message, '[ai-performance]'))) && (needs.build.result == 'success' || needs.build.result == 'skipped')
     runs-on: windows-2022
-    timeout-minutes: 180
+    timeout-minutes: 240
     permissions:
       contents: read
       actions: read
@@ -152,16 +152,6 @@ jobs:
           if (-not $exe) { throw "Compiled executable not found" }
           $binaryCommit = if ('${{ needs.build.result }}' -eq 'success') { $env:GITHUB_SHA } else { '8a071d6c52367528f8054ab769af3cc5a666331f' }
           python -u ai/tools/ci_agent_gui_smoke.py --exe "$($exe.FullName)" --output build/ai-smoke-report/gui --binary-commit "$binaryCommit"
-          exit $LASTEXITCODE
-      - name: Stress-test GUI controller with two model-driven games
-        if: contains(github.event.head_commit.message, '[ai-stress]')
-        timeout-minutes: 165
-        shell: pwsh
-        run: |
-          $exe = Get-ChildItem build/ai-install -Recurse -Filter cataclysm-tiles.exe | Select-Object -First 1
-          if (-not $exe) { throw "Compiled executable not found" }
-          $binaryCommit = if ('${{ needs.build.result }}' -eq 'success') { $env:GITHUB_SHA } else { '8a071d6c52367528f8054ab769af3cc5a666331f' }
-          python -u ai/tools/ci_agent_gui_smoke.py --exe "$($exe.FullName)" --output build/ai-smoke-report/stress --binary-commit "$binaryCommit" --stress-steps 10000
           exit $LASTEXITCODE
       - name: Replay exact stress failure
         if: contains(github.event.head_commit.message, '[ai-replay]')
@@ -236,15 +226,24 @@ jobs:
           if ('${{ contains(github.event.head_commit.message, '[ai-model-smoke]') }}' -eq 'true') { $extra += '--model-smoke' }
           python -u ai/tools/ci_game_smoke.py --exe "$($exe.FullName)" --output build/ai-smoke-report/integration --binary-commit "$binaryCommit" @extra
           exit $LASTEXITCODE
+      - name: Stress-test GUI controller with two model-driven games
+        if: contains(github.event.head_commit.message, '[ai-stress]')
+        timeout-minutes: 165
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem build/ai-install -Recurse -Filter cataclysm-tiles.exe | Select-Object -First 1
+          if (-not $exe) { throw "Compiled executable not found" }
+          $binaryCommit = if ('${{ needs.build.result }}' -eq 'success') { $env:GITHUB_SHA } else { '8a071d6c52367528f8054ab769af3cc5a666331f' }
+          python -u ai/tools/ci_agent_gui_smoke.py --exe "$($exe.FullName)" --output build/ai-smoke-report/stress --binary-commit "$binaryCommit" --stress-steps 10000
+          exit $LASTEXITCODE
       - name: Publish integration summary
         if: always()
         shell: pwsh
         run: |
-          $p = "build/ai-smoke-report/ci-summary.json"
-          if (Test-Path $p) {
-            '### Real game integration' >> $env:GITHUB_STEP_SUMMARY
+          Get-ChildItem build/ai-smoke-report -Recurse -Filter ci-summary.json -ErrorAction SilentlyContinue | ForEach-Object {
+            "### Real game integration: $($_.Directory.Name)" >> $env:GITHUB_STEP_SUMMARY
             '~~~json' >> $env:GITHUB_STEP_SUMMARY
-            Get-Content $p | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            Get-Content $_.FullName | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
             '~~~' >> $env:GITHUB_STEP_SUMMARY
           }
       - name: Upload diagnostics (performance benchmark includes selected RGB frames)
