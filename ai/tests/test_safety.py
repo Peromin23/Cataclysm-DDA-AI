@@ -101,6 +101,16 @@ class SafeIOTests(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec("torch"),"optional torch")
 class TensorSafetyTests(unittest.TestCase):
+    def test_vulnerable_runtime_rejected_before_loading(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from environment.checkpoint import load_weights
+        for version in ('2.7.1+cpu','2.9.1','2.10.0rc1'):
+            fake=SimpleNamespace(__version__=version,load=Mock())
+            with self.assertRaisesRegex(ValueError,'upgrade the runtime'):
+                load_weights(fake,'not-opened.pt')
+            fake.load.assert_not_called()
+
     def test_reject_nonfinite_and_nonzip(self):
         import torch
         from environment.checkpoint import validate_model_state,load_weights
