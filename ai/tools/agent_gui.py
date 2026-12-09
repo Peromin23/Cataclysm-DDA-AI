@@ -55,6 +55,7 @@ def main():
     previous = None
     photo = None
     manual_wait_frame=False
+    run_cancel=threading.Event()
     bc_cancel=threading.Event()
     bc_progress=SimpleQueue()
     queue_cancel=threading.Event()
@@ -539,6 +540,10 @@ def main():
         nonlocal running
         if active and policy.get()!="manual" and not stopping and (running or (last_snapshot or {}).get("ready")):
             running = not running
+            if running:
+                run_cancel.clear()
+            else:
+                run_cancel.set()
             status.set("Автоматический выбор действий" if running else "Пауза после текущего батча")
 
     def operate(name, fn, *a, **kw):
@@ -546,6 +551,7 @@ def main():
         if not active or stopping:
             return
         running = False
+        run_cancel.set()
         if submit(name, fn, *a, **kw):
             status.set(name + "…")
         else:
@@ -561,6 +567,7 @@ def main():
             return
         if active or pending is not None:
             running = False
+            run_cancel.set()
             stopping = True
             status.set("Остановка после текущей операции…")
 
@@ -621,7 +628,7 @@ def main():
         preview_caption.set(f"#{r['index']+1} | полученный FIFO {s['history']}/9 | "
                             f"эпизод {r['episode_id']}, шаг {r['step_id']} | {r['capture_profile']}"
                             + (" | последнее доступное наблюдение" if r["fault"] else ""))
-        if preview_enabled.get():
+        if preview_enabled.get() and s["rgb"] is not None:
             im = Image.fromarray(s["rgb"])
             im.thumbnail((max(320, right.winfo_width()-12), max(220, preview.winfo_height())))
             photo = ImageTk.PhotoImage(im)
@@ -747,7 +754,7 @@ def main():
                         running = False
                         if not stopping:
                             status.set("Требуется восстановление одного из экземпляров")
-                elif kind != "step":
+                elif kind not in ("step","run_slice"):
                     status.set(kind + ": завершено")
                     if policy.get()=="manual":
                         manual_wait_frame=True
@@ -785,9 +792,10 @@ def main():
                         return
             elif active:
                 if last_snapshot is None or manual_wait_frame or time.monotonic()-last_sample >= .35:
-                    submit("sample", session.snapshot, selected(), 9 if policy.get()=="manual" else history.get())
+                    submit("sample", session.snapshot, selected(), 9 if policy.get()=="manual" else history.get(),
+                           include_frame=preview_enabled.get() or policy.get()=="manual")
                 elif running:
-                    submit("step", session.supervised_step)
+                    submit("run_slice", session.run_slice, run_cancel)
         refresh_buttons()
         root.after(30, tick)
 
