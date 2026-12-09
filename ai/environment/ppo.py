@@ -6,6 +6,7 @@ import zlib
 
 import numpy as np
 from .frame_buffer import retain_frame
+from .autonomy import StopRequested
 
 
 @dataclass(frozen=True)
@@ -371,7 +372,7 @@ class PPOTrainer:
     def due(self):
         return len(self.buffer.rows) >= self.slots*self.config.horizon
 
-    def update(self):
+    def update(self, *, progress=None, cancel=None):
         if self.failed or not self.due:
             raise RuntimeError("Trainer not ready")
         cfg, torch = self.config, self.torch
@@ -386,8 +387,18 @@ class PPOTrainer:
         gru = getattr(getattr(self.model, "temporal", None), "gru", None)
         if self.recurrent and isinstance(gru, torch.nn.GRU) and gru.dropout == 0:
             gru.train()
+        def check_cancel():
+            if cancel is not None and cancel.is_set():
+                raise StopRequested("PPO прерван; частичное обновление отброшено, последний checkpoint сохранён")
+        def notify(**data):
+            if progress is not None:
+                progress(dict(phase="ppo", update=self.updates+1, epochs=cfg.epochs,
+                              samples_total=len(rows)*cfg.epochs, **data))
         try:
+            check_cancel()
+            notify(stage="bootstrap", epoch=0, samples=0, minibatches=0)
             adv, returns = advantages(rows, self._bootstrap(), cfg.gamma, cfg.gae_lambda)
+            check_cancel()
             adv = (adv-adv.mean())/(adv.std()+1e-8)
             if not np.isfinite(adv).all() or not np.isfinite(returns).all():
                 raise ValueError("nonfinite GAE")
@@ -402,8 +413,9 @@ class PPOTrainer:
             if cfg.bc_coef and self.expert_stream is None:
                 from .behavior_cloning import expert_batches
                 self.expert_stream=expert_batches(self.adapter,self.expert_items,min(cfg.sequence_length,cfg.minibatch),cfg.microbatch)
-            for _ in range(cfg.epochs):
+            for epoch in range(1,cfg.epochs+1):
                 for segments in self._minibatches(rows):
+                    check_cancel()
                     batch_size=sum(len(ix) for ix in segments)
                     self.optimizer.zero_grad(set_to_none=True)
                     for ix in segments:
@@ -449,6 +461,7 @@ class PPOTrainer:
                     self.scaler.step(self.optimizer)
                     self.scaler.update()
                     optimizer_steps += 1
+                    notify(stage='optimizer',epoch=epoch,samples=samples,minibatches=optimizer_steps)
             self.updates += 1
             self.trained_steps += len(rows)
             names = ("actor_loss","value_loss","entropy","approx_kl","clip_fraction")
