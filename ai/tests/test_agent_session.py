@@ -108,6 +108,29 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(set(caught.exception.results),{0})
         self.assertEqual(self.s.total_steps,3)
 
+    def test_unknown_direct_rows_timeout_restarts_all_without_replay(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from environment.autonomy import Autonomy, AutonomyConfig
+        self.s.autonomy=Autonomy(AutonomyConfig(min_disk_mib=0,min_ram_mib=0),0,0)
+        old=[x["generation_id"] for x in self.s.infos]
+        self.s.trainer=SimpleNamespace(updates=0,failed=False,discard=lambda:None)
+        self.s.checkpoints=SimpleNamespace(directory=Path(__file__).parent)
+        self.addCleanup(setattr,self.s,"trainer",None)
+        with patch.object(self.s.manager,"step_rows",create=True,
+                          side_effect=TimeoutError("unknown direct row")) as fault:
+            self.assertEqual(self.s.supervised_step(),{})
+            fault.assert_called_once()
+        self.assertTrue(self.s.ready)
+        self.assertEqual(self.s.total_steps,0)
+        self.assertEqual(self.s.last_transitions,{})
+        self.assertTrue(all(x["generation_id"]!=g and x["step_id"]==0
+                            for x,g in zip(self.s.infos,old)))
+        self.s.trainer=None
+        self.s.checkpoints=None
+        self.s.step()
+        self.assertEqual(self.s.total_steps,2)
+
     def test_run_slice_cancels_at_completed_batch(self):
         from threading import Event
         cancel=Event()

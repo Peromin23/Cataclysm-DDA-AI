@@ -20,7 +20,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "ai"))
 from environment import InstanceManager, VectorError
-from environment.instance_manager import load_config
+from environment.instance_manager import InstanceLost, load_config
 
 SHAPE = (10, 3, 480, 640)
 PROFILES = ("smoke", "performance", "scaling", "stress", "recovery", "deterministic", "model")
@@ -216,7 +216,19 @@ def trial(args, cfg, directory, label, reference=None, stop=None):
                 try:
                     env.step([0] * n)
                 except VectorError as exc:
-                    require(0 in exc.errors and not exc.results, "Crash must reject batch without fake transition")
+                    require(set(exc.errors)=={0} and set(exc.results)==set(range(1,n)),
+                            "Crash must return exactly the confirmed healthy peer transitions")
+                    loss=exc.errors[0]
+                    require(isinstance(loss,InstanceLost) and loss.generation_id==previous[0]
+                            and loss.exit_code is not None and loss.exit_code!=0,
+                            "Crash must identify the lost process, without a fabricated transition")
+                    peer_rows=dict(exc.results)
+                    for i,(obs,reward,terminated,truncated,info) in peer_rows.items():
+                        transition_check(batch[i],obs,infos[i],info,reward)
+                        require(not (terminated and truncated) and not info.get("synthetic_terminal"),
+                                "Invalid healthy peer transition")
+                        batch[i],infos[i]=obs,dict(info,previous_action=0)
+                    summary["checks"]["partial_batch_no_fake_transition"]="passed"
                 else:
                     raise AssertionError("Process loss not detected")
                 batch[0], infos[0] = manager.recover_at(0)
@@ -228,8 +240,11 @@ def trial(args, cfg, directory, label, reference=None, stop=None):
                     after = env.call_at(i, "status")
                     require(after["connected"] and after["mode"] == before["mode"] and
                             (after["episode_id"], after["next_step_id"]) ==
-                            (before["episode_id"], before["next_step_id"]),
-                            "Healthy peer changed or lost lease during recovery")
+                            (before["episode_id"], before["next_step_id"]+1),
+                            "Healthy peer must advance exactly once and keep its lease during recovery")
+                    if peer_rows[i][2] or peer_rows[i][3]:
+                        batch[i],infos[i]=env.reset_at(i)
+                        initial_check(batch[i],infos[i])
                 if peer_status:
                     summary["checks"]["peer_lease_during_recovery"] = "passed"
             rng = [np.random.default_rng(args.action_seed + i) for i in range(n)]

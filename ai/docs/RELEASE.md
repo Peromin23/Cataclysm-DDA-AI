@@ -7,3 +7,7 @@ A release must pass installer unit tests, standalone EXE UI smoke and candidate 
 Record changes in CHANGELOG.md, link exact revisions and CI reports in release notes, preserve notices, and retain representative results. Publish with the existing workflow; do not overwrite public versioned binaries. If an upload leaves a draft, inspect and remove or resolve that draft before retrying. Previous releases are historical and may have incomplete qualification.
 
 For a qualification-only run, commit with marker `[ai-release-test]` without `[ai-package]`. This creates candidate packages, performs the same installation checks and uploads reports without publishing. Do not combine the markers: qualification-only takes precedence. Resolve outstanding real-game regression and recovery failures before authorizing a new public release.
+
+## Conditional release
+
+A commit with [ai-release-after-tests] plus the smoke, GUI, performance, training, recovery and audit markers schedules publication after successful exact-revision quick tests (including security), Windows integration and both PPO/recovery jobs. The gate rejects failed, skipped required jobs, stale branch heads and timeouts; the publisher pins the tested game binary and still performs clean CPU installation before publishing. This is a CPU prerelease qualification, not CUDA or gameplay-skill certification.

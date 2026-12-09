@@ -231,6 +231,15 @@ class ManagedVector:
         m = self.manager
         with m._lock:
             m._require_running()
+            # Validate the entire action vector before dispatching even a healthy
+            # subset; quarantine must never bypass the public action contract.
+            if method in ("step", "step_rows"):
+                actions=list(args[0])
+                if len(actions)!=self.num_envs:
+                    raise ValueError("One action per environment required")
+                if not all(self.action_space.contains(a) for a in actions):
+                    raise ValueError("Action outside manifest")
+                args=(actions,)
             m._scan()
             if method == "reset_many":
                 indices = [m._index(i) for i in args[0]]

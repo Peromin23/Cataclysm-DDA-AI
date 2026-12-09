@@ -69,23 +69,31 @@ def main():
         # Fault before an unacknowledged step: never repeat an unknown action.
         env=s.manager.vector_env
         old=[x["generation_id"] for x in s.infos]
-        with patch.object(env,"step",side_effect=TimeoutError("injected transport timeout")):
+        before=s.total_steps
+        before_updates=s.trainer.updates
+        # The production session uses step_rows, not the legacy stacked API.
+        with patch.object(env,"step_rows",side_effect=TimeoutError("injected transport timeout")) as injected:
             s.supervised_step()
+            check(injected.call_count==1,"Unknown step not injected exactly once")
         check(s.ready and all(x["generation_id"]!=g for x,g in zip(s.infos,old)),"Unknown transport recovery failed")
+        check(all(x["step_id"]==0 and x["input_source"]=="initial" for x in s.infos),"Recovery did not return initial frames")
+        check(s.total_steps==before and not s.last_transitions,"Unknown action counted as transition")
+        check(s.trainer.updates==before_updates and weights()==stable,"Unknown action modified policy")
         check(not s.trainer.buffer.rows,"Unknown rollout retained")
         mark("injected_transport_timeout_new_generations")
         # Fail after partial model modification. Rollback must restore Adam too.
         old_trainer=s.trainer
-        def fail_update():
+        def fail_update(*, progress=None, cancel=None):
             with s.model.torch.no_grad():
                 next(s.model.model.parameters()).fill_(float("nan"))
             old_trainer.failed=True
             raise ValueError("injected nonfinite optimizer update")
-        with patch.object(old_trainer,"update",side_effect=fail_update):
+        with patch.object(old_trainer,"update",side_effect=fail_update) as injected_update:
             for _ in range(6):
                 s.supervised_step()
                 if s.trainer is not old_trainer:
                     break
+        check(injected_update.call_count==1,"Partial optimizer fault was not actually injected")
         check(s.trainer is not old_trainer and s.trainer.updates==2 and weights()==stable,"Rollback failed")
         check(bool(s.trainer.optimizer.state),"Adam was not restored")
         check(not s.trainer.buffer.rows,"Failed rollout retained")

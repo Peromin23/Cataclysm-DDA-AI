@@ -99,6 +99,7 @@ def main():
     p.add_argument("--game-commit",help="Require this previously verified compatible game revision")
     p.add_argument("--installer",required=True,type=Path)
     p.add_argument("--output",required=True,type=Path)
+    p.add_argument("--require-current-head",action="store_true",help="Refuse stale scheduled releases")
     p.add_argument("--qualify-only",action="store_true",help="Validate candidate without creating a release")
     args=p.parse_args()
     out=args.output.resolve();out.mkdir(parents=True,exist_ok=True)
@@ -189,6 +190,8 @@ def main():
            f"Game source (exact revision): https://github.com/{REPO}/tree/{game['version']}\n"
            "Python agent, installer and project-distributed weights: AGPL-3.0-only; see AI-LICENSE and notices. Game: CC BY-SA 3.0 and original third-party licenses.\n"
            "Download CDDA-AI-Setup.exe to install or update. Legacy v1.0 setup users must download this new EXE once.")
+    if args.require_current_head and api("branches/feature/ai-environment")["commit"]["sha"]!=args.head:
+        raise RuntimeError("Branch moved during qualification; refusing stale release")
     gh("release","create",tag,"--repo",REPO,"--target",args.head,"--draft","--prerelease",
        "--title","CDDA AI v"+release_version,"--notes",notes)
     gh("release","upload",tag,*map(str,files),"--repo",REPO)

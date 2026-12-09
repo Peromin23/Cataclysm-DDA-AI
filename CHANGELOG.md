@@ -3,6 +3,9 @@
 Dates UTC. Experimental releases; game, agent and installer versions are independent.
 
 ## Unreleased
+- Align crash/recovery qualification with direct slot rows and partial-batch semantics; verify unknown actions never enter the rollout, exact peer advancement and actual optimizer fault injection.
+- Validate complete action batches before dispatch to healthy peers during quarantine.
+- Gate the planned prerelease on exact-revision CI and candidate installation.
 - Repository landing page in English and Russian; indexed documentation, permanent benchmark summary and contributor/security guidance.
 - Release notes and pre-publication qualification improvements are tracked in the source history.
 

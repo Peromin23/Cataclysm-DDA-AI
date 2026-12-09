@@ -161,6 +161,23 @@ class ManagerTests(unittest.TestCase):
             self.assertEqual(set(caught.exception.results), {1})
             self.assertEqual(caught.exception.results[1][-1]['step_id'], 2)
 
+    def test_invalid_partial_batch_never_advances_healthy_peer(self):
+        with self.manager() as m:
+            vec=m.vector_env
+            vec.reset_rows()
+            m.slots[0].process.returncode=9
+            peer=m._vector._envs[1]
+            for method in (vec.step,vec.step_rows):
+                for invalid in ([1],[-1,2],[1,999999]):
+                    with self.assertRaises(ValueError):
+                        method(invalid)
+                    self.assertEqual(peer.steps,0)
+            with self.assertRaises(VectorError) as caught:
+                vec.step_rows([1,2])
+            self.assertEqual(set(caught.exception.errors),{0})
+            self.assertEqual(set(caught.exception.results),{1})
+            self.assertEqual(peer.steps,1)
+
     def test_parallel_reset_rows(self):
         with self.manager() as m:
             vec=m.vector_env
