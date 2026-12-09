@@ -19,6 +19,62 @@ class LauncherTests(unittest.TestCase):
                 stream.truncate(launcher.JSON_LIMIT+1)
             with self.assertRaises(ValueError):launcher.read_json(p)
 
+    def test_data_lease_and_nonmutating_update(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            data=root/"data"
+            agent=root/"agent"
+            game=root/"game"
+            configs=agent/"ai/config"
+            configs.mkdir(parents=True)
+            game.mkdir()
+            (game/"cataclysm-tiles.exe").touch()
+            launcher.atomic_json(configs/"environment.json", {"executable":"default","instance_count":4})
+            for name in ("rewards.json","character.json"):
+                launcher.atomic_json(configs/name, {})
+            with launcher.data_lease(data):
+                with self.assertRaises(RuntimeError):
+                    with launcher.data_lease(data):
+                        pass
+                p=launcher.configure_data(root,agent,game)
+                custom={"executable":"old-game","instance_count":7,"extra":"preserve until launch"}
+                launcher.atomic_json(p,custom)
+                before=p.read_bytes()
+                launcher.configure_data(root,agent,game,update_existing=False)
+                self.assertEqual(p.read_bytes(),before)
+            with launcher.data_lease(data):
+                launcher.configure_data(root,agent,game)
+            cfg=launcher.read_json(p)
+            self.assertEqual(cfg["instance_count"],7)
+            self.assertEqual(cfg["executable"],str(game/"cataclysm-tiles.exe"))
+
+    def test_active_paths_are_validated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            def asset(kind):
+                return dict(version="a"*40,sha256="b"*64,size=1,
+                            url=f"https://github.com/{launcher.REPO}/releases/download/ai-package-"+("a"*40)+f"/{kind}-"+("a"*40)+".zip")
+            manifest=dict(format=1,agent=asset("agent"),game=asset("game"),
+                          python="3.12.10",torch="2.7.1",backends=["cpu"])
+            agent=root/"agent"/manifest["agent"]["version"]
+            game=root/"game"/manifest["game"]["version"]
+            (agent/"ai/tools").mkdir(parents=True)
+            (agent/"ai/tools/agent_gui.py").touch()
+            game.mkdir(parents=True)
+            for path,key in ((agent,"agent"),(game,"game")):
+                launcher.atomic_json(path/".installed.json",manifest[key])
+            python=root/"runtime"/launcher.runtime_version(manifest,"cpu",agent)/"Scripts/python.exe"
+            python.parent.mkdir(parents=True)
+            python.touch()
+            state=dict(manifest=manifest,backend="cpu",agent=str(agent),game=str(game),
+                       python=str(python),config=str(root/"data/environment.json"))
+            self.assertEqual(launcher.validate_active(root,state),(agent,game,python))
+            with self.assertRaises(ValueError):
+                launcher.validate_active(root,dict(state,python=str(root/"external.exe")))
+            launcher.atomic_json(agent/".installed.json",{"sha256":"wrong"})
+            with self.assertRaises(ValueError):
+                launcher.validate_active(root,state)
+
     def test_extract(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
