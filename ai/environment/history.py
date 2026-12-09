@@ -171,8 +171,13 @@ def read_run(path,run_id,limit=500):
         r=db.execute("SELECT * FROM runs WHERE id=?",(run_id,)).fetchone()
         if r is None:
             raise ValueError("Unknown run")
+        queries = {
+            "samples": "SELECT * FROM samples WHERE run_id=? ORDER BY id DESC LIMIT ?",
+            "episodes": "SELECT * FROM episodes WHERE run_id=? ORDER BY id DESC LIMIT ?",
+            "events": "SELECT * FROM events WHERE run_id=? ORDER BY id DESC LIMIT ?",
+        }
         def tail(table,decode=False):
-            rows=[dict(x) for x in db.execute(f"SELECT * FROM {table} WHERE run_id=? ORDER BY id DESC LIMIT ?",(run_id,limit))]
+            rows=[dict(x) for x in db.execute(queries[table],(run_id,limit))]
             rows.reverse()
             if decode:
                 for x in rows:
