@@ -182,11 +182,18 @@ class AgentSession:
             self.observations = [None] * n
             self.infos = [None] * n
             self.records = [dict(steps=0, episodes=0, crashes=0, total_reward=0.0, max_episode_seconds=0.0) for _ in range(n)]
-            batch, infos = env.reset()
-            if batch.shape != (n,) + SHAPE or batch.dtype != np.uint8 or len(infos) != n:
-                raise ValueError("Invalid initial batch")
-            for i in range(n):
-                self._initial(i, batch[i], infos[i])
+            if callable(getattr(env, "reset_rows", None)):
+                rows = env.reset_rows()
+                if set(rows) != set(range(n)):
+                    raise ValueError("Invalid initial slot set")
+                for i in range(n):
+                    self._initial(i, *rows[i])
+            else:
+                batch, infos = env.reset()
+                if batch.shape != (n,) + SHAPE or batch.dtype != np.uint8 or len(infos) != n:
+                    raise ValueError("Invalid initial batch")
+                for i in range(n):
+                    self._initial(i, batch[i], infos[i])
             self.model_card_metadata["capture_profiles"]=sorted(set(x["capture_profile_id"] for x in self.infos))
             self.model_card_metadata["frame_source"]=cfg.get("frame_source")
             self.model_card_metadata["action_input"]="previous-action-residual-v1" if getattr(self.model,"action_input",False) else None
@@ -652,8 +659,11 @@ class AgentSession:
         elif human_action is not None:
             raise ValueError("Human action outside manual mode")
         elif self.model is not None:
-            actions, values, probs = (self.model.select(np.stack(self.observations), self.infos, deterministic=self.deterministic_actions)
-                                      if isinstance(self.model, ModelAdapter) else self.model.select(np.stack(self.observations)))
+            if isinstance(self.model, ModelAdapter):
+                pixels = np.stack([obs[-1] for obs in self.observations]) if self.model.recurrent else np.stack(self.observations)
+                actions, values, probs = self.model.select(pixels, self.infos, deterministic=self.deterministic_actions)
+            else:
+                actions, values, probs = self.model.select(np.stack(self.observations))
         else:
             actions = self.rng.integers(env.action_space.n, size=env.num_envs)
             values = probs = [None] * env.num_envs
@@ -667,9 +677,17 @@ class AgentSession:
         t = time.perf_counter()
         failures = {}
         try:
-            batch, rewards, terminated, truncated, infos = env.step(actions)
-            rows = {i: (batch[i], rewards[i], terminated[i], truncated[i], infos[i])
-                    for i in range(env.num_envs)}
+            if callable(getattr(env, "step_rows", None)):
+                direct = env.step_rows(actions)
+                if set(direct) != set(range(env.num_envs)):
+                    raise ValueError("Invalid completed slot set")
+                # Keep the existing successful batch reward precision.
+                rows = {i: (obs, np.float32(reward), terminated, truncated, info)
+                        for i, (obs, reward, terminated, truncated, info) in direct.items()}
+            else:
+                batch, rewards, terminated, truncated, infos = env.step(actions)
+                rows = {i: (batch[i], rewards[i], terminated[i], truncated[i], infos[i])
+                        for i in range(env.num_envs)}
         except VectorError as exc:
             rows, failures = exc.results, dict(exc.errors)
         except Exception as exc:
