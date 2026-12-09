@@ -52,6 +52,9 @@ class Controller:
     def submit(self, name, fn, *args, **kwargs):
         if self.busy or (self.closing and name != "close"):
             return False
+        offline = name.startswith(('demo_','model_','resource_')) or name in ('bc','queue')
+        if offline and (self.active or self.stopping):
+            return False
         if name == "start":
             if self.active or self.stopping:
                 return False
