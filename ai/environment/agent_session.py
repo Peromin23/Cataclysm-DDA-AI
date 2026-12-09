@@ -246,7 +246,9 @@ class AgentSession:
                       rewards=dict(self.reward_totals),totals=totals,resources=self.history_resources,game_ram_mib=self.history_ram,
                       inference_ms=self.inference_ms,game_ms=self.game_ms,
                       training=None if self.trainer is None else self.trainer.status(),
-                      memory=self.history_memory)
+                      memory=self.history_memory,
+                      needs=[dict(slot=i+1,step=info['step_id'],values=info.get('needs',{}))
+                             for i,info in enumerate(self.infos) if info and info.get('needs')])
             self._history_call("sample",self.total_steps,data)
             self.history_sample_at=now
             self.history_last_steps=self.total_steps
@@ -622,6 +624,7 @@ class AgentSession:
             self.trainer.discard()
         try:
             self._initial(index, *env.reset_at(index))
+            self._history_call("event",self.total_steps,"reset",dict(slot=index+1))
             self._event(f"#{index+1}: новый эпизод")
         except Exception as exc:
             self.faults[index] = str(exc)
@@ -634,6 +637,7 @@ class AgentSession:
             self.trainer.discard()
         try:
             self._initial(index, *self.manager.recover_at(index, force=force))
+            self._history_call("event",self.total_steps,"recover",dict(slot=index+1,automatic=automatic,force=force))
             self._event(f"#{index+1}: восстановлен новый экземпляр")
         except Exception as exc:
             self.faults[index] = str(exc)

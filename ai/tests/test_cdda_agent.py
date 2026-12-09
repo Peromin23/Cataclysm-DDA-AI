@@ -127,10 +127,19 @@ class ModelTests(unittest.TestCase):
                     capture_profile_id="p",step_id=0) for i in range(2)]
         a.predict(pixels,infos)
         first=[a.transition_bank(i,before=True,after=True) for i in infos]
+        diagnostics=[a.memory_diagnostics(i,include_cells=True) for i in infos]
+        for d in diagnostics:
+            self.assertEqual(d["slots"],8)
+            self.assertEqual(d["effective_read"],0.)
+            self.assertGreater(d["write_gate"],0.)
+            self.assertAlmostEqual(sum(d["write"]),d["write_gate"],places=5)
+            self.assertAlmostEqual(sum(d["occupancy"]),d["occupied"],places=5)
         for before,after in first:
             np.testing.assert_array_equal(before,0)
             self.assertGreater(float(np.abs(after).sum()),0)
         a.predict(pixels,infos)
+        for i,d in zip(infos,diagnostics):
+            self.assertEqual(a.memory_diagnostics(i,include_cells=True),d)
         for i,(_,after) in zip(infos,first):
             np.testing.assert_array_equal(a.transition_bank(i,before=False,after=True)[1],after)
         a.clear_cache()
@@ -140,8 +149,24 @@ class ModelTests(unittest.TestCase):
         np.testing.assert_array_equal(a.transition_bank(infos[0],before=True,after=False)[0],0)
         np.testing.assert_array_equal(a.transition_bank(infos[1],before=True,after=False)[0],first[1][1])
         a.reset_memory()
+        self.assertIsNone(a.memory_diagnostics(infos[1]))
         a.predict(pixels,infos)
         np.testing.assert_array_equal(a.transition_bank(infos[1],before=True,after=False)[0],0)
+
+    def test_delayed_recall_probe_smoke(self):
+        from argparse import Namespace
+        from tools.memory_probe import run
+        args=Namespace(device="cpu",seed=3,classes=3,hidden=8,slots=4,dimension=4,
+                       updates=2,batch=4,eval_examples=5,threads=2,lr=.001,
+                       tbptt=4,train_delays=[1,2],delays=[0,5],ablate=True,output=None)
+        result=run(args)
+        self.assertEqual(len(result["results"]),2)
+        self.assertEqual(result["chance"],1/3)
+        for row in result["results"]:
+            self.assertTrue(np.isfinite(row["loss"]))
+            self.assertEqual([r["examples"] for r in row["scores"]],[5,5])
+            self.assertTrue(all(0<=r["accuracy"]<=1 for r in row["scores"]))
+        self.assertIn("bank_ablated_accuracy",result["results"][1]["scores"][0])
 
     def test_manifest_and_adapter(self):
         from environment.model_adapter import ModelAdapter

@@ -145,6 +145,7 @@ class OptimizerTests(unittest.TestCase):
         self.assertEqual(trainer.trained_steps,10)
         self.assertTrue(all(np.isfinite(v) for v in metrics.values()))
         self.assertFalse(torch.equal(weights,model.memory_bank.write_value.weight))
+        self.assertGreater(metrics["bank_grad_norm"],0.)
         self.assertFalse(trainer.buffer.rows)
 
     def test_tiny_training(self):

@@ -84,6 +84,24 @@ class SessionTests(unittest.TestCase):
         self.s.start({}, policy="model")
         self.addCleanup(self.s.close)
 
+    def test_persistent_session_history(self):
+        from environment.history import list_runs,read_run
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"history.sqlite3"
+            self.s.close()
+            self.s.start({},policy="model",history_path=path)
+            self.s.manager.terminal=0
+            self.s.step()
+            snap=self.s.snapshot()
+            self.assertIsNotNone(snap["history_run"])
+            self.s.reset(1)
+            self.s.stop()
+            row=list_runs(path)[0]
+            self.assertEqual(row["status"],"stopped")
+            self.assertEqual(row["latest_steps"],2)
+            self.assertEqual(row["completed"],1)
+            self.assertEqual(read_run(path,row["id"])["events"][0]["kind"],"reset")
+
     def test_batch_and_preview(self):
         self.s.step()
         snap = self.s.snapshot(1,9)

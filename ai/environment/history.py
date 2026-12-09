@@ -83,6 +83,7 @@ def list_runs(path,limit=200):
         return []
     with _reader(path) as db:
         rows=db.execute("""SELECT r.*, (SELECT data FROM samples WHERE run_id=r.id ORDER BY id DESC LIMIT 1) AS latest,
+            COALESCE((SELECT steps FROM samples WHERE run_id=r.id ORDER BY id DESC LIMIT 1),r.base_steps) AS latest_steps,
             (SELECT COUNT(*) FROM episodes WHERE run_id=r.id) AS completed,
             (SELECT AVG(seconds) FROM episodes WHERE run_id=r.id AND terminated=1 AND reason!='crash') AS mean_life,
             (SELECT COUNT(*) FROM episodes WHERE run_id=r.id AND reason='crash') AS crashes

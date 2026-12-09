@@ -2,6 +2,7 @@
 from collections import deque
 import json
 import math
+from datetime import datetime
 import os
 from pathlib import Path
 import tkinter as tk
@@ -91,6 +92,7 @@ class StudioPanels:
         self.history_table.bind("<<TreeviewSelect>>",lambda _:self.render_history())
         self.history_chart=tk.Canvas(self.history_tab,height=170,background="#f6f7f9",highlightthickness=0)
         self.history_chart.pack(fill="both",expand=True)
+        self.history_chart.bind("<Configure>",lambda _:self.render_history())
         ttk.Label(self.history_tab,text="Средняя длительность последних 20 завершённых жизней без вылетов; X — действия с начала сессии. Последние 500 эпизодов.").pack(anchor="w")
         self.history_detail=tk.Text(self.history_tab,height=10,wrap="word",state="disabled")
         self.history_detail.pack(fill="both",expand=True)
@@ -213,7 +215,7 @@ class StudioPanels:
             return
         grad=(s.get("training") or {}).get("bank_grad_norm")
         self.memory_text.set(f"Игра #{s['selected']+1}, наблюдение {d['step']} | активные (занятость ≥ 0.05): {d['active']}/{d['slots']} | "
-                             f"сумма занятости: {d['occupied']:.2f}\\n"
+                             f"сумма занятости: {d['occupied']:.2f}\n"
                              f"Read gate: {d['read_gate']:.4f} | Write gate: {d['write_gate']:.4f} | "
                              f"эффективное чтение: {d['effective_read']:.4f} | вклад памяти / hidden: {d['residual_ratio']:.4f} | "
                              f"L2 градиента банка (последний PPO): {grad if grad is not None else '—'}")
@@ -244,9 +246,9 @@ class StudioPanels:
                 d=r["latest"]
                 steps=d.get("training") or {}
                 self.history_table.insert("","end",iid=key,values=(
-                    __import__("datetime").datetime.fromtimestamp(r["started"]).strftime("%Y-%m-%d %H:%M"),
+                    datetime.fromtimestamp(r["started"]).strftime("%Y-%m-%d %H:%M"),
                     r["policy"],"Да" if meta.get("architecture",{}).get("memory_enabled") else "Нет",
-                    sum(d.get("actions",{}).values())-r["base_steps"] if d.get("actions") else 0,
+                    r["latest_steps"]-r["base_steps"],
                     steps.get("updates","—"),r["completed"],
                     f"{r['mean_life']:.1f}" if r["mean_life"] is not None else "—",r["crashes"],r["status"]))
             self.history_table.selection_set([k for k in selected if k in self.history_rows])
@@ -266,9 +268,9 @@ class StudioPanels:
                 r=d["run"]
                 last=d["samples"][-1]["data"] if d["samples"] else {}
                 series.append((colors[i],[(x["steps"]-r["base_steps"],x["mean_seconds"]) for x in d["survival"]]))
-                detail.append(f"Сессия {key[:8]} ({colors[i]})\\nКонфигурация: "+json.dumps(r["metadata"],ensure_ascii=False,default=str)+
-                              "\\nПоследний снимок: "+json.dumps(last,ensure_ascii=False,default=str)+
-                              "\\nПричины окончания: "+json.dumps(d["reasons"],ensure_ascii=False))
+                detail.append(f"Сессия {key[:8]} ({colors[i]})\nКонфигурация: "+json.dumps(r["metadata"],ensure_ascii=False,default=str)+
+                              "\nПоследний снимок: "+json.dumps(last,ensure_ascii=False,default=str)+
+                              "\nПричины окончания: "+json.dumps(d["reasons"],ensure_ascii=False))
             points=[p for _,line in series for p in line]
             w,h=max(100,canvas.winfo_width()),max(80,canvas.winfo_height())
             if points:
@@ -288,7 +290,7 @@ class StudioPanels:
             detail.append("Ошибка: "+str(exc))
         self.history_detail.configure(state="normal")
         self.history_detail.delete("1.0","end")
-        self.history_detail.insert("end","\\n\\n".join(detail))
+        self.history_detail.insert("end","\n\n".join(detail))
         self.history_detail.configure(state="disabled")
 
     def export_history(self):
