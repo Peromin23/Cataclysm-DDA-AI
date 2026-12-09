@@ -95,6 +95,10 @@ class ExperimentQueue:
         except BaseException:
             self.jobs=old;raise
 
+    def protected_demos(self):
+        self.writable()
+        return [p for j in self.jobs if j['status'] in ('queued','running') for p in j['settings'].get('demonstration_paths',[])]
+
     def protected(self):
         return [j["settings"].get("checkpoint") for j in self.jobs if j["status"] in ("queued","running")]
 

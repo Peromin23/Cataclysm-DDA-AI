@@ -21,7 +21,7 @@ from environment.autonomy import AutonomyConfig, StopRequested
 from environment.replay import load_replay
 from environment.evaluation import EvaluationConfig
 from dataclasses import asdict
-from environment.instance_manager import ROOT
+from environment.instance_manager import ROOT,load_config
 from studio_panels import StudioPanels
 from demo_panel import DemoPanel
 from library_panel import LibraryPanel
@@ -378,10 +378,11 @@ def main():
 
     def submit(name, fn, *a, **kw):
         nonlocal pending, kind
-        if pending is not None:
+        if pending is not None or (closing and name!="close"):
             return False
         kind = name
         pending = worker.submit(fn, *a, **kw)
+        refresh_buttons()
         return True
 
     def model_options():
@@ -463,12 +464,13 @@ def main():
 
     demos=DemoPanel(tabs,Path(os.environ.get("CDDA_AI_DATA_DIR",str(ROOT)))/"demos",
                     manual_action,begin_record,end_record,begin_bc,cancel_bc,submit,
-                    lambda:[p for j in library.queue.jobs if j["status"] in ("queued","running") for p in j["settings"].get("demonstration_paths",[])])
+                    lambda:library.queue.protected_demos())
 
     def experiment_settings():
         cfg=json.loads(Path(config.get()).read_text(encoding='utf-8'))
         cfg.update(executable=exe.get(),instance_count=int(count.get()),base_port=int(port.get()),frame_source=source.get(),offscreen=hidden.get(),keep_worlds=False)
         if hidden.get():cfg['fixed_layout']=True
+        cfg={k:str(v) if isinstance(v,Path) else v for k,v in load_config(cfg).items()}
         train_opts={k:type(v)(ppo_vars[k].get()) for k,v in defaults.items()}
         PPOConfig(**train_opts)
         return dict(config=cfg,device=device.get(),checkpoint=weights.get().strip() or None,seed=int(seed.get()),
@@ -479,7 +481,12 @@ def main():
     def apply_model(info,resume=False):
         meta=info.get('metadata')
         if meta:
+            from environment.env import load_manifest
+            if meta.get("manifest_hash")!=load_manifest()[2]:
+                raise ValueError("Модель обучена с другим набором действий")
             if meta.get('factory')!='cdda_agent:create_model':raise ValueError('Неподдерживаемая модель')
+            if meta.get("frame_source") in ("ascii","human"):
+                source.set(meta["frame_source"])
             a=meta['architecture']
             if a.get('cnn_feature_size',256)!=256 or a.get('gru_num_layers',1)!=1:raise ValueError('Архитектура не поддерживается настройками Studio')
             model_vars['pool'].set('x'.join(map(str,a.get('adaptive_pool_size',[4,4]))))
@@ -512,6 +519,12 @@ def main():
 
     def run_queue():
         if not active and pending is None and not closing:
+            if library.queue.error:
+                library.job_text.set(library.queue.error)
+                return
+            if not any(j["status"]=="queued" for j in library.queue.jobs):
+                library.job_text.set("Нет заданий в очереди")
+                return
             queue_cancel.clear();submit('queue',library.queue.run,queue_cancel,queue_progress.put)
 
     library=LibraryPanel(tabs,Path(os.environ.get('CDDA_AI_DATA_DIR',str(ROOT))),submit,apply_model,experiment_settings,
@@ -771,7 +784,7 @@ def main():
                         root.destroy()
                         return
             elif active:
-                if last_snapshot is None or time.monotonic()-last_sample >= .35:
+                if last_snapshot is None or manual_wait_frame or time.monotonic()-last_sample >= .35:
                     submit("sample", session.snapshot, selected(), 9 if policy.get()=="manual" else history.get())
                 elif running:
                     submit("step", session.supervised_step)
@@ -792,6 +805,7 @@ def main():
         nonlocal closing
         closing = True
         stop()
+        refresh_buttons()
 
     root.protocol("WM_DELETE_WINDOW",shutdown)
     try:

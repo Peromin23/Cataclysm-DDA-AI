@@ -201,7 +201,12 @@ class DemoPanel:
     def delete(self):
         ids=list(self.table.selection())
         if not ids:return
-        if {Path(p).resolve() for p in ids}&{Path(p).resolve() for p in self.protected_demos()}:
+        try:
+            protected=self.protected_demos()
+        except RuntimeError as exc:
+            messagebox.showerror("Демонстрации",str(exc))
+            return
+        if {Path(p).resolve() for p in ids}&{Path(p).resolve() for p in protected}:
             messagebox.showerror("Демонстрации","Запись используется в очереди экспериментов")
             return
         if messagebox.askyesno("Удалить",f"Удалить {len(ids)} записей без возможности восстановления?"):

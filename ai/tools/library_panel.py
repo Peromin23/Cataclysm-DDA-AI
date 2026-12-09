@@ -58,7 +58,7 @@ class LibraryPanel:
         self.button(bar,"Удалить",self.remove_job)
         self.button(bar,"Запустить очередь",on_run)
         self.cancel=ttk.Button(bar,text="Стоп",command=on_cancel,state="disabled");self.cancel.pack(side="left")
-        self.job_text=tk.StringVar(value="Настройте модель/PPO и добавьте текущую конфигурацию.")
+        self.job_text=tk.StringVar(value=self.queue.error or "Настройте модель/PPO и добавьте текущую конфигурацию.")
         ttk.Label(self.experiments,textvariable=self.job_text,wraplength=1100).pack(fill="x")
         self.job_table.bind("<<TreeviewSelect>>",lambda _:self.job_detail())
         tabs.bind("<<NotebookTabChanged>>",lambda _:self.tab_changed(tabs),add="+")
@@ -111,6 +111,9 @@ class LibraryPanel:
 
     def remove_model(self):
         s=self.model_table.selection()
+        if self.queue.error:
+            self.model_text.set(self.queue.error)
+            return
         if s and messagebox.askyesno("Удалить веса",s[0]):
             self.submit("resource_delete",delete_model,s[0],self.root,self.protected()+self.queue.protected())
 
@@ -121,15 +124,23 @@ class LibraryPanel:
             n,size=totals.get(r["category"],(0,0));totals[r["category"]]=(n+1,size+r["size"])
         for k,(n,size) in totals.items():
             self.resource_table.insert("","end",values=(k,n,f"{size/1048576:.1f}"))
-        self.resource_text.set(f"Всего: {sum(v[1] for v in totals.values())/1048576:.1f} МиБ")
+        import shutil
+        free=shutil.disk_usage(self.root).free/1048576 if self.root.exists() else 0
+        self.resource_text.set(f"Всего: {sum(v[1] for v in totals.values())/1048576:.1f} МиБ | свободно: {free:.0f} МиБ")
 
     def clean(self,automatic=False):
         try:
             keep,days,world_days=int(self.keep.get()),int(self.days.get()),int(self.world_days.get())
             protected=self.protected()+self.queue.protected()
+            if self.queue.error:
+                raise RuntimeError("Нельзя чистить файлы: очередь повреждена, неизвестны используемые веса")
             paths=cleanup_candidates(self.root,keep,days,protected,world_days)
-            if paths and (automatic or messagebox.askyesno("Очистка",f"Удалить {len(paths)} старых служебных файлов?")):
-                self.submit("resource_cleanup",cleanup,self.root,keep,days,protected,world_days)
+            if not paths:
+                self.resource_text.set("Нет служебных файлов для очистки")
+                return
+            preview="\n".join(str(p.relative_to(self.root.resolve())) for p in paths[:12])
+            if automatic or messagebox.askyesno("Очистка",f"Удалить {len(paths)} старых служебных файлов/каталогов?\n\n"+preview+("\n…" if len(paths)>12 else "")):
+                self.submit("resource_cleanup",cleanup,self.root,keep,days,protected,world_days,expected=paths)
         except Exception as exc:self.resource_text.set(str(exc))
 
     def remove_world(self):
@@ -155,9 +166,11 @@ class LibraryPanel:
 
     def remove_job(self):
         if self.job_table.selection() and messagebox.askyesno("Очередь","Удалить запись очереди? Файлы результатов останутся."):
-            self.queue.remove(self.job_table.selection());self.refresh_jobs()
+            try:self.queue.remove(self.job_table.selection());self.refresh_jobs()
+            except Exception as exc:self.job_text.set(str(exc))
 
     def job_detail(self):
+        if self.cancel.instate(["!disabled"]):return
         s=self.job_table.selection()
         if s:
             j=next((x for x in self.queue.jobs if x["id"]==s[0]),None)
