@@ -38,6 +38,50 @@ class MathTests(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec("torch"),"optional torch")
 class OptimizerTests(unittest.TestCase):
+    def test_recurrent_training_and_bootstrap(self):
+        import torch
+        from cdda_agent import CDDAAgent
+        model=CDDAAgent(num_actions=2,cnn_feature_size=4,gru_hidden_size=4)
+        model.cnn=torch.nn.Sequential(torch.nn.Flatten(),torch.nn.Linear(4,4))
+        adapter=SimpleNamespace(torch=torch,model=model,device=torch.device("cpu"),
+                                precision="fp32",clear_cache=lambda:None,recurrent=True)
+        snapshots={}
+        adapter.transition_memory=lambda i:snapshots[(i["instance_id"],i["episode_id"],i["step_id"])]
+        trainer=PPOTrainer(adapter,PPOConfig(horizon=3,epochs=2,minibatch=3,sequence_length=2),2)
+        expected={}
+        for slot in range(2):
+            h=model.initial_hidden(1)
+            for step in range(3):
+                x=np.full((3,1,2,2),step+slot,np.uint8)
+                y=x.copy(); y[-1]=step+slot+1
+                a,b=info(step),info(step+1)
+                a["instance_id"]=b["instance_id"]=str(slot)
+                before=h.detach().numpy()[:,0].copy()
+                with torch.no_grad():
+                    logits,v,h=model.forward_step(torch.from_numpy(x[-1:]).float()/255,h)
+                    lp=torch.distributions.Categorical(logits=logits).log_prob(torch.tensor([0]))
+                    _,nv,_=model.forward_step(torch.from_numpy(y[-1:]).float()/255,h)
+                snapshots[(str(slot),1,step)]=(before,h.detach().numpy()[:,0].copy())
+                terminal=step==2 and slot==0
+                truncated=step==2 and slot==1
+                trainer.record(slot,x,a,(y,float(step+1),terminal,truncated,b),0,v.item(),lp.item())
+                if step==2:
+                    expected[len(trainer.buffer.rows)-1]=0. if terminal else nv.item()
+        boot=trainer._bootstrap()
+        for i,v in expected.items():
+            self.assertAlmostEqual(boot[i],v,places=5)
+        for segments in trainer._minibatches(trainer.buffer.rows):
+            for ix in segments:
+                self.assertLessEqual(len(ix),2)
+                for i,j in zip(ix,ix[1:]):
+                    self.assertEqual(trainer.buffer.rows[i].next_key,trainer.buffer.rows[j].key)
+        before=[p.detach().clone() for p in model.parameters()]
+        metrics=trainer.update()
+        self.assertEqual(metrics["optimizer_steps"],4)
+        self.assertEqual(trainer.trained_steps,6)
+        self.assertTrue(any(not torch.equal(a,b) for a,b in zip(before,model.parameters())))
+        self.assertTrue(all(np.isfinite(v) for v in metrics.values()))
+
     def test_tiny_training(self):
         import torch
         class Net(torch.nn.Module):
