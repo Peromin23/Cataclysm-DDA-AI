@@ -1,4 +1,8 @@
 -r requirements-bridge.txt
 numpy>=1.24
+# Security pins shared by installer and CI; update after dependency audit.
+pip==26.3
+setuptools==84.1.0
+filelock==4.4.1
 # Optional: gymnasium (GymCDDAEnv); Pillow (environment_viewer.py)
 psutil>=5.9
