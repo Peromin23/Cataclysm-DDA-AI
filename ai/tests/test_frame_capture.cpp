@@ -1,5 +1,6 @@
 // SDL-only fixture: two offscreen renderers, not CDDA game scenes.
 #include "../../src/ai_bridge/frame_capture.h"
+#include "../../src/ai_bridge/frame_pixels.h"
 #include <SDL3/SDL.h>
 #include <filesystem>
 #include <iostream>
@@ -32,7 +33,33 @@ int main( int argc, char **argv )
                SDL_SetRenderDrawColor( &renderer, 0, 0, 255, 255 ) &&
                SDL_RenderFillRect( &renderer, &lower );
     };
-    const auto a = first.capture( draw, "fixture-only" );
+    // Compare the optimized direct conversion against the former readback
+    // path on exactly the same renderer contents.
+    std::vector<std::uint8_t> reference;
+    const auto a = first.capture( [&]( SDL_Renderer &renderer ) {
+        if( !draw( renderer ) ) {
+            return false;
+        }
+        SDL_Rect bounds{ 0, 0, 640, 480 };
+        std::unique_ptr<SDL_Surface, decltype( &SDL_DestroySurface )> read(
+            SDL_RenderReadPixels( &renderer, &bounds ), &SDL_DestroySurface );
+        check( static_cast<bool>( read ), "reference readback" );
+        std::unique_ptr<SDL_Surface, decltype( &SDL_DestroySurface )> rgb(
+            SDL_ConvertSurface( read.get(), SDL_PIXELFORMAT_RGB24 ), &SDL_DestroySurface );
+        check( static_cast<bool>( rgb ), "reference conversion" );
+        const bool lock = SDL_MUSTLOCK( rgb.get() );
+        if( lock ) {
+            check( SDL_LockSurface( rgb.get() ), "reference lock" );
+        }
+        const auto pitch = static_cast<std::size_t>( rgb->pitch );
+        reference = pack_rgb24( static_cast<const std::uint8_t *>( rgb->pixels ),
+                                pitch * static_cast<std::size_t>( rgb->h ), pitch );
+        if( lock ) {
+            SDL_UnlockSurface( rgb.get() );
+        }
+        return true;
+    }, "fixture-only" );
+    check( a.rgb == reference, "direct conversion must match previous readback byte for byte" );
     // Human source reads a different-sized internal render target.
     {
         std::unique_ptr<SDL_Surface, decltype( &SDL_DestroySurface )> source(
