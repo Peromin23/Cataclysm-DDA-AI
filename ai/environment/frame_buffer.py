@@ -55,6 +55,20 @@ def consecutive_history(old, new):
     return np.array_equal(old[1:], new[:-1])
 
 
+def immutable_bytes(frame):
+    """Return exact backing bytes only for a complete, contiguous immutable view."""
+    if not isinstance(frame,np.ndarray) or frame.flags.writeable or not frame.flags.c_contiguous:
+        return None
+    root=frame
+    while isinstance(root,np.ndarray):
+        root=root.base
+    return root if isinstance(root,bytes) and len(root)==frame.nbytes else None
+
+
+def retain_frame(frame):
+    return frame if immutable_bytes(frame) is not None else frame.copy()
+
+
 class FrameBuffer:
     def __init__(self):
         self._data = [None]*HISTORY
