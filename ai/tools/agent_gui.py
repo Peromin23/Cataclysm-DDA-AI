@@ -607,7 +607,9 @@ def main():
                     eval_table.insert("","end",values=(r["update"],fmt(r.get("mean_observed_survival_seconds")),fmt(r.get("max_observed_survival_seconds")),r.get("crashes","—"),fmt(r.get("total_reward"))))
             a=tr.get("autonomy") or {}
             auto_status.set(f"Автовосстановление: {a.get('enabled',False)} | использовано попыток: {a.get('failures',0)}/{a.get('retries',0)}")
-            train_status.set(f"Rollout: {tr['collected']}/{tr['target']} | обновлений: {tr['updates']} | обучено переходов: {tr['trained_steps']} | RAM буфера: {tr['buffer_bytes']/1048576:.1f} МиБ\n" + "\n".join(f"{k}: {tr[k]:.5g}" for k in ("actor_loss","value_loss","entropy","approx_kl","clip_fraction","update_seconds","bc_loss") if k in tr) + ("\nОшибка обновления; перезапустите сессию" if tr["failed"] else ""))
+            budget=s.get("memory_budget") or {}
+            estimate=f" | прогноз RAM: {budget['typical_bytes']/1048576:.0f} МиБ" if budget else ""
+            train_status.set(f"Rollout: {tr['collected']}/{tr['target']} | обновлений: {tr['updates']} | обучено переходов: {tr['trained_steps']} | RAM буфера: {tr['buffer_bytes']/1048576:.1f} МиБ{estimate} | VRAM буфера: {tr.get('buffer_device_bytes',0)/1048576:.1f} МиБ\n" + "\n".join(f"{k}: {tr[k]:.5g}" for k in ("actor_loss","value_loss","entropy","approx_kl","clip_fraction","update_seconds","bc_loss") if k in tr) + ("\nОшибка обновления; перезапустите сессию" if tr["failed"] else ""))
         else:
             train_status.set("Inference: веса не обновляются")
             train_progress.configure(value=0)
