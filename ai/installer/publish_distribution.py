@@ -125,9 +125,17 @@ def main():
         raise RuntimeError("No compatible binary. Run the existing Windows build workflow, then package again.")
     agent=out/f"CDDA-AI-Agent-v{agent_version}.zip"
     zip_tree(ROOT/"ai",agent,"ai/")
+    # Include the exact packaging workflow in the distributed Python source.
+    with zipfile.ZipFile(agent,"a",compression=zipfile.ZIP_DEFLATED) as z:
+        z.write(ROOT/".github/workflows/cdda-ai-distribution.yml",".github/workflows/cdda-ai-distribution.yml")
     files.append(agent)
+    for name in ("LICENSE","NOTICE.md","WEIGHTS-LICENSE.md"):
+        target=out/("AI-"+name)
+        shutil.copyfile(ROOT/"ai"/name,target)
+        files.append(target)
     manifest=dict(format=2,release_version=release_version,installer_version=installer_version,
                   agent=asset(agent,args.head,tag,agent_version),game=game,
+                  licenses={"agent":"AGPL-3.0-only","installer":"AGPL-3.0-only","project_weights":"AGPL-3.0-only","game":"CC-BY-SA-3.0"},
                   python="3.12.10",torch="2.7.1",backends=["cpu","cu128","cu126","cu118"])
     path=out/"distribution.json"
     path.write_text(json.dumps(manifest,indent=2),encoding="utf-8")
@@ -138,6 +146,9 @@ def main():
            f"Agent v{agent_version} — {args.head[:9]}\n"
            f"Installer v{installer_version}\n\n"
            f"Game archive: {game['url']}\n"
+           f"AI source (exact revision): https://github.com/{REPO}/tree/{args.head}/ai\n"
+           f"Game source (exact revision): https://github.com/{REPO}/tree/{game['version']}\n"
+           "Python agent, installer and project-distributed weights: AGPL-3.0-only; see AI-LICENSE and notices. Game: CC BY-SA 3.0 and original third-party licenses.\n"
            "Download CDDA-AI-Setup.exe to install or update. Legacy v1.0 setup users must download this new EXE once.")
     gh("release","create",tag,"--repo",REPO,"--target",args.head,"--draft","--prerelease",
        "--title","CDDA AI v"+release_version,"--notes",notes)

@@ -19,7 +19,7 @@ import zipfile
 
 REPO = "Peromin23/Cataclysm-DDA-AI"
 CHANNEL = "ai-package-"
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 SEMVER = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
 RELEASE_PREFIX = "ai-v"
 DEFAULT_ROOT = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "CDDA AI"
@@ -415,6 +415,26 @@ def main():
     update=ttk.Button(bar,text="Установить / обновить",command=lambda:job(install));update.pack(side="left",padx=4)
     launch=ttk.Button(bar,text="Запустить Studio",command=lambda:job(lambda p,b,l:start_studio(p,l)));launch.pack(side="left",padx=4)
     folder=ttk.Button(bar,text="Открыть данные",command=lambda:os.startfile(str(Path(root_var.get())/"data")));folder.pack(side="left",padx=4)
+    def show_licenses():
+        base=Path(getattr(sys,"_MEIPASS",Path(__file__).resolve().parents[1]))
+        files=[base/"NOTICE.md",base/"LICENSE",base/"WEIGHTS-LICENSE.md"]
+        dialog=tk.Toplevel(window)
+        dialog.title("Лицензии CDDA AI")
+        dialog.geometry("800x560")
+        panel=ttk.Frame(dialog,padding=10)
+        panel.pack(fill="both",expand=True)
+        text=tk.Text(panel,wrap="word")
+        scroll=ttk.Scrollbar(panel,orient="vertical",command=text.yview)
+        text.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right",fill="y")
+        text.pack(side="left",fill="both",expand=True)
+        for file in files:
+            if file.is_file():
+                text.insert("end",file.read_text(encoding="utf-8")+"\n\n")
+        if not files[0].is_file():
+            text.insert("end","Cataclysm-DDA-AI contributors\nAGPL-3.0-only\nhttps://github.com/Peromin23/Cataclysm-DDA-AI\n")
+        text.configure(state="disabled")
+    ttk.Button(bar,text="Лицензии",command=show_licenses).pack(side="right",padx=4)
     def tick():
         nonlocal busy
         while not messages.empty():

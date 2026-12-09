@@ -30,14 +30,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s ai/installer -p test_launcher.py -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m PyInstaller --clean --noconfirm --onefile --windowed --name CDDA-AI-Setup --distpath build/installer ai/installer/launcher.py
+          python -m PyInstaller --clean --noconfirm --onefile --windowed --name CDDA-AI-Setup --distpath build/installer --add-data "ai/LICENSE;." --add-data "ai/NOTICE.md;." --add-data "ai/WEIGHTS-LICENSE.md;." ai/installer/launcher.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $p = Start-Process -FilePath build/installer/CDDA-AI-Setup.exe -ArgumentList '--ui-check' -PassThru -Wait
           exit $p.ExitCode
       - uses: actions/upload-artifact@v4
         with:
           name: CDDA-AI-Setup
-          path: build/installer/CDDA-AI-Setup.exe
+          path: |
+            build/installer/CDDA-AI-Setup.exe
+            ai/LICENSE
+            ai/NOTICE.md
+            ai/WEIGHTS-LICENSE.md
           if-no-files-found: error
           retention-days: 7
       - name: Publish durable release

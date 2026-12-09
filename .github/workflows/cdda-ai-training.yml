@@ -60,6 +60,9 @@ jobs:
         with:
           name: cdda-ai-training-${{ github.sha }}
           path: |
+            ai/LICENSE
+            ai/NOTICE.md
+            ai/WEIGHTS-LICENSE.md
             build/training-test/ci-summary.json
             build/training-test/checkpoints/**/*.pt
             build/training-test/checkpoints/**/replays/*.npz
@@ -107,6 +110,9 @@ jobs:
         with:
           name: cdda-ai-recovery-${{ github.sha }}
           path: |
+            ai/LICENSE
+            ai/NOTICE.md
+            ai/WEIGHTS-LICENSE.md
             build/recovery-test/recovery-summary.json
             build/recovery-test/checkpoints/**/*.pt
             build/recovery-test/weights.pt
