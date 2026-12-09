@@ -396,7 +396,8 @@ def main():
         frame=s['rgb'].transpose(2,0,1).copy()
         row=s['rows'][s['selected']]
         if getattr(inspect_frame,'viewer',None) is not None and inspect_frame.viewer.alive():inspect_frame.viewer.close()
-        inspect_frame.viewer=FrameViewer(root,readers,'live-frame','Зафиксированный кадр',1,lambda _:(frame,None,f"Игра {row['index']+1} | шаг {row['step_id']} | FIFO {s['history']}"))
+        caption=f"Игра {row['index']+1} | шаг {row['step_id']} | FIFO {s['history']}"
+        inspect_frame.viewer=FrameViewer(root,readers,'live-frame','Зафиксированный кадр',1,lambda _:(frame,None,caption))
     ttk.Button(bar,text='1:1 / PNG',command=inspect_frame).pack(side='right')
     ttk.Label(root, textvariable=status, wraplength=1240, padding=8).pack(fill="x")
 
@@ -864,7 +865,7 @@ def main():
             phase_bar.configure(maximum=1,value=0)
             phase_text.set({"model":"Загрузка модели","launch":"Запуск процессов","worlds":"Генерация миров","prepare":"Подготовка сессии","checkpoint":"Сохранение контрольной точки","closing":"Закрытие игр","ready":"Готов к работе","rollout":"Сбор переходов"}.get(phase,phase))
 
-    def tick():
+    def tick_once():
         nonlocal last_sample, manual_wait_frame, activity
         readers.poll()
         refresh_budget()
@@ -962,7 +963,7 @@ def main():
                         readers.close()
                         persist_settings()
                         root.destroy()
-                        return
+                        return False
             elif controller.active:
                 if last_snapshot is None or manual_wait_frame or time.monotonic()-last_sample >= .35:
                     submit("sample", session.snapshot, selected(), 9 if policy.get()=="manual" else history.get(),
@@ -971,7 +972,15 @@ def main():
                 elif controller.running:
                     submit("run_slice", session.run_slice, run_cancel)
         refresh_buttons()
-        root.after(30, tick)
+        return True
+
+    def tick():
+        try:
+            if not tick_once():return
+        except Exception as exc:
+            controller.pause()
+            report_error('Цикл GUI',exc)
+        root.after(30,tick)
 
     button("start","Запустить игры",start)
     button("run","Запустить агента",run_pause)
@@ -1019,9 +1028,26 @@ def main():
         errors=[]
         root.report_callback_exception=lambda t,v,tb:errors.append(str(v))
         refresh_buttons()
+        # Exercise every navigation group and wait for bounded async scans.
         for tab in tabs.tabs():
             tabs.select(tab)
             root.update()
+            if tabs.select()!=tab:raise RuntimeError('GUI group navigation failed')
+        deadline=time.monotonic()+8
+        while readers.pending and time.monotonic()<deadline:
+            readers.poll();root.update();time.sleep(.01)
+        if readers.pending:raise RuntimeError('GUI read worker smoke timed out')
+        tabs.select(instances)
+        root.update()
+        viewer=FrameViewer(root,readers,'smoke-frame','Synthetic viewer test',2,
+                           lambda i:(np.full((3,8,8),i,np.uint8),np.full((3,8,8),i+1,np.uint8),'fixture'))
+        deadline=time.monotonic()+3
+        while viewer.loaded is None and time.monotonic()<deadline:
+            readers.poll();root.update();time.sleep(.01)
+        if viewer.loaded is None:raise RuntimeError('GUI frame viewer smoke failed')
+        viewer.compare.set(True);viewer.render();viewer.close()
+        apply_profile('cpu')
+        if count.get()!='1' or policy.get()!='training':raise RuntimeError('CPU preset failed')
         if errors:raise RuntimeError("GUI smoke: "+"; ".join(errors))
         root.update_idletasks()
         root.update()
