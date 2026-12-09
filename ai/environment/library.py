@@ -304,9 +304,12 @@ def cleanup_candidates(root,keep=5,replay_days=30,protected=(),world_days=0):
         result += [p for p,m in stopped_worlds(root) if not m.get("keep_worlds",True) and float(m["ended"])<time.time()-86400*world_days]
     return sorted(result)
 
-def cleanup(root,keep=5,replay_days=30,protected=(),world_days=0):
+def cleanup(root,keep=5,replay_days=30,protected=(),world_days=0,*,expected=None):
     result=[]
-    for p in cleanup_candidates(root,keep,replay_days,protected,world_days):
+    paths=cleanup_candidates(root,keep,replay_days,protected,world_days)
+    if expected is not None and set(paths)!=set(expected):
+        raise ValueError("Cleanup candidates changed; refresh preview")
+    for p in paths:
         if p.is_dir():
             result.append((str(p),delete_world(p,root)))
             continue

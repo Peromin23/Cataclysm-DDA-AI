@@ -1,25 +1,69 @@
 """Persistent sequential experiments. Each job starts fresh; no concurrent games."""
 from copy import deepcopy
 import json
+import re
 from pathlib import Path
 import time
 import uuid
 from .demonstrations import atomic_json
 from .autonomy import StopRequested
+from .safe_io import read_json,require_plain
 
 class ExperimentQueue:
     def __init__(self,root):
-        self.root=Path(root).resolve()
+        self.root=Path(root).absolute()
         self.path=self.root/"queue.json"
-        self.jobs=json.loads(self.path.read_text(encoding="utf-8")) if self.path.is_file() else []
-        # Interrupted runs are never silently retried as if they were fresh.
-        for j in self.jobs:
-            if j["status"]=="running":
-                j["status"]="interrupted"
-        self.save()
+        self.jobs=[]
+        self.error=""
+        try:
+            if self.path.exists() or self.path.is_symlink():
+                self.jobs=read_json(self.path,limit=16*1024**2)
+                if not isinstance(self.jobs,list) or len(self.jobs)>10000:
+                    raise ValueError("Invalid experiment queue")
+                ids=set()
+                for j in self.jobs:
+                    self.validate(j)
+                    if j["id"] in ids:raise ValueError("Duplicate experiment ID")
+                    ids.add(j["id"])
+                changed=False
+                for j in self.jobs:
+                    if j["status"]=="running":
+                        j["status"]="interrupted";changed=True
+                if changed:self.save()
+        except (OSError,ValueError,TypeError,KeyError,AttributeError) as exc:
+            self.jobs=[]
+            self.error="Queue is read-only; original file preserved: "+str(exc)
+
+    @staticmethod
+    def validate(j):
+        if not isinstance(j,dict) or not re.fullmatch(r"[a-f0-9]{32}",j.get("id","")):
+            raise ValueError("Invalid experiment ID")
+        if j["status"] not in ("queued","running","interrupted","completed","cancelled","failed","budget_exhausted"):
+            raise ValueError("Invalid experiment status")
+        if not isinstance(j["name"],str) or len(j["name"])>200:
+            raise ValueError("Invalid experiment name")
+        for key in ("updates","eval_steps"):
+            if type(j[key]) is not int or not 1<=j[key]<=10**9:
+                raise ValueError("Invalid experiment budget")
+        if type(j["eval_seed"]) is not int or not 0<=j["eval_seed"]<2**32:
+            raise ValueError("Invalid evaluation seed")
+        settings=j["settings"]
+        allowed={"config","device","checkpoint","seed","inference_options","training_options",
+                 "history_path","demonstration_paths","checkpoint_keep","checkpoint_interval","autonomy_options","replay_options"}
+        if not isinstance(settings,dict) or set(settings)-allowed or not isinstance(settings.get("config"),dict):
+            raise ValueError("Unexpected experiment settings (external factories/resume are not supported)")
+        if "frozen_configs" in j:
+            frozen=j["frozen_configs"]
+            if not isinstance(frozen,dict) or set(frozen)-{"reward_config","character_profile"} or not all(isinstance(v,dict) for v in frozen.values()):
+                raise ValueError("Invalid frozen configuration")
+
+    def writable(self):
+        if self.error:raise RuntimeError(self.error)
 
     def save(self):
+        self.writable()
         self.root.mkdir(parents=True,exist_ok=True)
+        require_plain(self.root)
         atomic_json(self.path,self.jobs)
 
     def add(self,name,settings,updates,eval_steps=256,eval_seed=987654):
@@ -29,16 +73,27 @@ class ExperimentQueue:
             raise ValueError("Invalid evaluation seed")
         job=dict(id=uuid.uuid4().hex,name=str(name)[:200],settings=deepcopy(settings),
                  updates=updates,eval_steps=eval_steps,eval_seed=eval_seed,status="queued",created=time.time())
+        self.writable()
+        self.validate(job)
+        job["frozen_configs"]={k:read_json(settings["config"][k]) for k in ("reward_config","character_profile")
+                               if k in settings["config"]}
+        self.validate(job)
         self.jobs.append(job)
-        self.save()
+        try:self.save()
+        except BaseException:
+            self.jobs.pop();raise
         return job
 
     def remove(self,ids):
         ids=set(ids)
         if any(j["id"] in ids and j["status"]=="running" for j in self.jobs):
             raise ValueError("Running job")
+        self.writable()
+        old=self.jobs
         self.jobs=[j for j in self.jobs if j["id"] not in ids]
-        self.save()
+        try:self.save()
+        except BaseException:
+            self.jobs=old;raise
 
     def protected(self):
         return [j["settings"].get("checkpoint") for j in self.jobs if j["status"] in ("queued","running")]
@@ -46,18 +101,28 @@ class ExperimentQueue:
     def run(self,cancel,progress=None,session_factory=None):
         from .agent_session import AgentSession
         from .evaluation import EvaluationConfig,summarize
+        self.writable()
         session_factory=session_factory or AgentSession
         for job in self.jobs:
             if job["status"]!="queued" or cancel.is_set():
                 continue
+            self.validate(job)
             job["status"]="running"
             self.save()
-            s=session_factory()
-            e=None
+            s=e=None
             try:
+                s=session_factory()
                 opts=deepcopy(job["settings"])
                 cfg=opts.pop("config")
                 directory=self.root/job["id"]
+                require_plain(self.root)
+                directory.mkdir(exist_ok=False)
+                for key,value in job.get("frozen_configs",{}).items():
+                    target=directory/(key+".json")
+                    atomic_json(target,value)
+                    cfg[key]=str(target)
+                if opts.get("history_path"):
+                    opts["history_path"]=str(self.root.parent/"training-history.sqlite3")
                 cfg.update(instances_directory=str(directory/"instances"),keep_worlds=False)
                 # Same update budget across variants with equal slots/horizon.
                 auto=dict(opts.pop("autonomy_options",{}))
@@ -67,10 +132,18 @@ class ExperimentQueue:
                 s.start(cfg,**opts)
                 target_steps=job["updates"]*len(s.records)*s.trainer.config.horizon
                 job["target_steps"]=target_steps
+                idle=0
+                next_sample=time.monotonic()+5
                 while s.trainer.updates<job["updates"] and s.total_steps<target_steps:
                     if cancel.is_set():
                         raise InterruptedError("Cancelled")
+                    old=(s.total_steps,s.trainer.updates)
                     s.supervised_step()
+                    idle=idle+1 if old==(s.total_steps,s.trainer.updates) else 0
+                    if idle>=32:raise StopRequested("Experiment stalled: no training progress")
+                    if time.monotonic()>=next_sample and hasattr(s,"snapshot"):
+                        s.snapshot()
+                        next_sample=time.monotonic()+5
                     if progress:
                         progress(dict(id=job["id"],name=job["name"],phase="training",updates=s.trainer.updates,
                                       target=job["updates"],steps=s.total_steps))
@@ -99,8 +172,14 @@ class ExperimentQueue:
                         progress(dict(id=job["id"],name=job["name"],phase="evaluation",updates=i+1,target=ec.steps,steps=e.total_steps))
                 job["evaluation"]=summarize(e,job["updates"],ec)
                 job["status"]="completed" if job["actual_updates"]==job["updates"] else "budget_exhausted"
-            except InterruptedError:
-                job["status"]="cancelled"
+            except (InterruptedError,StopRequested) as exc:
+                job["status"]="cancelled" if isinstance(exc,InterruptedError) else "failed"
+                job["error"]=str(exc)
+                if s is not None and getattr(s,"manager",None) is not None:
+                    try:
+                        s.stop()
+                    except Exception as err:
+                        job["checkpoint_error"]=str(err)
             except Exception as exc:
                 job["status"]="failed"
                 job["error"]=str(exc)
@@ -115,6 +194,6 @@ class ExperimentQueue:
                 self.save()
                 if progress:
                     progress(dict(id=job["id"],name=job["name"],phase=job["status"],updates=0,target=1,steps=job.get("steps",0)))
-            if cancel.is_set():
+            if cancel.is_set() or job.get("cleanup_error"):
                 break
         return deepcopy(self.jobs)

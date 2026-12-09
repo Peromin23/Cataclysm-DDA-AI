@@ -112,8 +112,13 @@ def load_npz(path,rules,max_bytes):
                 size=math.prod(shape)*dtype.itemsize
                 if size>max_bytes or stream.tell()+size!=entry.file_size:
                     raise ValueError("Invalid NPY declared size: "+key)
-                raw=stream.read(size+1)
-                if len(raw)!=size:
-                    raise ValueError("Incomplete NPY array")
-                result[key]=np.frombuffer(raw,dtype=dtype).reshape(shape,order="F" if order else "C").copy()
+                array=np.empty(shape,dtype=dtype,order="F" if order else "C")
+                view=memoryview(array.ravel(order="F" if order else "C")).cast("B")
+                offset=0
+                while offset<size:
+                    n=stream.readinto(view[offset:min(size,offset+1024**2)])
+                    if not n:raise ValueError("Incomplete NPY array")
+                    offset+=n
+                if stream.read(1):raise ValueError("Unexpected NPY suffix")
+                result[key]=array
         return result

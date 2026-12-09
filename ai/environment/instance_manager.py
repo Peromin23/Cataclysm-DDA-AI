@@ -395,7 +395,7 @@ class InstanceManager:
                 from .demonstrations import atomic_json
                 atomic_json(Path(slot.directory)/".cdda-ai-stopped.json",dict(format="cdda-ai-owned-world-v1",
                     generation=slot.generation_id,port=slot.port,keep_worlds=self.config["keep_worlds"],ended=time.time()))
-            except OSError:
+            except (OSError,ValueError):
                 pass  # failure to mark leaves the directory protected
 
     def _quarantine(self, slot, reason):
