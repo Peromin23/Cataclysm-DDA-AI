@@ -7,6 +7,7 @@ import tempfile
 import uuid
 
 import numpy as np
+from .frame_archive import write_delta_npz,decode_delta_frames
 
 
 class ReplayRecorder:
@@ -52,7 +53,7 @@ class ReplayRecorder:
         if not info.get("synthetic_terminal"):
             frames.append(obs[-1].copy())
             events.append(dict(step=info["step_id"], observation_after_action=True))
-        meta = dict(format="cdda-replay-v1",slot=slot+1, episode=info["episode_id"],
+        meta = dict(format="cdda-replay-v2",slot=slot+1, episode=info["episode_id"],
                     generation=info["generation_id"], capture_profile=info["capture_profile_id"],
                     tags=tags, events=events)
         self.directory.mkdir(parents=True,exist_ok=True)
@@ -60,7 +61,7 @@ class ReplayRecorder:
         fd,tmp=tempfile.mkstemp(prefix=".replay-",suffix=".tmp",dir=self.directory)
         try:
             with os.fdopen(fd,"wb") as stream:
-                np.savez_compressed(stream, frames=np.stack(frames), metadata=np.asarray(json.dumps(meta,ensure_ascii=False)))
+                write_delta_npz(stream, frames, metadata=np.asarray(json.dumps(meta,ensure_ascii=False)))
             os.replace(tmp,path)
         finally:
             if os.path.exists(tmp):
@@ -80,8 +81,10 @@ def load_replay(path):
                   257*3*480*640+3*1024**2)
     metadata=json.loads(str(data["metadata"].item()))
     frames=data["frames"]
-    if (metadata.get("format")!="cdda-replay-v1" or frames.dtype!=np.uint8
+    if (metadata.get("format") not in ("cdda-replay-v1","cdda-replay-v2") or frames.dtype!=np.uint8
             or frames.ndim!=4 or frames.shape[1]!=3 or not 1<=len(frames)<=257
             or len(metadata["events"])!=len(frames)):
         raise ValueError("Invalid replay")
+    if metadata["format"]=="cdda-replay-v2":
+        decode_delta_frames(frames)
     return frames,metadata
