@@ -19,6 +19,8 @@ import psutil
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/"ai"))
 from environment.agent_session import AgentSession
+from environment.autonomy import StopRequested
+from environment.safe_io import atomic_json
 
 
 def stats(xs):
@@ -93,6 +95,9 @@ def main():
     p.add_argument("--checkpoint",type=Path)
     p.add_argument("--inference-only",action="store_true")
     p.add_argument("--frames",type=int,default=10,help="max changed frame pairs")
+    p.add_argument('--stop-file',type=Path)
+    p.add_argument('--progress-file',type=Path)
+    p.add_argument('--base-port',type=int,default=15001)
     args=p.parse_args()
     if not 1<=args.slots<=16 or not 1<=args.transitions<=100000 or args.transitions%args.slots or not 1<=args.epochs<=8 or not 0<=args.frames<=20:
         p.error("Use positive limits and transitions divisible by slots")
@@ -103,7 +108,7 @@ def main():
     output.mkdir(parents=True,exist_ok=False)
     root=Path(tempfile.mkdtemp(prefix="pf-",dir=os.environ.get("RUNNER_TEMP")))
     cfg=json.loads((ROOT/"ai/config/environment.json").read_text(encoding="utf-8"))
-    cfg.update(executable=str(args.exe.resolve(strict=True)),instances_directory=str(root/"games"),
+    cfg.update(executable=str(args.exe.resolve(strict=True)),instances_directory=str(root/"games"),base_port=args.base_port,
                instance_count=args.slots,seed_mode="sequence",seed=12345,
                keep_worlds=False,offscreen=True,fixed_layout=True,frame_source="ascii",
                restart_on_crash=False)
@@ -117,6 +122,19 @@ def main():
     stages={k:[] for k in ("batch_ms","inference_ms","game_ms","capture_ms","client_ms","fifo_ms","engine_ms","ui_ms")}
     pairs=[]; changes=0; serial=0
     session=AgentSession()
+    class StopFile:
+        def is_set(self):
+            return args.stop_file is not None and args.stop_file.exists()
+    stop=StopFile()
+    last_progress=0.
+    def progress(event):
+        nonlocal last_progress
+        now=time.monotonic()
+        if args.progress_file and (now-last_progress>=.3 or event['phase'] in ('model','worlds','ready','closing')):
+            atomic_json(args.progress_file,dict(event,transitions=session.total_steps,target=args.transitions))
+            last_progress=now
+    # The matched baseline still accepts the original CLI and session API.
+    controls=dict(progress=progress,stop_event=stop) if args.stop_file or args.progress_file else {}
     sampler=ResourceSampler()
     try:
         start=time.perf_counter()
@@ -127,7 +145,7 @@ def main():
                                             minibatch=16,microbatch=4,sequence_length=16),
                       replay_options=dict(enabled=False),evaluation_options=dict(interval=0),
                       checkpoint_directory=root/"checkpoints",
-                      autonomy_options=dict(enabled=False,min_ram_mib=512))
+                      autonomy_options=dict(enabled=False,min_ram_mib=512),**controls)
         report["startup_seconds"]=time.perf_counter()-start
         if session.model.device.type=="cuda":
             torch.cuda.reset_peak_memory_stats(session.model.device)
@@ -135,6 +153,7 @@ def main():
         capture_seconds=0.
         with sampler:
             while session.total_steps<args.transitions:
+                if stop.is_set():raise StopRequested('Benchmark cancelled')
                 before=[obs[-1] for obs in session.observations]
                 t=time.perf_counter()
                 rows=session.step()
@@ -165,6 +184,7 @@ def main():
                             else:
                                 heapq.heapreplace(pairs,item)
                 capture_seconds+=time.perf_counter()-t
+                progress(dict(phase='rollout'))
         if session.model.device.type=="cuda":
             torch.cuda.synchronize(session.model.device)
             report["peak_vram_bytes"]=torch.cuda.max_memory_allocated(session.model.device)
@@ -182,6 +202,8 @@ def main():
         if not args.inference_only:
             if session.trainer.updates!=1 or session.trainer.trained_steps!=args.transitions:
                 raise RuntimeError("Expected one complete PPO update")
+    except StopRequested as exc:
+        report.update(status='cancelled',error=str(exc),transitions=session.total_steps)
     except Exception as exc:
         report.update(status="failed",error=str(exc),traceback=traceback.format_exc(),last_attempt=session.last_attempt)
         raise
