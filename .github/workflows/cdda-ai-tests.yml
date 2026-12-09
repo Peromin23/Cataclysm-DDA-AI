@@ -35,6 +35,7 @@ jobs:
         run: |
           python -m compileall -q ai
           python -m unittest discover -s ai/tests -p 'test_*.py' -v
+          python -m unittest discover -s ai/installer -p 'test_*.py' -v
       - name: Studio UI construction smoke (Linux)
         run: |
           export CDDA_AI_DATA_DIR="$(mktemp -d)"
