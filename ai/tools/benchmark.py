@@ -251,7 +251,7 @@ def trial(args, cfg, directory, label, reference=None, stop=None):
                     break
                 t = time.perf_counter()
                 if model:
-                    actions, values, log_probs = model.select(batch)
+                    actions, values, log_probs = model.select(batch, infos)
                     model_ms = (time.perf_counter()-t)*1000
                     inference.append(model_ms)
                 else:
