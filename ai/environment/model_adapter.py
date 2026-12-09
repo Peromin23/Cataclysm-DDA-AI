@@ -32,6 +32,10 @@ class ModelAdapter:
             self.model.load_state_dict(payload, strict=True)
         self.model.eval()
         self.action_count = action_count
+        self.recurrent = all(callable(getattr(self.model, k, None)) for k in
+                             ("initial_hidden", "recurrent_features", "encode_frames"))
+        self._memory = {}
+        self._revision = 0
         self.configure(cache=cache, deduplicate=deduplicate, precision=precision, max_frames=max_frames)
 
     def configure(self, *, cache=False, deduplicate=False, precision="fp32", max_frames=0):
@@ -52,7 +56,85 @@ class ModelAdapter:
 
     def clear_cache(self):
         self._windows = {}
+        self._frame_cache = {}
+        self._revision += 1
         self.encoded_frames = 0
+
+    def reset_memory(self):
+        self._memory.clear()
+        self.clear_cache()
+
+    @staticmethod
+    def _identity(info):
+        return tuple(info[k] for k in ("instance_id", "generation_id", "episode_id", "capture_profile_id"))
+
+    def transition_memory(self, info):
+        entry = self._memory[self._identity(info)]
+        if entry["step"] != info["step_id"]:
+            raise ValueError("Recurrent action identity mismatch")
+        return tuple(h[:, 0].float().cpu().numpy().copy() for h in (entry["before"], entry["after"]))
+
+    def _predict_recurrent(self, pixels, infos):
+        torch = self.torch
+        keys = [self._identity(info) for info in infos] if infos is not None else list(range(len(pixels)))
+        if len(set(keys)) != len(keys):
+            raise ValueError("Duplicate recurrent slot identity")
+        prior = self._memory if infos is not None else {}
+        next_memory, logits, values = {}, [None]*len(keys), [None]*len(keys)
+        pending, inputs, hidden, frame_ids, unique, features = [], [], [], [], {}, []
+        for i,key in enumerate(keys):
+            step = infos[i]["step_id"] if infos is not None else 0
+            old = prior.get(key)
+            rgb = pixels[i,-1]
+            raw = rgb.tobytes()
+            if old is not None and step == old["step"]:
+                if raw != old["raw"]:
+                    raise ValueError("Changed pixels for the same recurrent step")
+                if old["revision"] == self._revision:
+                    next_memory[key] = old
+                    logits[i], values[i] = old["logits"], old["value"]
+                    continue
+                h = old["before"]
+            elif old is not None and step == old["step"]+1:
+                h = old["after"]
+            else:
+                h = self.model.initial_hidden(1)
+            cached = self._frame_cache.get(key) if self.cache and infos is not None else None
+            if cached is not None and cached[0] == raw:
+                z, index = cached[1], None
+            else:
+                z = None
+                index = unique.get(raw) if self.deduplicate else None
+                if index is None:
+                    index = len(inputs)
+                    inputs.append(rgb)
+                    if self.deduplicate:
+                        unique[raw] = index
+            pending.append((i,key,step,raw))
+            hidden.append(h)
+            frame_ids.append(index)
+            features.append(z)
+        if pending:
+            encoded = self._encode(inputs) if inputs else None
+            z = torch.stack([encoded[j] if j is not None else f for j,f in zip(frame_ids,features)])
+            out,val,after = self.model.recurrent_features(z.unsqueeze(1),torch.cat(hidden,dim=1))
+            for j,(i,key,step,raw) in enumerate(pending):
+                logits[i],values[i] = out[j,0],val[j,0]
+                next_memory[key] = dict(step=step,raw=raw,before=hidden[j].clone(),
+                                        after=after[:,j:j+1].clone(),logits=logits[i],value=values[i],
+                                        revision=self._revision)
+                if self.cache and infos is not None:
+                    self._frame_cache[key]=(raw,z[j].clone())
+        logits,values=torch.stack(logits).float(),torch.stack(values).float()
+        if logits.shape != (len(keys),self.action_count) or values.shape not in ((len(keys),),(len(keys),1)):
+            raise ValueError("Unexpected recurrent output shape")
+        if not torch.isfinite(logits).all() or not torch.isfinite(values).all() or any(
+                not torch.isfinite(e["after"]).all() for e in next_memory.values()):
+            raise ValueError("Nonfinite recurrent model output")
+        if infos is not None:
+            self._memory=next_memory
+            self._frame_cache={k:v for k,v in self._frame_cache.items() if k in next_memory}
+        return logits,values
 
     def _encode(self, frames):
         torch = self.torch
@@ -73,6 +155,8 @@ class ModelAdapter:
         with torch.inference_mode(), torch.autocast(device_type=self.device.type,
                 dtype=torch.bfloat16 if self.precision == "bf16" else torch.float16,
                 enabled=self.precision != "fp32"):
+            if self.recurrent:
+                return self._predict_recurrent(pixels, infos)
             if not (self.cache or self.deduplicate or self.max_frames):
                 logits, value = self.model(torch.from_numpy(pixels).to(self.device, dtype=torch.float32).div_(255))
                 self.encoded_frames += len(pixels)*10
