@@ -5,6 +5,7 @@ import time
 import zlib
 
 import numpy as np
+from .frame_buffer import retain_frame
 
 
 @dataclass(frozen=True)
@@ -89,7 +90,7 @@ class RolloutBuffer:
                     self.frame_reuses += 1
                     return i
         i = len(self.frames)
-        self.frames.append(rgb.copy())
+        self.frames.append(retain_frame(rgb))
         if self.deduplicate:
             self._frame_index.setdefault(key, []).append(i)
         return i
