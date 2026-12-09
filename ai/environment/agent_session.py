@@ -21,7 +21,7 @@ from .checkpoint import CheckpointManager, architecture, atomic_torch_save
 from .autonomy import Autonomy, AutonomyConfig, StopRequested
 from .replay import ReplayRecorder
 from .evaluation import EvaluationConfig, summarize, better
-from .history import RunHistory
+from .history import SessionHistory
 from .demonstrations import DemoWriter
 from datetime import datetime
 from dataclasses import asdict
@@ -72,13 +72,7 @@ class AgentSession:
         self.eval_model_options = {}
         self.eval_factory = ""
         self.archived_slot_totals = Counter()
-        self.history_log = None
-        self.history_error = ''
-        self.history_sample_at = 0.
-        self.history_last_steps = -1
-        self.history_resources = {}
-        self.history_ram = None
-        self.history_memory = []
+        self.history = SessionHistory(self._event)
         self.demo_root=None
         self.demo_writer=None
         self.demo_count=0
@@ -99,12 +93,7 @@ class AgentSession:
             raise RuntimeError("Session already started")
         if policy not in ("model", "random", "training", "manual"):
             raise ValueError("Invalid policy")
-        self.history_error = ''
-        self.history_sample_at = 0.
-        self.history_last_steps = -1
-        self.history_resources = {}
-        self.history_ram = None
-        self.history_memory = []
+        self.history.reset()
         self.faults.clear()
         self.events.clear()
         self.action_counts.clear()
@@ -244,7 +233,7 @@ class AgentSession:
                                   resume=str(resume) if resume else None,weights=str(checkpoint) if checkpoint else None,
                                   action_input=self.model_card_metadata["action_input"],
                                   expert_dataset=self.checkpoints.metadata.get("expert_dataset",[]) if self.checkpoints else [])
-                    self.history_log=RunHistory(history_path,policy,metadata,self.total_steps)
+                    self.history.open(history_path,policy,metadata,self.total_steps)
                     self._history_sample(force=True)
                 except Exception as exc:
                     self._history_fail(exc)
@@ -253,53 +242,39 @@ class AgentSession:
             self.close()
             raise
 
-    def _history_fail(self,exc):
-        self.history_error=str(exc)
-        self._event("История SQLite отключена: "+str(exc))
-        history,self.history_log=self.history_log,None
-        if history is not None:
-            try:
-                history.close("logging_error")
-            except Exception:
-                pass
+    @property
+    def history_log(self):
+        return self.history.log
 
-    def _history_call(self,name,*args):
-        if self.history_log is not None:
-            try:
-                getattr(self.history_log,name)(*args)
-            except Exception as exc:
-                self._history_fail(exc)
+    @property
+    def history_error(self):
+        return self.history.error
 
-    def _history_sample(self,force=False,resources=None,ram=None,memory=None):
-        if self.history_log is None:
-            return
-        if resources is not None:
-            self.history_resources=resources
-        if ram is not None:
-            self.history_ram=ram
-        if memory is not None:
-            self.history_memory=memory
-        now=time.monotonic()
-        if not force and (now-self.history_sample_at<5 or self.total_steps==self.history_last_steps):
-            return
-        try:
-            totals={k:sum(r[k] for r in self.records)+self.archived_slot_totals[k]
-                    for k in ("episodes","crashes","total_reward")}
-            data=dict(elapsed=now-self.started,game_seconds=self.game_seconds,no_time_steps=self.no_time_steps,
-                      actions=dict((self.actions[i]["name"],n) for i,n in self.action_counts.items()),
-                      rewards=dict(self.reward_totals),totals=totals,resources=self.history_resources,game_ram_mib=self.history_ram,
-                      inference_ms=self.inference_ms,game_ms=self.game_ms,
-                      steps_per_second=(self.total_steps-self.history_last_steps)/(now-self.history_sample_at)
-                          if self.history_last_steps>=0 and self.total_steps>self.history_last_steps and now>self.history_sample_at else None,
-                      training=None if self.trainer is None else self.trainer.status(),
-                      memory=self.history_memory,
-                      needs=[dict(slot=i+1,step=info['step_id'],values=info.get('needs',{}))
-                             for i,info in enumerate(self.infos) if info and info.get('needs')])
-            self._history_call("sample",self.total_steps,data)
-            self.history_sample_at=now
-            self.history_last_steps=self.total_steps
-        except Exception as exc:
-            self._history_fail(exc)
+    @property
+    def history_sample_at(self):
+        return self.history.sample_at
+
+    def _history_fail(self, exc):
+        self.history.fail(exc)
+
+    def _history_call(self, name, *args):
+        self.history.call(name, *args)
+
+    def _history_data(self, now, rate, resources, ram, memory):
+        totals={k:sum(r[k] for r in self.records)+self.archived_slot_totals[k]
+                for k in ("episodes","crashes","total_reward")}
+        return dict(elapsed=now-self.started,game_seconds=self.game_seconds,no_time_steps=self.no_time_steps,
+                    actions=dict((self.actions[i]["name"],n) for i,n in self.action_counts.items()),
+                    rewards=dict(self.reward_totals),totals=totals,resources=resources,game_ram_mib=ram,
+                    inference_ms=self.inference_ms,game_ms=self.game_ms,steps_per_second=rate,
+                    training=None if self.trainer is None else self.trainer.status(),
+                    memory=memory,
+                    needs=[dict(slot=i+1,step=info['step_id'],values=info.get('needs',{}))
+                           for i,info in enumerate(self.infos) if info and info.get('needs')])
+
+    def _history_sample(self, force=False, resources=None, ram=None, memory=None):
+        self.history.sample(self.total_steps,self._history_data,force=force,
+                            resources=resources,ram=ram,memory=memory)
 
     def _checkpoint_statistics(self):
         return dict(total_steps=self.total_steps, no_time_steps=self.no_time_steps,
@@ -838,12 +813,7 @@ class AgentSession:
         self._finish_demo("stopped")
         self.demo_root=None
         self._history_sample(force=True)
-        history,self.history_log=self.history_log,None
-        if history is not None:
-            try:
-                history.close('failed' if self.trainer is not None and self.trainer.failed else 'stopped')
-            except Exception as exc:
-                self._history_fail(exc)
+        self.history.close('failed' if self.trainer is not None and self.trainer.failed else 'stopped')
         m, self.manager = self.manager, None
         try:
             try:
