@@ -144,7 +144,7 @@ def main():
         w = ttk.Combobox(model_tab,textvariable=var,values=choices,state="readonly") if choices else ttk.Entry(model_tab,textvariable=var)
         w.grid(row=i,column=1,sticky="w")
         settings_widgets.append((w,"readonly" if choices else "normal"))
-    for i,(key,label,default) in enumerate((("cache","Кэш признаков CNN",True),
+    for i,(key,label,default) in enumerate((("cache","Кэш признаков неизменного кадра CNN",True),
         ("deduplicate","Повторное использование одинаковых RGB кадров",True),
         ("mlp","Раздельные MLP-головы Actor/Critic",False)),start=4):
         var = tk.BooleanVar(value=default)
@@ -152,7 +152,7 @@ def main():
         w = ttk.Checkbutton(model_tab,text=label,variable=var)
         w.grid(row=i,column=0,columnspan=2,sticky="w",pady=4)
         settings_widgets.append((w,"normal"))
-    ttk.Label(model_tab,text="Изменение сетки, GRU или голов требует совместимых весов. FIFO: 10 кадров.\nНастройки применяются при запуске.").grid(row=7,column=0,columnspan=2,sticky="w",pady=10)
+    ttk.Label(model_tab,text="Изменение сетки, GRU или голов требует совместимых весов. Stateful GRU: память на весь эпизод. FIFO: 10 кадров для просмотра.\nНастройки применяются при запуске.").grid(row=7,column=0,columnspan=2,sticky="w",pady=10)
     train_tab = ttk.Frame(tabs, padding=12)
     tabs.add(train_tab, text="Обучение PPO")
     ppo_vars = {}
