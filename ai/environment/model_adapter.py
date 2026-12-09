@@ -144,6 +144,17 @@ class ModelAdapter:
             return entry[which][1][:,0].float().cpu().numpy().copy() if enabled else None
         return copy("before",before),copy("after",after)
 
+    def transition_bank_deferred(self, info, *, before, after, truncated):
+        """Keep the live tail on device; copy only segment starts/truncations."""
+        entry=self._memory[self._identity(info)]
+        if entry["step"]!=info["step_id"] or not self.bank_enabled:
+            raise ValueError("Bank snapshot identity mismatch")
+        start=entry["before"][1][:,0].float().cpu().numpy().copy() if before else None
+        tail=entry["after"][1][:,0].detach() if after else None
+        if tail is not None and truncated:
+            tail=tail.float().cpu().numpy().copy()
+        return start,tail
+
     def memory_diagnostics(self,info,*,include_cells=False):
         if not self.bank_enabled:
             return None
