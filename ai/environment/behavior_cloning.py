@@ -240,5 +240,9 @@ def train(paths,output,*,config=None,device="auto",checkpoint=None,model_options
     # No optimizer or fake PPO log probabilities. Export normal state_dict for Studio.
     atomic_torch_save(torch,best_state,output)
     atomic_json(report_path,report)
+    from .library import write_model_card
+    write_model_card(output,dict(factory=factory,architecture=report["architecture"],manifest_hash=digest,
+                                capture_profiles=[report["capture_profile"]]),kind="BC weights",
+                     parent=report.get("initialized_from"),steps=report["train_steps"],epoch=report["selected_epoch"])
     resume_path.unlink(missing_ok=True)
     return report

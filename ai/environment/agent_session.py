@@ -117,6 +117,8 @@ class AgentSession:
         self.inference_ms = self.game_ms = 0.0
         self.rng = np.random.default_rng(seed)
         self.policy = policy
+        self.model_card_metadata=dict(factory=factory,architecture=architecture(factory,(inference_options or {}).get("model_options")),manifest_hash=load_manifest()[2],observation_shape=list(SHAPE))
+        self.initialized_from=str(resume or checkpoint) if resume or checkpoint else None
         self.expert_paths=list(demonstration_paths or [])
         self.demo_root=None
         self.demo_writer=None
@@ -185,6 +187,7 @@ class AgentSession:
                 raise ValueError("Invalid initial batch")
             for i in range(n):
                 self._initial(i, batch[i], infos[i])
+            self.model_card_metadata["capture_profiles"]=sorted(set(x["capture_profile_id"] for x in self.infos))
             if self.trainer is not None:
                 options = inference_options or {}
                 metadata = dict(factory=factory, architecture=architecture(factory, options.get("model_options")),
@@ -318,6 +321,10 @@ class AgentSession:
         if self.model is None or (self.trainer is not None and self.trainer.failed):
             raise RuntimeError("No consistent model to export")
         saved = atomic_torch_save(self.model.torch,self.model.model.state_dict(),path)
+        from .library import write_model_card
+        write_model_card(saved,self.model_card_metadata,kind="PPO weights" if self.trainer else "Weights",
+                         parent=self.initialized_from,steps=self.trainer.trained_steps if self.trainer else self.total_steps,
+                         updates=self.trainer.updates if self.trainer else 0)
         self._event("Веса: "+saved)
         return saved
 
