@@ -17,7 +17,7 @@ from .frame_buffer import SHAPE
 from .instance_manager import InstanceManager, InstanceLost, ROOT
 from .model_adapter import ModelAdapter
 from .ppo import PPOConfig, PPOTrainer
-from .checkpoint import CheckpointManager
+from .checkpoint import CheckpointManager, architecture, atomic_torch_save
 from .autonomy import Autonomy, AutonomyConfig, StopRequested
 from .replay import ReplayRecorder
 from .evaluation import EvaluationConfig, summarize, better
@@ -68,6 +68,7 @@ class AgentSession:
         self.deterministic_actions = False
         self.eval_model_options = {}
         self.eval_factory = ""
+        self.archived_slot_totals = Counter()
 
     def _event(self, message):
         self.events.append(f"{time.strftime('%H:%M:%S')}  {message}")
@@ -99,6 +100,7 @@ class AgentSession:
         self.recorder = None
         self.evaluation = None
         self.eval_history.clear()
+        self.archived_slot_totals.clear()
         self.best_eval = None
         self.last_evaluated = 0
         self.eval_batches = 0
@@ -149,7 +151,7 @@ class AgentSession:
                 self._initial(i, batch[i], infos[i])
             if self.trainer is not None:
                 options = inference_options or {}
-                metadata = dict(factory=factory, architecture=options.get("model_options", {}),
+                metadata = dict(factory=factory, architecture=architecture(factory, options.get("model_options")),
                                 precision=self.model.precision, device_type=self.model.device.type,
                                 manifest_hash=load_manifest()[2], observation_shape=list(SHAPE),
                                 capture_profiles=sorted(set(x["capture_profile_id"] for x in self.infos)),
@@ -158,8 +160,9 @@ class AgentSession:
                 run_dir = base / (datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8])
                 self.checkpoints = CheckpointManager(run_dir, metadata, checkpoint_keep)
                 if resume:
-                    statistics = self.checkpoints.restore(resume, self.trainer, self.rng)
+                    statistics = self.checkpoints.restore(resume, self.trainer, self.rng, portable=True)
                     self._restore_statistics(statistics)
+                    self._event("Resume: устройство/точность/слоты и PPO могут отличаться; новый rollout")
                     self._event(f"Checkpoint восстановлен: PPO #{self.trainer.updates}")
             if self.trainer is not None:
                 self.autonomy = Autonomy(AutonomyConfig(**(autonomy_options or {})),
@@ -181,12 +184,12 @@ class AgentSession:
                     game_seconds=self.game_seconds, action_counts=dict(self.action_counts),
                     reward_totals=dict(self.reward_totals), episode_history=list(self.episode_history),
                     eval_history=list(self.eval_history), best_eval=self.best_eval, last_evaluated=self.last_evaluated,
+                    archived_slot_totals=dict(self.archived_slot_totals),
                     records=[{k:r[k] for k in ("steps","episodes","crashes","total_reward")}
                              for r in self.records])
 
     def _restore_statistics(self, statistics):
-        if len(statistics["records"]) != len(self.records):
-            raise ValueError("Checkpoint slot count mismatch")
+        self.archived_slot_totals.update(statistics.get("archived_slot_totals",{}))
         self.total_steps = int(statistics["total_steps"])
         self.no_time_steps = int(statistics["no_time_steps"])
         self.game_seconds = float(statistics["game_seconds"])
@@ -196,8 +199,23 @@ class AgentSession:
         self.eval_history.extend(statistics.get("eval_history",[]))
         self.best_eval = statistics.get("best_eval")
         self.last_evaluated = statistics.get("last_evaluated",0)
-        for record, saved in zip(self.records, statistics["records"]):
-            record.update({k:saved[k] for k in ("steps","episodes","crashes","total_reward")})
+        if self.best_eval and not Path(self.best_eval.get("checkpoint","")).is_file():
+            self.best_eval = None
+        keys = ("steps","episodes","crashes","total_reward")
+        if len(statistics["records"]) == len(self.records):
+            for record, saved in zip(self.records, statistics["records"]):
+                record.update({k:saved[k] for k in keys})
+        else:
+            for saved in statistics["records"]:
+                self.archived_slot_totals.update({k:saved[k] for k in keys})
+            self._event("Число слотов изменилось; старые послотовые итоги архивированы")
+
+    def export_weights(self,path):
+        if self.model is None or (self.trainer is not None and self.trainer.failed):
+            raise RuntimeError("No consistent model to export")
+        saved = atomic_torch_save(self.model.torch,self.model.model.state_dict(),path)
+        self._event("Веса: "+saved)
+        return saved
 
     def save_checkpoint(self, path=None):
         if self.checkpoints is None or self.trainer is None:
@@ -226,7 +244,7 @@ class AgentSession:
         if self.model.device.type == "cuda":
             self.model.torch.cuda.empty_cache()
         try:
-            statistics = self.checkpoints.restore(target, self.trainer, self.rng)
+            statistics = self.checkpoints.restore(target, self.trainer, self.rng, portable=True)
             self.last_evaluated = statistics.get("last_evaluated",0)
         except Exception:
             self.trainer.failed = True
@@ -590,7 +608,8 @@ class AgentSession:
                             target=self.eval_config.steps,history=list(self.eval_history),best=self.best_eval),
                         autonomy=None if self.autonomy is None else dict(enabled=self.autonomy.config.enabled,
                             failures=self.autonomy.failures, retries=self.autonomy.config.retries)),
-                    statistics=dict(actions=[(self.actions[i]["name"], n) for i,n in self.action_counts.most_common()],
+                    statistics=dict(archived_slot_totals=dict(self.archived_slot_totals),
+                                    actions=[(self.actions[i]["name"], n) for i,n in self.action_counts.most_common()],
                                     rewards=dict(self.reward_totals), episodes=list(self.episode_history),
                                     no_time_steps=self.no_time_steps, game_seconds=self.game_seconds), **resources)
 

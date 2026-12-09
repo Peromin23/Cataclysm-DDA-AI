@@ -9,7 +9,7 @@ import unittest
 
 import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from environment.checkpoint import CheckpointManager
+from environment.checkpoint import CheckpointManager, architecture, atomic_torch_save
 from environment.ppo import PPOConfig, PPOTrainer
 
 
@@ -55,6 +55,49 @@ class CheckpointTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 CheckpointManager(tmp,{"manifest":"different"}).restore(saved,b,other)
 
+    def test_portable_and_export(self):
+        import torch
+        def trainer(config,slots):
+            model=torch.nn.Linear(2,1)
+            adapter=SimpleNamespace(torch=torch,model=model,device=torch.device("cpu"),
+                                    precision="fp32",clear_cache=lambda:None)
+            return PPOTrainer(adapter,config,slots)
+        with tempfile.TemporaryDirectory() as tmp:
+            old=trainer(PPOConfig(),4)
+            old.model(torch.ones(1,2)).sum().backward()
+            old.optimizer.step()
+            old.updates=2
+            old.trained_steps=2048
+            rng=np.random.default_rng(42)
+            meta=dict(factory="cdda_agent:create_model",architecture={},slots=4,
+                      precision="fp32",device_type="cpu",manifest_hash="test")
+            path=CheckpointManager(tmp,meta).save(old,rng,{})
+            new=trainer(PPOConfig(horizon=32,learning_rate=.001),2)
+            target=dict(meta,architecture={"adaptive_pool_size":[4,4],"gru_hidden_size":256,"mlp_heads":False},slots=2)
+            cm=CheckpointManager(tmp,target)
+            with self.assertRaises(ValueError):
+                cm.restore(path,new,rng)
+            cm.restore(path,new,rng,portable=True)
+            self.assertEqual(new.updates,2)
+            self.assertEqual(new.trained_steps,2048)
+            self.assertEqual(new.optimizer.param_groups[0]["lr"],.001)
+            for x,y in zip(old.model.parameters(),new.model.parameters()):
+                torch.testing.assert_close(x,y)
+                torch.testing.assert_close(old.optimizer.state[x]["exp_avg"],new.optimizer.state[y]["exp_avg"])
+            with self.assertRaises(ValueError):
+                CheckpointManager(tmp,dict(target,manifest_hash="changed")).restore(path,new,rng,portable=True)
+            export=atomic_torch_save(torch,new.model.state_dict(),Path(tmp)/"weights.pt")
+            self.assertEqual(set(torch.load(export,weights_only=True)),set(new.model.state_dict()))
+            # CPU CI verifies portability metadata; a real CUDA round-trip is optional.
+            if torch.cuda.is_available():
+                device=torch.device("cuda")
+                model=torch.nn.Linear(2,1).to(device)
+                adapter=SimpleNamespace(torch=torch,model=model,device=device,precision="fp16",clear_cache=lambda:None)
+                gpu=PPOTrainer(adapter,PPOConfig(),2)
+                CheckpointManager(tmp,dict(target,device_type="cuda",precision="fp16")).restore(path,gpu,rng,portable=True)
+                gpu.optimizer.zero_grad()
+                gpu.model(torch.ones(1,2,device=device)).sum().backward()
+                gpu.optimizer.step()
 
 if __name__=="__main__":
     unittest.main()

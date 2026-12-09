@@ -2,6 +2,10 @@
 import importlib
 import numpy as np
 
+from .checkpoint import FORMAT, architecture
+from .env import load_manifest
+from .frame_buffer import SHAPE
+
 
 class ModelAdapter:
     def __init__(self, factory, action_count, device="auto", checkpoint=None, seed=123, *, cache=False, deduplicate=False, precision="fp32", max_frames=0, model_options=None):
@@ -14,8 +18,18 @@ class ModelAdapter:
             raise ValueError("Model factory must be module:function")
         self.model = getattr(importlib.import_module(module), name)(action_count, **(model_options or {})).to(self.device)
         if checkpoint:
-            # Load only a weights state_dict; do not unpickle arbitrary objects.
-            self.model.load_state_dict(torch.load(checkpoint, map_location=self.device, weights_only=True))
+            # Full checkpoints can also initialize a fresh policy. Never restore
+            # optimizer/counters through this path; never unpickle executable code.
+            payload = torch.load(checkpoint, map_location="cpu", weights_only=True)
+            if isinstance(payload,dict) and payload.get("format") == FORMAT:
+                meta = payload["metadata"]
+                if (meta.get("factory") != factory
+                        or architecture(factory,meta.get("architecture")) != architecture(factory,model_options)
+                        or meta.get("manifest_hash") != load_manifest()[2]
+                        or meta.get("observation_shape") != list(SHAPE)):
+                    raise ValueError("Checkpoint weights incompatible with model or action manifest")
+                payload = payload["model"]
+            self.model.load_state_dict(payload, strict=True)
         self.model.eval()
         self.action_count = action_count
         self.configure(cache=cache, deduplicate=deduplicate, precision=precision, max_frames=max_frames)

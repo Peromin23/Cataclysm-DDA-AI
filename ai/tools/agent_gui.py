@@ -102,7 +102,7 @@ def main():
 
     entry("Конфигурация", config, 0, 0, 45, browse_types=[("JSON", "*.json")], callback=read_config)
     entry("EXE игры", exe, 1, 0, 45, browse_types=[("Исполняемый файл", "*.exe"), ("Все файлы", "*")])
-    entry("Весá (.pt/.pth)", weights, 2, 0, 45, browse_types=[("PyTorch", "*.pt *.pth"), ("Все файлы", "*")])
+    entry("Веса / checkpoint", weights, 2, 0, 45, browse_types=[("PyTorch", "*.pt *.pth"), ("Все файлы", "*")])
     entry("Экземпляров", count, 0, 3)
     entry("Первый порт", port, 1, 3)
     entry("Источник кадров", source, 2, 3, choices=("ascii", "human"))
@@ -206,6 +206,14 @@ def main():
             operate("Откат",session.rollback,path)
     rollback_button=ttk.Button(train_tab,text="Откат к checkpoint…",command=rollback_now,state="disabled")
     rollback_button.grid(row=15,column=2,columnspan=2,sticky="w")
+    def export_now():
+        path=filedialog.asksaveasfilename(defaultextension=".pt",filetypes=[("PyTorch weights","*.pt")])
+        if path:
+            operate("Экспорт весов",session.export_weights,path)
+    export_button=ttk.Button(train_tab,text="Экспорт чистых весов…",command=export_now,state="disabled")
+    export_button.grid(row=16,column=0,columnspan=2,sticky="w")
+    ttk.Label(train_tab,text="Resume: Adam и счётчики сохраняются. Поле весов: новая сессия; Adam и счётчики с нуля.",
+              wraplength=950).grid(row=17,column=0,columnspan=4,sticky="w",pady=4)
     auto_tab=ttk.Frame(tabs,padding=12)
     tabs.add(auto_tab,text="Автономная работа")
     auto_defaults=asdict(AutonomyConfig())
@@ -522,6 +530,7 @@ def main():
         buttons["run"].configure(text="Пауза" if running else "Запустить агента")
         save_button.configure(state="normal" if active and not busy and not stopping and policy.get()=="training" and not ((last_snapshot or {}).get("training") or {}).get("failed") else "disabled")
         rollback_button.configure(state="normal" if active and not busy and not stopping and policy.get()=="training" else "disabled")
+        export_button.configure(state="normal" if active and not busy and not stopping and policy.get()!="random" and not ((last_snapshot or {}).get("training") or {}).get("failed") else "disabled")
 
     def tick():
         nonlocal pending, active, running, stopping, last_sample

@@ -17,6 +17,40 @@ def canonical(value):
     return json.loads(json.dumps(value, sort_keys=True, allow_nan=False))
 
 
+def architecture(factory, options):
+    options = dict(options or {})
+    if factory == "cdda_agent:create_model":
+        options = dict(cnn_feature_size=256, gru_hidden_size=256, gru_num_layers=1,
+                       adaptive_pool_size=(4,4), mlp_heads=False) | options
+    return canonical(options)
+
+
+def compatibility(metadata, portable=False):
+    result = canonical(metadata)
+    if "factory" in result:
+        result["architecture"] = architecture(result["factory"], result.get("architecture"))
+    if portable:
+        for key in ("device_type","precision","slots"):
+            result.pop(key,None)
+    return result
+
+
+def atomic_torch_save(torch, payload, path):
+    path = Path(path).resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".checkpoint-", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            torch.save(payload, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    return str(path)
+
+
 class CheckpointManager:
     def __init__(self, directory, metadata, keep=5):
         if type(keep) is not int or keep < 1:
@@ -55,20 +89,7 @@ class CheckpointManager:
         automatic = path is None
         if automatic:
             path = self.directory / f"update-{trainer.updates:012d}-{uuid.uuid4().hex[:8]}.pt"
-        path = Path(path).resolve()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        # Write and sync in the same directory, then atomic rename. Previous
-        # checkpoints survive a failed save or interruption before replace.
-        fd, tmp = tempfile.mkstemp(prefix=".checkpoint-", suffix=".tmp", dir=path.parent)
-        try:
-            with os.fdopen(fd, "wb") as stream:
-                torch.save(payload, stream)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(tmp, path)
-        finally:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
+        path = Path(atomic_torch_save(torch, payload, path))
         self.last_path = str(path)
         if automatic:
             # Only automatic checkpoint names in this run's dedicated directory.
@@ -79,23 +100,31 @@ class CheckpointManager:
                     stale.unlink()
         return str(path)
 
-    def restore(self, path, trainer, session_rng):
+    def restore(self, path, trainer, session_rng, *, portable=False):
         if trainer.buffer.rows:
             raise RuntimeError("Restore requires an empty rollout")
         torch = trainer.torch
         data = self.read(path, torch)
-        if canonical(data["metadata"]) != self.metadata:
+        if compatibility(data["metadata"],portable) != compatibility(self.metadata,portable):
             raise ValueError("Checkpoint metadata mismatch (model, manifest, capture, rewards or device)")
-        if data["ppo_config"] != asdict(trainer.config):
+        if not portable and data["ppo_config"] != asdict(trainer.config):
             raise ValueError("Checkpoint PPO settings mismatch")
         if any(type(data[k]) is not int or data[k] < 0 for k in ("updates", "trained_steps")):
             raise ValueError("Invalid training counters")
         rng = data["rng"]
-        if trainer.adapter.device.type == "cuda" and len(rng["cuda"]) != torch.cuda.device_count():
+        cuda = trainer.adapter.device.type == "cuda"
+        matching_cuda = cuda and len(rng["cuda"]) == torch.cuda.device_count()
+        if cuda and not matching_cuda and not portable:
             raise ValueError("Checkpoint CUDA RNG device count mismatch")
         trainer.model.load_state_dict(data["model"], strict=True)
         trainer.optimizer.load_state_dict(data["optimizer"])
-        trainer.scaler.load_state_dict(data["scaler"])
+        # PyTorch moves Adam moment tensors to each parameter's device.
+        # The requested learning rate wins over the saved parameter-group LR.
+        if portable:
+            for group in trainer.optimizer.param_groups:
+                group["lr"] = trainer.config.learning_rate
+        if trainer.scaler.is_enabled() and data["scaler"]:
+            trainer.scaler.load_state_dict(data["scaler"])
         trainer.updates, trainer.trained_steps = data["updates"], data["trained_steps"]
         trainer.metrics = dict(data["metrics"])
         trainer.discard()
@@ -105,7 +134,10 @@ class CheckpointManager:
         session_rng.bit_generator.state = rng["session"]
         trainer.rng.bit_generator.state = rng["shuffle"]
         torch.set_rng_state(rng["torch_cpu"])
-        if trainer.adapter.device.type == "cuda":
+        if matching_cuda:
             torch.cuda.set_rng_state_all(rng["cuda"])
+        elif cuda:
+            # There is no CUDA RNG history in a CPU checkpoint; seed a new stream.
+            torch.cuda.manual_seed_all(torch.initial_seed())
         self.last_path = str(Path(path).resolve())
         return data["statistics"]
