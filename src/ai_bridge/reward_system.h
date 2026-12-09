@@ -18,15 +18,15 @@ inline constexpr std::array<const char *, 4> need_names = {
     "health", "hydration", "nutrition", "alertness"
 };
 struct reward_config {
-    std::string version = "reward-v1";
+    std::string version = "reward-v2";
     need_values weights = { .35, .30, .20, .15 };
-    need_values negative = { 3, 3.5, 5, 7 };
+    need_values negative = { 5, 7, 10, 14 };
     need_values change = { 0, .02, .02, .01 };
     reward_curve hydration = { { 0, 100 }, { 80, 75 }, { 240, 50 }, { 600, 20 }, { 1200, 0 } };
     reward_curve nutrition = { { 0, 0 }, { 25, 20 }, { 50, 50 }, { 80, 75 }, { 100, 100 } };
     reward_curve alertness = { { 0, 100 }, { 191, 75 }, { 383, 50 }, { 575, 20 }, { 1000, 0 } };
-    double state_hour = 1, survival_hour = .5, day_bonus = 25;
-    double damage = -.5, healing = .1, death = -100, practical = 10, theoretical = 5, blocked = -.1;
+    double state_hour = 1, survival_hour = .5, day_bonus = 5;
+    double damage = -.5, healing = .1, death = -100, practical = 2, theoretical = 1, blocked = -.1;
     std::uint64_t idle_grace_steps = 100;
     double idle_penalty = -.001;
     void validate() const {
