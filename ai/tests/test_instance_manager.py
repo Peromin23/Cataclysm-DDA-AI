@@ -148,6 +148,19 @@ class ManagerTests(unittest.TestCase):
             self.assertEqual(len(m.snapshot()),2)
         self.assertTrue(all(p.poll() is not None for p in self.processes))
 
+    def test_direct_rows_preserve_healthy_slots_after_crash(self):
+        with self.manager() as m:
+            vec = m.vector_env
+            self.assertEqual(set(vec.reset_rows()), {0, 1})
+            rows = vec.step_rows([1, 2])
+            self.assertEqual([rows[i][-1]['step_id'] for i in range(2)], [1, 1])
+            m.slots[0].process.returncode = 9
+            with self.assertRaises(VectorError) as caught:
+                vec.step_rows([1, 2])
+            self.assertEqual(set(caught.exception.errors), {0})
+            self.assertEqual(set(caught.exception.results), {1})
+            self.assertEqual(caught.exception.results[1][-1]['step_id'], 2)
+
     def test_peer_lease_renewed_during_single_slot_reset_and_recovery(self):
         class SlowEnv(FakeEnv):
             def reset(self):
