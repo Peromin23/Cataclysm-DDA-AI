@@ -4,7 +4,7 @@ import numpy as np
 
 from .checkpoint import FORMAT, architecture, load_weights, validate_model_state
 from .env import load_manifest
-from .frame_buffer import SHAPE
+from .frame_buffer import SHAPE, immutable_bytes
 
 
 def _parts(state):
@@ -193,7 +193,7 @@ class ModelAdapter:
             if not -1<=previous<self.action_count or (step==0 and previous!=-1):
                 raise ValueError("Invalid previous action")
             rgb = pixels[i]
-            raw = rgb.tobytes()
+            raw = immutable_bytes(rgb) or rgb.tobytes()
             if old is not None and step == old["step"]:
                 if raw != old["raw"] or previous!=old.get("previous_action",-1):
                     raise ValueError("Changed pixels for the same recurrent step")
@@ -324,11 +324,27 @@ class ModelAdapter:
                 raise ValueError("Model output not finite")
             return logits, value
 
+    def select_latest(self, frames, infos=None, deterministic=False):
+        if not self.recurrent or not frames or any(f.dtype!=np.uint8 or f.shape!=SHAPE[1:] for f in frames):
+            raise ValueError('Expected recurrent RGB frames')
+        if infos is not None and len(infos)!=len(frames):
+            raise ValueError('Observation identity count mismatch')
+        torch=self.torch
+        with torch.inference_mode(), torch.autocast(device_type=self.device.type,
+                dtype=torch.bfloat16 if self.precision=='bf16' else torch.float16,
+                enabled=self.precision!='fp32'):
+            logits,value=self._predict_recurrent(frames,infos)
+            return self._sample(logits,value,deterministic)
+
     def select(self, pixels, infos=None, deterministic=False):
         with self.torch.inference_mode():
             logits, value = self.predict(pixels, infos)
+            return self._sample(logits,value,deterministic)
+
+    def _sample(self, logits, value, deterministic):
+        with self.torch.inference_mode():
             distribution = self.torch.distributions.Categorical(logits=logits)
             actions = logits.argmax(dim=-1) if deterministic else distribution.sample()
-            packed = self.torch.stack((actions.float(), value.reshape(len(pixels)),
+            packed = self.torch.stack((actions.float(), value.reshape(len(logits)),
                                        distribution.log_prob(actions))).cpu().numpy()
             return packed[0].astype(np.int64),packed[1],packed[2]
