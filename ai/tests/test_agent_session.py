@@ -108,6 +108,21 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(set(caught.exception.results),{0})
         self.assertEqual(self.s.total_steps,3)
 
+    def test_run_slice_cancels_at_completed_batch(self):
+        from threading import Event
+        cancel=Event()
+        step=self.s.supervised_step
+        def once():
+            result=step()
+            cancel.set()
+            return result
+        self.s.supervised_step=once
+        self.s.run_slice(cancel,seconds=10)
+        self.assertEqual(self.s.total_steps,2)
+        self.s.run_slice(cancel,seconds=10)
+        self.assertEqual(self.s.total_steps,2)
+        self.assertIsNone(self.s.snapshot(include_frame=False)["rgb"])
+
     def test_persistent_session_history(self):
         from environment.history import list_runs,read_run
         with tempfile.TemporaryDirectory() as tmp:
