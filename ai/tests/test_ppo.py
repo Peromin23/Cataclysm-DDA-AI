@@ -43,6 +43,22 @@ class MathTests(unittest.TestCase):
         self.assertEqual(int(b.frames[2][0,0,0]),2)
         np.testing.assert_array_equal(b.latest_pixels([(2,),(3,)]),expected[:2])
 
+    def test_frame_dedup_collision_and_storage(self):
+        from unittest.mock import patch
+        b=RolloutBuffer(deduplicate=True)
+        x=np.zeros((3,2,2),np.uint8)
+        y=np.ones_like(x)
+        with patch("environment.ppo.zlib.crc32",return_value=0):
+            self.assertEqual(b._frame(x),0)
+            self.assertEqual(b._frame(y),1)
+            self.assertEqual(b._frame(x.copy()),0)
+        self.assertEqual(b.frame_reuses,1)
+        self.assertEqual(len(b.frames),2)
+        x.fill(7)
+        np.testing.assert_array_equal(b.frames[0],0)
+        b.clear()
+        self.assertEqual(b.frame_reuses,0)
+
     def test_config(self):
         for args in (dict(gamma=0),dict(epochs=0),dict(microbatch=17),dict(clip=1)):
             with self.assertRaises(ValueError):
@@ -51,6 +67,35 @@ class MathTests(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec("torch"),"optional torch")
 class OptimizerTests(unittest.TestCase):
+    def test_deduplicated_encoder_gradients(self):
+        import torch
+        from cdda_agent import CDDAAgent
+        class Net(CDDAAgent):
+            @property
+            def deterministic_frame_encoder(self):
+                return self.share
+        model=Net(num_actions=2,cnn_feature_size=4,gru_hidden_size=4)
+        model.cnn=torch.nn.Sequential(torch.nn.Flatten(),torch.nn.Linear(4,4))
+        adapter=SimpleNamespace(torch=torch,model=model,device=torch.device("cpu"),
+                                precision="fp32",clear_cache=lambda:None,recurrent=True)
+        trainer=PPOTrainer(adapter,PPOConfig(horizon=3,epochs=1,minibatch=3,microbatch=2),1)
+        trainer.buffer.frames=[np.full((1,2,2),i,np.uint8) for i in (0,100)]
+        h=np.zeros((1,4),np.float32)
+        windows=[(0,),(1,),(0,)]
+        def run(share):
+            model.share=share
+            model.zero_grad(set_to_none=True)
+            logits,values=trainer._recurrent_forward(windows,h,previous_actions=[-1,0,1])
+            (logits.square().sum()+values.square().sum()).backward()
+            return logits.detach().clone(),values.detach().clone(),[p.grad.detach().clone() for p in model.parameters() if p.grad is not None]
+        old=run(False)
+        new=run(True)
+        torch.testing.assert_close(old[0],new[0])
+        torch.testing.assert_close(old[1],new[1])
+        for a,b in zip(old[2],new[2]):
+            torch.testing.assert_close(a,b,rtol=1e-5,atol=1e-6)
+        self.assertEqual(trainer.training_frame_reuses,1)
+
     def test_recurrent_training_and_bootstrap(self):
         import torch
         from cdda_agent import CDDAAgent
