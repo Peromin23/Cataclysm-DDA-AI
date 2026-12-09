@@ -81,10 +81,11 @@ class TemporalEncoder(nn.Module):
 
     def forward(self, x):
         # [Batch, Sequence, Features] -> [Batch, Hidden].
-        # Начальное состояние GRU нулевое для каждого окна.
-        output, hidden = self.gru(x)
-        last_output = output[:, -1, :]
-        return last_output
+        output, _ = self.sequence(x)
+        return output[:, -1, :]
+
+    def sequence(self, x, hidden=None):
+        return self.gru(x, hidden)
 
 
 class ActorCriticHead(nn.Module):
@@ -133,7 +134,21 @@ class CDDAAgent(nn.Module):
         return self.cnn(frames)
 
     def predict_from_features(self, features):
+        # Offline independent sequence helper, not the live policy.
         return self.actor_critic(self.temporal(features))
+
+    def initial_hidden(self, batch_size):
+        g = self.temporal.gru
+        return g.weight_hh_l0.new_zeros(g.num_layers, batch_size, g.hidden_size)
+
+    def recurrent_features(self, features, hidden=None):
+        output, hidden = self.temporal.sequence(features, hidden)
+        logits, value = self.actor_critic(output)
+        return logits, value, hidden
+
+    def forward_step(self, frame, hidden=None):
+        logits, value, hidden = self.recurrent_features(self.encode_frames(frame).unsqueeze(1), hidden)
+        return logits[:, 0], value[:, 0], hidden
 
     def forward(self, x):
         # [Batch, Sequence, Channels, Height, Width], float RGB in [0, 1].
