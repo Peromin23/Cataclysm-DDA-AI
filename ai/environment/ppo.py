@@ -333,6 +333,7 @@ class PPOTrainer:
             metrics = np.zeros(5, dtype=np.float64)
             samples = 0
             optimizer_steps = 0
+            bank_grad_sum = None
             for _ in range(cfg.epochs):
                 for segments in self._minibatches(rows):
                     batch_size=sum(len(ix) for ix in segments)
@@ -363,6 +364,12 @@ class PPOTrainer:
                             metrics += len(ix)*np.array([actor.item(),critic.item(),entropy.item(),kl.item(),clipfrac.item()])
                             samples += len(ix)
                     self.scaler.unscale_(self.optimizer)
+                    if self.bank_enabled:
+                        # Pre-clipping gradient L2 per optimizer step; aggregate on device.
+                        with torch.no_grad():
+                            norms=[p.grad.detach().float().norm() for p in self.model.memory_bank.parameters() if p.grad is not None]
+                            norm=torch.stack(norms).norm() if norms else torch.zeros((),device=self.adapter.device)
+                            bank_grad_sum=norm if bank_grad_sum is None else bank_grad_sum+norm
                     torch.nn.utils.clip_grad_norm_(self.model.parameters(),cfg.max_grad_norm,error_if_nonfinite=True)
                     self.scaler.step(self.optimizer)
                     self.scaler.update()
@@ -373,6 +380,8 @@ class PPOTrainer:
             self.metrics = dict(zip(names,(metrics/samples).tolist()))
             self.metrics.update(update_seconds=time.monotonic()-started, optimizer_steps=optimizer_steps,
                                 rollout_reward=float(np.mean([r.reward for r in rows])))
+            if bank_grad_sum is not None:
+                self.metrics["bank_grad_norm"]=float((bank_grad_sum/optimizer_steps).item())
         except BaseException:
             # Partial optimizer updates cannot be safely retried using this rollout.
             self.failed = True

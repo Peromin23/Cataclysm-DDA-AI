@@ -118,6 +118,27 @@ class ModelAdapter:
             return entry[which][1][:,0].float().cpu().numpy().copy() if enabled else None
         return copy("before",before),copy("after",after)
 
+    def memory_diagnostics(self,info,*,include_cells=False):
+        if not self.bank_enabled:
+            return None
+        entry=self._memory.get(self._identity(info))
+        if entry is None or entry["step"] not in (info["step_id"],info["step_id"]-1):
+            return None
+        diag=entry.get("diagnostics")
+        if diag is None:
+            return None
+        with self.torch.inference_mode():
+            result=dict(step=entry["step"],slots=int(diag["occupancy"].numel()),
+                        occupied=float(diag["occupancy"].sum().item()),
+                        active=int((diag["occupancy"]>=.05).sum().item()),
+                        read_gate=float(diag["read_gate"].item()),
+                        write_gate=float(diag["write_gate"].item()),
+                        residual_ratio=float((diag["residual_norm"]/diag["hidden_norm"].clamp_min(1e-8)).item()),
+                        effective_read=float(diag["read"].sum().item()))
+            if include_cells:
+                result.update({k:diag[k].float().cpu().tolist() for k in ("occupancy","read","write")})
+            return result
+
     def _predict_recurrent(self, pixels, infos):
         torch = self.torch
         keys = [self._identity(info) for info in infos] if infos is not None else list(range(len(pixels)))
@@ -167,6 +188,10 @@ class ModelAdapter:
                 next_memory[key] = dict(step=step,raw=raw,before=_clone(hidden[j]),
                                         after=_slice(after,j),logits=logits[i],value=values[i],
                                         revision=self._revision)
+                if self.bank_enabled:
+                    diag=self.model.memory_bank.last_diagnostics
+                    if diag is not None:
+                        next_memory[key]["diagnostics"]={k:v[j].clone() for k,v in diag.items()}
                 if self.cache and infos is not None:
                     self._frame_cache[key]=(raw,z[j].clone())
         logits,values=torch.stack(logits).float(),torch.stack(values).float()

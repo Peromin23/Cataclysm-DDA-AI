@@ -15,6 +15,7 @@ class MemoryBank(nn.Module):
         if type(read_heads) is not int or not 1 <= read_heads <= 4:
             raise ValueError("memory read heads must be 1..4")
         self.slots, self.dimension, self.read_heads = slots, dimension, read_heads
+        self.last_diagnostics = None
         self.query = nn.Linear(hidden_size, read_heads * dimension)
         self.read_gate = nn.Linear(hidden_size, read_heads)
         self.fusion = nn.Linear(read_heads * dimension, hidden_size, bias=False)
@@ -45,12 +46,24 @@ class MemoryBank(nn.Module):
             # Empty bank gives exactly zero; low occupancy has proportionally less influence.
             context = torch.bmm(weights, value / mass.clamp_min(1e-4))
             context = context * mass.sum(dim=1).clamp(0,1).unsqueeze(1)
-            context = context * self.read_gate(h).sigmoid().unsqueeze(-1)
-            fused = h + self.fusion(context.flatten(1))
+            read_gate = self.read_gate(h).sigmoid()
+            context = context * read_gate.unsqueeze(-1)
+            residual = self.fusion(context.flatten(1))
+            fused = h + residual
             # Learned address and scalar strength. Vacant cells are modestly favored.
             address = torch.softmax(4.*self.write_address(fused) + 2.*(1.-mass.squeeze(-1)),dim=-1)
-            strength = (address * self.write_gate(fused).sigmoid()).unsqueeze(-1)
+            write_gate = self.write_gate(fused).sigmoid()
+            strength = (address * write_gate).unsqueeze(-1)
             item = torch.cat((self.write_key(fused).tanh(),self.write_value(fused).tanh(),
                               torch.ones_like(fused[:,:1])),dim=-1).unsqueeze(1)
             updated = bank + strength * (item-bank)
+            # Only live inference captures diagnostics; never retain an autograd graph
+            # or synchronize/copy the full bank to the CPU in this path.
+            if torch.is_inference_mode_enabled():
+                effective = weights * read_gate.unsqueeze(-1) * mass.sum(dim=1).clamp(0,1).unsqueeze(1)
+                self.last_diagnostics = dict(
+                    occupancy=updated[:,:,-1].detach(), read=effective.mean(dim=1).detach(),
+                    write=strength.squeeze(-1).detach(), read_gate=read_gate.mean(dim=1).detach(),
+                    write_gate=write_gate[:,0].detach(), residual_norm=residual.norm(dim=-1).detach(),
+                    hidden_norm=h.norm(dim=-1).detach())
             return fused, updated.transpose(0,1).contiguous()
