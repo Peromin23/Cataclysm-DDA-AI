@@ -32,6 +32,12 @@ def forecast(slots,policy,ppo,model,replay,evaluation_slots=0):
         return dict(typical_bytes=slots*(HISTORY+1)*FRAME_BYTES,
                     upper_buffer_bytes=slots*(HISTORY+1)*FRAME_BYTES,slots=slots,evaluation_slots=0)
     config=PPOConfig(**ppo)
+    if int(model['gru_hidden_size']) not in (128,256,512,1024):
+        raise ValueError('Некорректный размер GRU для профиля Studio')
+    if model['memory_enabled'] and (not 1<=int(model['memory_slots'])<=2048 or not 1<=int(model['memory_dimension'])<=512):
+        raise ValueError('Некорректный размер банка памяти')
+    if not 0<=evaluation_slots<=128:
+        raise ValueError('Некорректное число игр оценки')
     gru=SimpleNamespace(num_layers=1,hidden_size=int(model["gru_hidden_size"]))
     bank=SimpleNamespace(slots=int(model["memory_slots"]),dimension=int(model["memory_dimension"])) if model["memory_enabled"] else None
     net=SimpleNamespace(temporal=SimpleNamespace(gru=gru),memory_bank=bank)
