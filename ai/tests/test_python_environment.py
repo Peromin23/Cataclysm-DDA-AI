@@ -155,6 +155,23 @@ class EnvTests(unittest.TestCase):
 
 
 class VectorTests(unittest.TestCase):
+    def test_direct_rows_preserve_slot_snapshots_and_partial_errors(self):
+        with VectorCDDAEnv([(10, 'a'), (20, 'b')], client_factory=FakeClient) as vec:
+            initial = vec.reset_rows()
+            self.assertEqual(set(initial), {0, 1})
+            saved = initial[0][0].copy()
+            rows = vec.step_rows([1, 2])
+            self.assertEqual([rows[i][-1]['step_id'] for i in range(2)], [1, 1])
+            np.testing.assert_array_equal(initial[0][0], saved)
+            self.assertFalse(np.shares_memory(initial[0][0], rows[0][0]))
+            self.assertFalse(np.shares_memory(rows[0][0], rows[1][0]))
+            vec._envs[1]._client.timeout_once = True
+            with self.assertRaises(VectorError) as caught:
+                vec.step_rows([1, 2])
+            self.assertEqual(set(caught.exception.results), {0})
+            self.assertEqual(set(caught.exception.errors), {1})
+            self.assertEqual(caught.exception.results[0][-1]['step_id'], 2)
+
     def test_independent_workers_partial_failure(self):
         with VectorCDDAEnv([(10, "a"), (20, "b")], client_factory=FakeClient) as vec:
             obs, _ = vec.reset()
