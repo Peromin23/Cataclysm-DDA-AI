@@ -89,8 +89,8 @@ def model_files(root):
             side=card_path(p)
             if side.is_file():
                 try:
-                    c=json.loads(side.read_text(encoding="utf-8"))
-                    if c.get("format")==MODEL_FORMAT:
+                    c=read_json(side)
+                    if isinstance(c,dict) and c.get("format")==MODEL_FORMAT:
                         info.update({k:v for k,v in c.items() if k not in ("path","size","modified")})
                 except (OSError,ValueError):
                     pass
@@ -98,19 +98,35 @@ def model_files(root):
     return sorted(result,key=lambda r:r["modified"],reverse=True)
 
 def import_model(source,root):
-    source=Path(source).resolve()
+    source=require_plain(source)
     info=model_info(source)
     target=Path(root)/"models"/(uuid.uuid4().hex[:8]+"-"+source.name)
     target.parent.mkdir(parents=True,exist_ok=True)
-    shutil.copy2(source,target)
-    for suffix in (".model.json",".json"):
-        side=Path(str(source)+suffix)
-        if side.is_file():
-            shutil.copy2(side,Path(str(target)+suffix))
-    return str(target)
+    require_plain(target.parent)
+    if shutil.disk_usage(target.parent).free<source.stat().st_size+2*1024**3:
+        raise OSError("Insufficient disk space for model import")
+    temp=target.with_suffix(target.suffix+".tmp")
+    created=[]
+    try:
+        with source.open("rb") as a,temp.open("xb") as b:
+            shutil.copyfileobj(a,b,1024*1024)
+            b.flush();os.fsync(b.fileno())
+        for suffix in (".model.json",".json"):
+            side=Path(str(source)+suffix)
+            if side.is_file():
+                dest=Path(str(target)+suffix)
+                atomic_json(dest,read_json(side,limit=16*1024**2))
+                created.append(dest)
+        os.replace(temp,target)
+        return str(target)
+    except BaseException:
+        for path in created:path.unlink(missing_ok=True)
+        raise
+    finally:
+        temp.unlink(missing_ok=True)
 
 def annotate_demo(path,title,description,tags):
-    path=Path(path).resolve()
+    path=require_plain(path)
     read_meta(path)
     # Annotation is separate from signed dataset metadata.
     atomic_json(path/"annotation.json",dict(title=str(title)[:200],description=str(description)[:4000],
@@ -135,7 +151,7 @@ def export_demos(paths,output):
     try:
         with zipfile.ZipFile(tmp,"w",compression=zipfile.ZIP_STORED,allowZip64=True) as z:
             for i,path in enumerate(paths):
-                path=Path(path).resolve()
+                path=require_plain(path)
                 m=read_meta(path)
                 if not m["steps"]:
                     raise ValueError("Empty demonstration")
@@ -252,7 +268,7 @@ def delete_model(path,root,protected=()):
             side.unlink()
 
 def stopped_worlds(root):
-    root=Path(root).resolve()
+    root=Path(root).absolute()
     for base in (root/"instances",root/"experiments"):
         for marker in _safe_tree(base):
             if marker.name!=".cdda-ai-stopped.json":
@@ -260,7 +276,7 @@ def stopped_worlds(root):
             p=marker.parent
             try:
                 m=read_json(marker,limit=65536)
-                if (m.get("format")=="cdda-ai-owned-world-v1" and m.get("generation")==p.name and
+                if (isinstance(m,dict) and type(m.get("keep_worlds")) is bool and isinstance(m.get("ended"),(int,float)) and m.get("format")=="cdda-ai-owned-world-v1" and m.get("generation")==p.name and
                     re.fullmatch(r"[a-f0-9]{32}",p.name) and str(m.get("port"))==p.parent.name):
                     yield p,m
             except (OSError,ValueError,TypeError):
@@ -285,7 +301,8 @@ def cleanup_candidates(root,keep=5,replay_days=30,protected=(),world_days=0):
     Keep newest K per run, best.pt, selected/queued weights. No automatic world deletion."""
     if type(keep) is not int or keep<1 or type(replay_days) is not int or replay_days<0 or type(world_days) is not int or world_days<0:
         raise ValueError("Invalid retention")
-    root=Path(root).resolve()
+    root=Path(root).absolute()
+    if root.exists():require_plain(root)
     pinned={Path(p).resolve() for p in protected if p}
     groups={}
     replay=[]
@@ -294,7 +311,7 @@ def cleanup_candidates(root,keep=5,replay_days=30,protected=(),world_days=0):
             continue
         if re.fullmatch(r"update-[0-9]{12}-[0-9a-f]{8}\.pt",p.name):
             groups.setdefault(p.parent,[]).append(p)
-        elif replay_days and p.parent.name=="replays" and p.suffix==".npz" and p.stat().st_mtime<time.time()-86400*replay_days:
+        elif replay_days and p.parent.name=="replays" and re.fullmatch(r"replay-[0-9a-f]{32}\.npz",p.name) and p.stat().st_mtime<time.time()-86400*replay_days:
             replay.append(p)
     result=replay
     for paths in groups.values():

@@ -146,12 +146,14 @@ def read_meta(path):
             type(meta["chunk_size"]) is not int or not 1<=meta["chunk_size"]<=MAX_CHUNK or
             type(meta["steps"]) is not int or not 0<=meta["steps"]<2**63-meta["start_step"] or
             not isinstance(meta["chunks"],list) or not isinstance(meta.get("settings",{}),dict) or
+            type(meta.get("created")) not in (int,float) or not 0<=meta["created"]<=253402300799 or
+            (meta.get("end_reason") is not None and not isinstance(meta["end_reason"],str)) or
             (meta.get("seed") is not None and type(meta["seed"]) is not int)):
 
         raise ValueError("Invalid demonstration metadata")
     total=0
     for i,chunk in enumerate(meta["chunks"]):
-        if (chunk["file"]!=f"chunk-{i:08d}.npz" or type(chunk["count"]) is not int or
+        if (not isinstance(chunk,dict) or chunk["file"]!=f"chunk-{i:08d}.npz" or type(chunk["count"]) is not int or
                 not 1<=chunk["count"]<=meta["chunk_size"] or not (path/chunk["file"]).is_file()):
             raise ValueError("Invalid demonstration chunk index")
         require_plain(path/chunk["file"])

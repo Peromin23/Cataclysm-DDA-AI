@@ -33,7 +33,17 @@ def read_json(path,limit=2*1024**2):
         raise ValueError("JSON file exceeds limit")
     def invalid(value):
         raise ValueError("Nonfinite JSON number")
-    return json.loads(raw,parse_constant=invalid)
+    def finite(value):
+        x=float(value)
+        if not math.isfinite(x):invalid(value)
+        return x
+    def pairs(items):
+        result={}
+        for k,v in items:
+            if k in result:raise ValueError("Duplicate JSON key")
+            result[k]=v
+        return result
+    return json.loads(raw,parse_constant=invalid,parse_float=finite,object_pairs_hook=pairs)
 
 
 def atomic_json(path,data):

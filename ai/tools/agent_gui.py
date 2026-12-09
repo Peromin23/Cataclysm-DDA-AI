@@ -816,6 +816,14 @@ def main():
     except Exception as exc:
         status.set(f"Конфигурация: {exc}")
     if args.ui_check:
+        # Fail CI on callback errors; Tk normally prints and continues.
+        errors=[]
+        root.report_callback_exception=lambda t,v,tb:errors.append(str(v))
+        refresh_buttons()
+        for tab in tabs.tabs():
+            tabs.select(tab)
+            root.update()
+        if errors:raise RuntimeError("GUI smoke: "+"; ".join(errors))
         root.update_idletasks()
         root.update()
         worker.shutdown(wait=True)

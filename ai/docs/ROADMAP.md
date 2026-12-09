@@ -42,3 +42,7 @@
 ## Следующий пакет возможностей (реализовано)
 
 Предыдущее принятое действие подаётся в GRU через embedding 32 + нулевую начальную residual projection в CNN features; один action на шаг, отдельное окно из 10 не нужно. PPO и BC восстанавливают правильный сдвиг; старые веса можно инициализировать, старый полный PPO resume несовместим. В Studio добавлены «Модели», «Ресурсы», «Эксперименты», импорт/экспорт/описание/теги демонстраций и BC resume. Опциональный bc_coef добавляет supervised CE к PPO loss на отдельном expert batch; default 0. Очередь последовательная, бюджет steps = updates × slots × horizon; отдельная детерминированная оценка. Автоочистка выключена, защищает пользовательские веса, best.pt, демонстрации, выбранные и ожидающие веса. Удалять только подтверждённо остановленные миры. Реальные SDL/Windows, CUDA и длительные очереди не проверены. Целые эпизоды агента не записываем (отклонено владельцем). См. AGENT_GUI.md и HUMAN_TRAINING.md.
+
+## Надёжность
+
+Выполнен первичный hardening: exclusive data-root lease, строгая проверка NPZ/JSON, bounded tensor-only load и finite validation, защита от reparse points, preview очистки, validated/frozen experiment queue и bounded stall handling. См. [SAFETY.md](SAFETY.md). Проверить реальный Windows lifecycle, полный игровой прогон и CUDA перед релизом; компонентные тесты не заменяют аудит безопасности.

@@ -55,7 +55,9 @@ def request(url, headers=None):
 
 def get_json(url):
     with request(url) as response:
-        return json.load(response)
+        raw=response.read(16*1024**2+1)
+        if len(raw)>16*1024**2:raise ValueError("Слишком большой JSON ответа")
+        return json.loads(raw)
 
 
 def validate_manifest(m):
@@ -76,7 +78,7 @@ def validate_manifest(m):
                 raise ValueError("Некорректная версия компонента")
             v=re.escape(a["display_version"])
             pattern=rf"https://github\.com/{REPO}/releases/download/{RELEASE_PREFIX}{SEMVER.pattern[:-2]}/CDDA-AI-{key.title()}-v{v}\.zip"
-        if not re.fullmatch(pattern,a["url"]) or type(a["size"]) is not int or a["size"]<1:
+        if not re.fullmatch(pattern,a["url"]) or type(a["size"]) is not int or not 1<=a["size"]<=16*1024**3:
             raise ValueError("Неверный адрес пакета")
     if not PYTHON.fullmatch(m["python"]) or not TORCH.fullmatch(m["torch"]):
         raise ValueError("Неподдерживаемая версия Python/PyTorch")
@@ -146,7 +148,7 @@ def download(url,path,log,expected_hash=None,expected_size=None):
                             break
                         f.write(block)
                         current+=len(block)
-                        if expected_size and current>expected_size:
+                        if current>(expected_size or 2*1024**3):
                             raise IOError("Размер пакета превышен")
                         if time.monotonic()-last>1:
                             log(f"{path.name}: {current/1048576:.1f} / {total/1048576:.1f} МиБ")
@@ -170,12 +172,17 @@ def unpack(archive,dest):
     dest.mkdir(parents=True,exist_ok=False)
     try:
         with zipfile.ZipFile(archive) as z:
+            entries=z.infolist()
+            total=sum(e.file_size for e in entries)
+            if len(entries)>200000 or total>32*1024**3 or total+1024**3>shutil.disk_usage(dest).free:
+                raise ValueError("Превышен лимит распаковки или свободного места")
             seen=set()
-            for item in z.infolist():
+            reserved={"CON","PRN","AUX","NUL","CONIN$","CONOUT$"}|{f"{prefix}{n}" for prefix in ("COM","LPT") for n in range(1,10)}
+            for item in entries:
                 name=item.filename.replace("\\","/")
                 p=PurePosixPath(name)
                 if (p.is_absolute() or ".." in p.parts or not p.parts
-                        or any(":" in x or x.endswith((".", " ")) for x in p.parts)
+                        or any(any(ch in x for ch in '<>:"|?*') or any(ord(ch)<32 for ch in x) or x.endswith((".", " ")) or x.split(".",1)[0].upper() in reserved for x in p.parts)
                         or (item.external_attr>>16)&0o170000==0o120000):
                     raise ValueError("Опасный путь в ZIP: "+name)
                 target=dest.joinpath(*p.parts)
