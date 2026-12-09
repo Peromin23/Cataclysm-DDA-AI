@@ -73,6 +73,7 @@ def release_manifests():
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--head",required=True)
+    p.add_argument("--game-commit",help="Require this previously verified compatible game revision")
     p.add_argument("--installer",required=True,type=Path)
     p.add_argument("--output",required=True,type=Path)
     args=p.parse_args()
@@ -92,7 +93,7 @@ def main():
     tag="ai-v"+release_version
     old=None
     for old_tag,m in manifests:
-        if compatible(m["game"]["version"],args.head):
+        if (not args.game_commit or m["game"]["version"]==args.game_commit) and compatible(m["game"]["version"],args.head):
             old=m["game"];break
     files=[]
     game=old
@@ -108,6 +109,7 @@ def main():
     for a in api("actions/artifacts?per_page=100")["artifacts"]:
         if a["expired"] or not a["name"].startswith("cdda-ai-windows-"):continue
         binary=a["name"].removeprefix("cdda-ai-windows-")
+        if args.game_commit and binary!=args.game_commit:continue
         if not compatible(binary,args.head):continue
         if game and game["version"]==binary:break
         versions=[tuple(map(int,m["game"]["display_version"].split(".")))
@@ -121,8 +123,8 @@ def main():
             path=out/f"CDDA-AI-Game-v{game_version}.zip"
             zip_tree(tree,path)
         game=asset(path,binary,tag,game_version);files.append(path);break
-    if game is None:
-        raise RuntimeError("No compatible binary. Run the existing Windows build workflow, then package again.")
+    if game is None or (args.game_commit and game["version"]!=args.game_commit):
+        raise RuntimeError("No requested compatible binary. Run the existing Windows build workflow, then package again.")
     agent=out/f"CDDA-AI-Agent-v{agent_version}.zip"
     zip_tree(ROOT/"ai",agent,"ai/")
     # Include the exact packaging workflow in the distributed Python source.
