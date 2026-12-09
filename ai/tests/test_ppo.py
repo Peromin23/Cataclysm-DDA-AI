@@ -30,6 +30,19 @@ class MathTests(unittest.TestCase):
         self.assertEqual(len(b.frames),5)
         np.testing.assert_array_equal(b.pixels([b.rows[1].window])[0],y)
         self.assertEqual(b.rows[2].next_window,())
+    def test_latest_pixels_matches_history_without_aliasing(self):
+        b=RolloutBuffer()
+        b.frames=[np.full((3,2,2),i,np.uint8) for i in range(4)]
+        windows=[(0,1,2),(1,2,3),(3,3,3)]
+        expected=b.pixels(windows)[:,-1]
+        actual=b.latest_pixels(windows)
+        np.testing.assert_array_equal(actual,expected)
+        self.assertEqual(actual.dtype,np.uint8)
+        self.assertTrue(actual.flags.c_contiguous)
+        actual[0].fill(99)
+        self.assertEqual(int(b.frames[2][0,0,0]),2)
+        np.testing.assert_array_equal(b.latest_pixels([(2,),(3,)]),expected[:2])
+
     def test_config(self):
         for args in (dict(gamma=0),dict(epochs=0),dict(microbatch=17),dict(clip=1)):
             with self.assertRaises(ValueError):
