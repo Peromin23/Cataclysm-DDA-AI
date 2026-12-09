@@ -82,6 +82,16 @@ class AgentSession:
         self.demo_last_path=None
         self.demo_settings={}
         self.demo_episode_seed=None
+        self.progress = None
+        self.stop_event = None
+
+    def _notify(self, phase, **data):
+        if self.progress is not None:
+            self.progress(dict(phase=phase,**data))
+
+    def _check_stop(self):
+        if self.stop_event is not None and self.stop_event.is_set():
+            raise StopRequested('Остановка запрошена')
 
     def _event(self, message):
         self.events.append(f"{time.strftime('%H:%M:%S')}  {message}")
@@ -90,11 +100,14 @@ class AgentSession:
               factory="cdda_agent:create_model", inference_options=None, training_options=None,
               resume=None, checkpoint_directory=None, checkpoint_interval=1, checkpoint_keep=5,
               autonomy_options=None, replay_options=None, evaluation_options=None,
-              deterministic_actions=False, history_path=None, demonstration_paths=None):
+              deterministic_actions=False, history_path=None, demonstration_paths=None,
+              progress=None, stop_event=None):
         if self.manager is not None:
             raise RuntimeError("Session already started")
         if policy not in ("model", "random", "training", "manual"):
             raise ValueError("Invalid policy")
+        self.progress, self.stop_event = progress, stop_event
+        self._check_stop()
         self.history.reset()
         self.faults.clear()
         self.events.clear()
@@ -141,9 +154,12 @@ class AgentSession:
         ppo_config = PPOConfig(**(training_options or {})) if policy == "training" else None
         self.memory_budget = None
         # Load the model before launching games; avoid spending their lease on imports.
-        self.model = self.model_factory(factory, len(self.actions), device, checkpoint, seed, **(inference_options or {})) if policy in ("model", "training") else None
-        self.device = str(self.model.device) if self.model is not None else policy
         try:
+            self._notify('model')
+            self.model = self.model_factory(factory, len(self.actions), device, checkpoint, seed, **(inference_options or {})) if policy in ('model','training') else None
+            self.device = str(self.model.device) if self.model is not None else policy
+            self._check_stop()
+            self._notify('launch')
             manager = self.manager_factory(config)
             self.manager = manager
             cfg = getattr(manager, "config", config if isinstance(config, dict) else {})
@@ -173,7 +189,10 @@ class AgentSession:
                     self._event("RAM: короткие эпизоды могут превысить бюджет; снизьте horizon/число игр")
             if isinstance(manager, InstanceManager):
                 manager.lazy_history = True
+            self._check_stop()
             manager.start()
+            self._check_stop()
+            self._notify('worlds')
             env = manager.vector_env
             if env.action_space.n != len(self.actions):
                 raise ValueError("Action manifest mismatch")
@@ -200,6 +219,8 @@ class AgentSession:
                     raise ValueError("Invalid initial batch")
                 for i in range(n):
                     self._initial(i, batch[i], infos[i])
+            self._check_stop()
+            self._notify('prepare')
             if self.memory_budget is not None:
                 self.memory_budget=check_memory(self.memory_budget,AutonomyConfig(**(autonomy_options or {})).min_ram_mib)
             self.model_card_metadata["capture_profiles"]=sorted(set(x["capture_profile_id"] for x in self.infos))
@@ -256,7 +277,9 @@ class AgentSession:
                     self._history_sample(force=True)
                 except Exception as exc:
                     self._history_fail(exc)
+            self._check_stop()
             self._event(f"Запущено экземпляров: {n}; режим: {self.device}")
+            self._notify('ready')
         except BaseException:
             self.close()
             raise
@@ -412,10 +435,12 @@ class AgentSession:
                     e.model.model.load_state_dict(self.model.model.state_dict(),strict=True)
                     e.model.clear_cache()
                 self.eval_batches = 0
+                self._notify('evaluation', update=update, steps=0, target=c.steps)
                 self._event(f"Оценка PPO #{update}: начало")
                 return {}
             self.evaluation.step()
             self.eval_batches += 1
+            self._notify('evaluation',update=update,steps=self.eval_batches,target=c.steps)
             if self.eval_batches < c.steps:
                 return {}
             result = summarize(self.evaluation,update,c)
@@ -446,10 +471,12 @@ class AgentSession:
         # Persist evaluation history even when the regular interval is larger.
         self.save_checkpoint()
         self._event(f"Оценка PPO #{update}: {result['mean_observed_survival_seconds']:.1f} с")
+        self._notify('rollout')
         return {}
 
     def supervised_step(self):
         """One GUI batch, or bounded recovery; never retry an uncertain action."""
+        self._check_stop()
         if self.autonomy is None:
             return self.step()
         a = self.autonomy
@@ -502,8 +529,10 @@ class AgentSession:
         # GUI stop is distinct from startup-error cleanup.
         try:
             if self.trainer is not None and not self.trainer.failed and self.checkpoints is not None:
+                self._notify('checkpoint')
                 self.save_checkpoint()
         finally:
+            self._notify('closing')
             self.close()
 
     def _initial(self, i, obs, info):
@@ -756,11 +785,14 @@ class AgentSession:
                 self._event(f"#{i+1}: {type(exc).__name__}: {exc}")
             raise VectorError(self.last_transitions, failures)
         if self.trainer is not None and self.trainer.due:
-            self.trainer.update()
+            self.trainer.update(progress=self.progress, cancel=self.stop_event)
+            self._notify('rollout')
             self._history_call("event",self.total_steps,"ppo",self.trainer.status())
             self._event(f"PPO #{self.trainer.updates}: обновление завершено")
             if self.trainer.updates % self.checkpoint_interval == 0:
+                self._notify('checkpoint')
                 self.save_checkpoint()
+                self._notify('rollout')
         return self.last_transitions
 
     def reset(self, index):
@@ -794,7 +826,7 @@ class AgentSession:
     def window(self, index, visible):
         self._active().call_at(index, "show_window" if visible else "hide_window")
 
-    def snapshot(self, index=0, history=9, include_frame=True):
+    def snapshot(self, index=0, history=9, include_frame=True, include_memory=True):
         self._active()
         rows = self.manager.snapshot()
         for i, row in enumerate(rows):
@@ -833,7 +865,8 @@ class AgentSession:
         mem=None
         summary=None
         if getattr(self.model,"bank_enabled",False):
-            mem=self.model.memory_diagnostics(self.infos[index],include_cells=True)
+            if include_memory:
+                mem=self.model.memory_diagnostics(self.infos[index],include_cells=True)
             if self.history_log is not None and time.monotonic()-self.history_sample_at>=5:
                 summary=[dict(slot=i+1,**d) for i,info in enumerate(self.infos)
                          if (d:=self.model.memory_diagnostics(info)) is not None]
