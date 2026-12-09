@@ -7,6 +7,7 @@ import tempfile
 import uuid
 import zipfile
 import math
+import re
 from .safe_io import require_plain
 from dataclasses import asdict
 
@@ -45,6 +46,10 @@ MAX_WEIGHT_BYTES=2*1024**3
 
 def load_weights(torch,path):
     """Trusted artifacts only. Bounded ZIP, tensor-only unpickler, CPU mapping."""
+    # GHSA-63cw-57p8-fm3p affects even weights_only=True through 2.9.1.
+    version=re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:\+[\w.-]+)?",str(torch.__version__))
+    if version is None or tuple(map(int,version.groups()))<(2,10,0):
+        raise ValueError("Checkpoint loading requires stable PyTorch >= 2.10.0; upgrade the runtime")
     path=require_plain(path)
     if not path.is_file() or not 0<path.stat().st_size<=MAX_WEIGHT_BYTES:
         raise ValueError("Invalid or oversized weight file (2 GiB limit)")
