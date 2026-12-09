@@ -144,6 +144,10 @@ class RolloutBuffer:
     def pixels(self, windows):
         return np.stack([np.stack([self.frames[i] for i in window]) for window in windows])
 
+    def latest_pixels(self, windows):
+        """Gather only the newest frame per window for recurrent policies."""
+        return np.stack([self.frames[window[-1]] for window in windows])
+
     @property
     def nbytes(self):
         return sum(f.nbytes for f in self.frames)+sum(a.nbytes for r in self.rows for a in (r.hidden_before,r.hidden_after,r.bank_before,r.bank_after) if a is not None)
@@ -228,7 +232,7 @@ class PPOTrainer:
     def _recurrent_forward(self, windows, hidden, bank=None, previous_actions=None):
         torch = self.torch
         from torch.utils.checkpoint import checkpoint
-        x=torch.from_numpy(self.buffer.pixels(windows)[:,-1]).to(self.adapter.device,dtype=torch.float32).div_(255)
+        x=torch.from_numpy(self.buffer.latest_pixels(windows)).to(self.adapter.device,dtype=torch.float32).div_(255)
         h=torch.as_tensor(hidden,device=self.adapter.device,dtype=torch.float32).unsqueeze(1)
         if self.bank_enabled:
             if bank is None:
