@@ -1,4 +1,4 @@
-"""On-policy PPO for the fixed-window visual agent. No game ownership here."""
+"""On-policy recurrent PPO; independent-window path for external legacy factories."""
 from dataclasses import dataclass, asdict
 import math
 import time
@@ -18,10 +18,11 @@ class PPOConfig:
     entropy_coef: float = .01
     value_coef: float = .5
     max_grad_norm: float = .5
-    microbatch: int = 1  # transition windows per backward pass
+    microbatch: int = 1  # CNN checkpoint chunk / legacy windows
+    sequence_length: int = 16
 
     def __post_init__(self):
-        for key in ("horizon", "epochs", "minibatch", "microbatch"):
+        for key in ("horizon", "epochs", "minibatch", "microbatch", "sequence_length"):
             n = getattr(self, key)
             if type(n) is not int or n < 1:
                 raise ValueError(f"{key} must be a positive integer")
@@ -56,6 +57,8 @@ class Transition:
     terminated: bool
     truncated: bool
     game_seconds: float
+    hidden_before: object = None
+    hidden_after: object = None
 
 
 class RolloutBuffer:
@@ -72,7 +75,7 @@ class RolloutBuffer:
         self.frames.append(np.array(rgb, dtype=np.uint8, copy=True))
         return len(self.frames)-1
 
-    def add(self, slot, obs, info, row, action, value, log_prob):
+    def add(self, slot, obs, info, row, action, value, log_prob, memory=None):
         nxt, reward, terminated, truncated, next_info = row
         key, next_key = identity(info), identity(next_info)
         if key[:-1] != next_key[:-1] or next_key[-1] != key[-1]+1:
@@ -85,8 +88,17 @@ class RolloutBuffer:
         if terminated and truncated:
             raise ValueError("ambiguous terminal")
         tail = self.tails.get(slot)
+        if memory is not None:
+            before,after=(np.array(h,dtype=np.float32,copy=True) for h in memory)
+            if before.ndim != 2 or before.shape != after.shape or not (
+                    np.isfinite(before).all() and np.isfinite(after).all()):
+                raise ValueError("Invalid recurrent hidden state")
+        else:
+            before=after=None
         if tail is not None and tail[0] == key:
             window = tail[1]
+        elif memory is not None:
+            window=(self._frame(obs[-1]),)
         elif all(np.array_equal(obs[0], f) for f in obs[1:]):
             window = (self._frame(obs[0]),)*len(obs)
         else:
@@ -95,7 +107,7 @@ class RolloutBuffer:
         next_window = () if terminated else window[1:] + (self._frame(nxt[-1]),)
         self.rows.append(Transition(slot, key, next_key, window, next_window, int(action),
                                     float(reward), float(value), float(log_prob),
-                                    bool(terminated), bool(truncated), elapsed))
+                                    bool(terminated), bool(truncated), elapsed, before, after))
         if terminated or truncated:
             self.tails.pop(slot, None)
         else:
@@ -106,7 +118,7 @@ class RolloutBuffer:
 
     @property
     def nbytes(self):
-        return sum(f.nbytes for f in self.frames)
+        return sum(f.nbytes for f in self.frames)+sum(r.hidden_before.nbytes+r.hidden_after.nbytes for r in self.rows if r.hidden_before is not None)
 
 
 def advantages(rows, next_values, gamma, lam):
@@ -133,6 +145,7 @@ class PPOTrainer:
         self.adapter, self.config, self.slots = adapter, config, slots
         self.torch = torch = adapter.torch
         self.model = adapter.model
+        self.recurrent = getattr(adapter, 'recurrent', False)
         self.optimizer = torch.optim.Adam(self.model.parameters(), lr=config.learning_rate)
         self.scaler = torch.amp.GradScaler("cuda", enabled=adapter.precision == "fp16")
         self.rng = np.random.default_rng(seed)
@@ -145,7 +158,8 @@ class PPOTrainer:
     def record(self, *args):
         if self.failed:
             raise RuntimeError("Trainer failed; restart session")
-        self.buffer.add(*args)
+        memory=self.adapter.transition_memory(args[2]) if self.recurrent else None
+        self.buffer.add(*args,memory=memory)
 
     def discard(self):
         self.buffer.clear()
@@ -160,6 +174,60 @@ class PPOTrainer:
             logits, values = self.model(x)
         return logits.float(), values.float().reshape(-1)
 
+    def _recurrent_forward(self, windows, hidden):
+        torch = self.torch
+        from torch.utils.checkpoint import checkpoint
+        x=torch.from_numpy(self.buffer.pixels(windows)[:,-1]).to(self.adapter.device,dtype=torch.float32).div_(255)
+        h=torch.as_tensor(hidden,device=self.adapter.device,dtype=torch.float32).unsqueeze(1)
+        with torch.autocast(device_type=self.adapter.device.type,
+                            dtype=torch.bfloat16 if self.adapter.precision=="bf16" else torch.float16,
+                            enabled=self.adapter.precision!="fp32"):
+            parts=[checkpoint(self.model.encode_frames,chunk,use_reentrant=False)
+                   if torch.is_grad_enabled() else self.model.encode_frames(chunk)
+                   for chunk in x.split(self.config.microbatch)]
+            z=torch.cat(parts,dim=0).unsqueeze(0)
+            logits,values,_=self.model.recurrent_features(z,h)
+        return logits[0].float(),values[0].float().reshape(-1)
+
+    def _minibatches(self,rows):
+        cfg=self.config
+        if not self.recurrent:
+            order=self.rng.permutation(len(rows))
+            for start in range(0,len(order),cfg.minibatch):
+                ids=order[start:start+cfg.minibatch]
+                yield [ids[i:i+cfg.microbatch] for i in range(0,len(ids),cfg.microbatch)]
+            return
+        by_slot={}
+        for i,r in enumerate(rows):
+            by_slot.setdefault(r.slot,[]).append(i)
+        segments=[]
+        limit=min(cfg.sequence_length,cfg.minibatch)
+        for indices in by_slot.values():
+            current=[]
+            for i in indices:
+                if current:
+                    prev=rows[current[-1]]
+                    if prev.terminated or prev.truncated or prev.next_key!=rows[i].key or len(current)==limit:
+                        segments.append(current)
+                        current=[]
+                current.append(i)
+            if current:
+                segments.append(current)
+        # Exact transition-count minibatches; only split at chronological boundaries.
+        batch,size=[],0
+        for index in self.rng.permutation(len(segments)):
+            ids=segments[index]
+            while ids:
+                take=min(len(ids),cfg.minibatch-size)
+                batch.append(np.asarray(ids[:take],dtype=np.int64))
+                ids=ids[take:]
+                size+=take
+                if size==cfg.minibatch:
+                    yield batch
+                    batch,size=[],0
+        if batch:
+            yield batch
+
     def _bootstrap(self):
         rows = self.buffer.rows
         result = np.zeros(len(rows), dtype=np.float64)
@@ -173,10 +241,15 @@ class PPOTrainer:
             else:
                 pending.append(i)
         with self.torch.no_grad():
-            for start in range(0,len(pending),self.config.microbatch):
-                ids = pending[start:start+self.config.microbatch]
-                _, v = self._forward([rows[i].next_window for i in ids])
-                result[ids] = v.cpu().numpy()
+            if self.recurrent:
+                for i in pending:
+                    _,v=self._recurrent_forward([rows[i].next_window],rows[i].hidden_after)
+                    result[i]=v.item()
+            else:
+                for start in range(0,len(pending),self.config.microbatch):
+                    ids=pending[start:start+self.config.microbatch]
+                    _,v=self._forward([rows[i].next_window for i in ids])
+                    result[ids]=v.cpu().numpy()
         if not np.isfinite(result).all():
             raise ValueError("nonfinite bootstrap")
         return result
@@ -203,13 +276,14 @@ class PPOTrainer:
             samples = 0
             optimizer_steps = 0
             for _ in range(cfg.epochs):
-                order = self.rng.permutation(len(rows))
-                for start in range(0,len(order),cfg.minibatch):
-                    ids = order[start:start+cfg.minibatch]
+                for segments in self._minibatches(rows):
+                    batch_size=sum(len(ix) for ix in segments)
                     self.optimizer.zero_grad(set_to_none=True)
-                    for sub in range(0,len(ids),cfg.microbatch):
-                        ix = ids[sub:sub+cfg.microbatch]
-                        logits, v = self._forward([rows[i].window for i in ix])
+                    for ix in segments:
+                        if self.recurrent:
+                            logits,v=self._recurrent_forward([rows[i].window for i in ix],rows[ix[0]].hidden_before)
+                        else:
+                            logits,v=self._forward([rows[i].window for i in ix])
                         dist = torch.distributions.Categorical(logits=logits)
                         def tensor(data, dtype=torch.float32):
                             return torch.as_tensor(data, dtype=dtype, device=self.adapter.device)
@@ -224,7 +298,7 @@ class PPOTrainer:
                         loss = actor + cfg.value_coef*critic - cfg.entropy_coef*entropy
                         if not torch.isfinite(loss):
                             raise ValueError("nonfinite PPO loss")
-                        self.scaler.scale(loss*(len(ix)/len(ids))).backward()
+                        self.scaler.scale(loss*(len(ix)/batch_size)).backward()
                         with torch.no_grad():
                             kl = ((ratio-1)-logratio).mean()
                             clipfrac = ((ratio-1).abs()>cfg.clip).float().mean()
