@@ -59,7 +59,7 @@ class CDDAEnv:
     must be retried with the same action. No invented terminal transition.
     """
     def __init__(self, port, token=None, *, timeout_ms=3000, step_timeout=120,
-                 reset_timeout=300, manifest_path=None, client_factory=BridgeClient):
+                 reset_timeout=300, manifest_path=None, client_factory=BridgeClient, lazy_history=False):
         self.port = port
         token = token if token is not None else os.environ.get("CDDA_AI_TOKEN")
         if not token:
@@ -69,6 +69,7 @@ class CDDAEnv:
         self.observation_space = ObservationSpace()
         self._client = client_factory(port=port, token=token, timeout_ms=timeout_ms)
         self._fifo = FrameBuffer()
+        self.lazy_history = lazy_history
         self._hello = None
         self._closed = False
         self._pending = None
@@ -190,7 +191,7 @@ class CDDAEnv:
             self.capture_profile_id = header.get("capture_profile_id", "")
             self._needs_reset = False
             self._resetting = False
-            return self._fifo.observation(), self._info(header)
+            return self._observation(), self._info(header)
         except (TimeoutError, zmq.Again):
             # Preserve the reset identity and block actions until retried.
             raise
@@ -224,7 +225,7 @@ class CDDAEnv:
             self.next_step_id += 1
             self._pending = None
             self._needs_reset = header["terminated"] or header["truncated"]
-            observation = self._fifo.observation()
+            observation = self._observation()
             self._last_step_header = header
             info = self._info(header)
             if timing:
@@ -240,6 +241,9 @@ class CDDAEnv:
             self._needs_reset = True
             raise
 
+    def _observation(self):
+        return self._fifo.snapshot() if self.lazy_history else self._fifo.observation()
+
     def verify_last_step(self):
         """Diagnostic duplicate: do not append another FIFO frame or advance IDs."""
         h = self._last_step_header
@@ -248,7 +252,7 @@ class CDDAEnv:
         replay, pixels = self._client.request("step", episode_id=h["episode_id"],
                                               step_id=h["step_id"], action_id=h["action_id"])
         self._check(replay, pixels)
-        expected = self._fifo.observation()[-1]
+        expected = self._fifo.snapshot()[-1]
         if replay != h or not np.array_equal(rgb_array(pixels).transpose(2, 0, 1), expected):
             raise BridgeError("Cached transition differs")
         return True
