@@ -84,6 +84,30 @@ class SessionTests(unittest.TestCase):
         self.s.start({}, policy="model")
         self.addCleanup(self.s.close)
 
+    def test_direct_rows_session(self):
+        class RowsManager(FakeManager):
+            def reset_rows(self):
+                return {i:self.reset_at(i) for i in range(self.num_envs)}
+            def reset(self):
+                raise AssertionError("Session must use direct reset rows")
+            def step_rows(self, actions):
+                batch,*columns=super().step(actions)
+                return {i:(batch[i],*(column[i] for column in columns)) for i in range(self.num_envs)}
+            def step(self, actions):
+                raise AssertionError("Session must use direct step rows")
+        self.s.close()
+        self.s.manager_factory=RowsManager
+        self.s.start({},policy="model")
+        self.s.step()
+        self.assertEqual(self.s.total_steps,2)
+        self.assertEqual([x["step_id"] for x in self.s.infos],[1,1])
+        self.assertEqual([x["previous_action"] for x in self.s.infos],[1,2])
+        self.s.manager.fail=1
+        with self.assertRaises(VectorError) as caught:
+            self.s.step()
+        self.assertEqual(set(caught.exception.results),{0})
+        self.assertEqual(self.s.total_steps,3)
+
     def test_persistent_session_history(self):
         from environment.history import list_runs,read_run
         with tempfile.TemporaryDirectory() as tmp:
