@@ -161,6 +161,21 @@ class ManagerTests(unittest.TestCase):
             self.assertEqual(set(caught.exception.results), {1})
             self.assertEqual(caught.exception.results[1][-1]['step_id'], 2)
 
+    def test_parallel_reset_rows(self):
+        with self.manager() as m:
+            vec=m.vector_env
+            vec.reset_rows()
+            rows=vec.reset_many([0,1])
+            self.assertEqual(set(rows),{0,1})
+            self.assertEqual([rows[i][1]["episode_id"] for i in range(2)],[2,2])
+            with self.assertRaises(ValueError):
+                vec.reset_many([0,0])
+            m.slots[0].process.returncode=9
+            with self.assertRaises(VectorError) as caught:
+                vec.reset_many([0,1])
+            self.assertEqual(set(caught.exception.errors),{0})
+            self.assertEqual(caught.exception.results[1][1]["episode_id"],3)
+
     def test_peer_lease_renewed_during_single_slot_reset_and_recovery(self):
         class SlowEnv(FakeEnv):
             def reset(self):
