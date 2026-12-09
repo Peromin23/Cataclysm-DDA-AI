@@ -107,7 +107,12 @@ def main():
             except Exception as exc:
                 messagebox.showerror("Конфигурация", str(exc))
 
-    settings = ttk.LabelFrame(root, text="Параметры запуска", padding=8)
+    tabs=GroupedNotebook(root)
+    instances=ttk.Frame(tabs)
+    tabs.add(instances,text='Экземпляры')
+    launch_page,launch_form=scroll_form(tabs)
+    tabs.add(launch_page,text='Запуск')
+    settings = ttk.LabelFrame(launch_form, text="Параметры запуска", padding=8)
     settings.pack(fill="x", padx=8, pady=(8, 4))
     settings.columnconfigure(1, weight=1)
     settings.columnconfigure(4, weight=1)
@@ -126,40 +131,48 @@ def main():
     entry("Конфигурация", config, 0, 0, 45, browse_types=[("JSON", "*.json")], callback=read_config)
     entry("EXE игры", exe, 1, 0, 45, browse_types=[("Исполняемый файл", "*.exe"), ("Все файлы", "*")])
     entry("Веса / checkpoint", weights, 2, 0, 45, browse_types=[("PyTorch", "*.pt *.pth"), ("Все файлы", "*")])
-    entry("Экземпляров", count, 0, 3)
-    entry("Первый порт", port, 1, 3)
-    entry("Источник кадров", source, 2, 3, choices=("ascii", "human"))
-    entry("Агент", policy, 0, 6, choices=("model", "random", "training", "manual"))
-    entry("Устройство", device, 1, 6, choices=("auto", "cpu", "cuda", "cuda:0"))
-    entry("Seed агента", seed, 2, 6)
+    entry("Экземпляров", count, 3, 0)
+    entry("Первый порт", port, 4, 0)
+    entry("Источник кадров", source, 5, 0, choices=("ascii", "human"))
+    entry("Агент", policy, 0, 3, choices=("model", "random", "training", "manual"))
+    entry("Устройство", device, 1, 3, choices=("auto", "cpu", "cuda", "cuda:0"))
+    entry("Seed агента", seed, 2, 3)
     for col, text, var in [(0, "Скрытые окна игры", hidden), (3, "Сохранять игровые миры", keep)]:
         w = ttk.Checkbutton(settings, text=text, variable=var)
-        w.grid(row=3, column=col, columnspan=3, sticky="w", padx=4)
+        w.grid(row=6, column=col, columnspan=3, sticky="w", padx=4)
         settings_widgets.append((w, "normal"))
-    ttk.Label(settings, text="model = inference; training = PPO; manual = ручная игра.").grid(row=3, column=6, columnspan=2, sticky="w")
+    ttk.Label(settings, text="model — инференс; training — PPO; manual — ручная игра; random — случайные действия.",wraplength=650).grid(row=7, column=0, columnspan=6, sticky="w",pady=6)
+    budget_text=tk.StringVar(value='Прогноз RAM будет рассчитан по конфигурации')
+    ttk.Label(launch_form,textvariable=budget_text,wraplength=820,justify='left').pack(fill='x',padx=8,pady=8)
+    profile_bar=ttk.Frame(launch_form)
+    profile_bar.pack(fill='x',padx=8,pady=4)
 
     controls = ttk.Frame(root, padding=(8, 4))
     controls.pack(fill="x")
     buttons = {}
     def button(name, label, cmd):
-        b = ttk.Button(controls, text=label, command=cmd)
+        parent=instance_controls if name in ('reset','recover','restart','show','hide') else controls
+        b = ttk.Button(parent, text=label, command=cmd)
         b.pack(side="left", padx=3)
         buttons[name] = b
 
-    ttk.Label(root, textvariable=metrics, padding=(12, 4)).pack(fill="x")
+    ttk.Label(root,textvariable=metrics,padding=(12,4),wraplength=920).pack(fill="x")
+    metrics_bar=ttk.Frame(root,padding=(8,4));metrics_bar.pack(fill="x")
+    metric_vars={k:tk.StringVar(value="—") for k in ("rate","steps","ppo","ram","vram","crashes")}
+    for key,label in (("rate","Действий/с"),("steps","Переходы"),("ppo","PPO"),("ram","RAM игр + агент"),("vram","VRAM"),("crashes","Вылеты")):
+        cell=ttk.LabelFrame(metrics_bar,text=label,padding=4);cell.pack(side="left",fill="x",expand=True,padx=2)
+        ttk.Label(cell,textvariable=metric_vars[key],font=("TkDefaultFont",11,"bold")).pack()
     state_text=tk.StringVar(value="Готов")
     ttk.Label(controls,textvariable=state_text,padding=(10,0)).pack(side="right")
     phase_text=tk.StringVar(value="")
     ttk.Label(root,textvariable=phase_text,padding=(12,2)).pack(fill="x")
     phase_bar=ttk.Progressbar(root,mode="determinate",maximum=1,value=0)
     phase_bar.pack(fill="x",padx=12,pady=2)
-    tabs = ttk.Notebook(root)
+    nav=ttk.Frame(root,padding=(8,4));nav.pack(fill="x")
     tabs.pack(fill="both", expand=True, padx=8, pady=4)
-    instances = ttk.Frame(tabs)
-    tabs.add(instances, text="Экземпляры")
     panels = StudioPanels(tabs, ROOT, config, status, settings_widgets)
-    model_tab = ttk.Frame(tabs, padding=12)
-    tabs.add(model_tab, text="Нейросеть")
+    model_tab_page,model_tab=scroll_form(tabs)
+    tabs.add(model_tab_page,text="Нейросеть")
     model_vars = {}
     for i, (key, label, default, choices) in enumerate((
         ("pool", "Пространственная сетка (H×W)", "4x4", ("4x4","6x8","8x8","12x16")),
@@ -196,13 +209,14 @@ def main():
         w.grid(row=row,column=1,sticky="w")
         bank_widgets.append(w)
     ttk.Label(model_tab,text="Изменение сетки, GRU или голов требует совместимых весов. Stateful GRU: память на весь эпизод. FIFO: 10 кадров для просмотра.\nНастройки применяются при запуске.").grid(row=7,column=0,columnspan=2,sticky="w",pady=10)
-    train_tab = ttk.Frame(tabs, padding=12)
-    tabs.add(train_tab, text="Обучение PPO")
+    train_tab_page,train_tab=scroll_form(tabs)
+    tabs.add(train_tab_page,text="Обучение PPO")
     ppo_vars = {}
     defaults = asdict(PPOConfig())
+    ppo_labels=dict(horizon="Горизонт на игру",learning_rate="Скорость обучения",gamma="Дисконт γ",gae_lambda="GAE λ",clip="Ограничение PPO",epochs="Эпохи",minibatch="Переходов в minibatch",entropy_coef="Вес энтропии",value_coef="Вес Critic",max_grad_norm="Максимум нормы градиента",microbatch="CNN microbatch",sequence_length="Длина GRU сегмента",bc_coef="Вес обучения на демонстрациях")
     for i,(key,value) in enumerate(defaults.items()):
         row,col = divmod(i,2)
-        ttk.Label(train_tab,text=key).grid(row=row,column=col*2,sticky="w",padx=8,pady=4)
+        ttk.Label(train_tab,text=ppo_labels[key]).grid(row=row,column=col*2,sticky="w",padx=8,pady=4)
         var = tk.StringVar(value=str(value))
         ppo_vars[key] = var
         w = ttk.Entry(train_tab,textvariable=var,width=16)
@@ -260,8 +274,8 @@ def main():
     export_button.grid(row=16,column=0,columnspan=2,sticky="w")
     ttk.Label(train_tab,text="Resume: Adam и счётчики сохраняются. Поле весов: новая сессия. bc_coef > 0: выберите демонстрации на вкладке «Демонстрации».",
               wraplength=950).grid(row=17,column=0,columnspan=4,sticky="w",pady=4)
-    auto_tab=ttk.Frame(tabs,padding=12)
-    tabs.add(auto_tab,text="Автономная работа")
+    auto_tab_page,auto_tab=scroll_form(tabs)
+    tabs.add(auto_tab_page,text="Автономная работа")
     auto_defaults=asdict(AutonomyConfig())
     auto_vars={}
     labels={"enabled":"Автоматическое восстановление", "retries":"Попыток до нового успешного PPO",
@@ -277,8 +291,8 @@ def main():
         settings_widgets.append((w,"normal"))
     auto_status=tk.StringVar(value="0 — отключить соответствующий лимит. Только training.")
     ttk.Label(auto_tab,textvariable=auto_status,wraplength=950,justify="left").grid(row=9,column=0,columnspan=2,sticky="w",pady=8)
-    replay_tab=ttk.Frame(tabs,padding=12)
-    tabs.add(replay_tab,text="Записи эпизодов")
+    replay_tab_page,replay_tab=scroll_form(tabs)
+    tabs.add(replay_tab_page,text="Записи эпизодов")
     replay_defaults=dict(enabled=True,frames=32,keep=50,reward_threshold=25.0)
     replay_vars={}
     for i,(key,value) in enumerate(replay_defaults.items()):
@@ -319,8 +333,8 @@ def main():
         show(0)
     ttk.Button(replay_tab,text="Открыть запись…",command=open_replay).grid(row=5,column=0,sticky="w",padx=8,pady=10)
     ttk.Label(replay_tab,text="Записи содержат кадры, реально переданные агенту. При краше нового кадра нет.").grid(row=6,column=0,columnspan=2,sticky="w",padx=8)
-    eval_tab=ttk.Frame(tabs,padding=12)
-    tabs.add(eval_tab,text="Оценка поколений")
+    eval_tab_page,eval_tab=scroll_form(tabs)
+    tabs.add(eval_tab_page,text="Оценка поколений")
     eval_defaults=asdict(EvaluationConfig())
     eval_vars={}
     for i,(key,value) in enumerate(eval_defaults.items()):
@@ -340,6 +354,7 @@ def main():
         eval_table.column(col,width=120,anchor="center")
     eval_table.grid(row=5,column=0,columnspan=3,sticky="nsew")
     ttk.Label(eval_tab,text="Незавершённые жизни учитываются по наблюдаемой длительности; это не итоговая продолжительность жизни.").grid(row=6,column=0,columnspan=3,sticky="w",pady=8)
+    instance_controls=ttk.Frame(instances,padding=4);instance_controls.pack(fill="x")
     body = ttk.Panedwindow(instances, orient="horizontal")
     body.pack(fill="both", expand=True)
     left = ttk.Frame(body)
@@ -593,6 +608,12 @@ def main():
         metrics.set(f"{s['device']} | {len(s['rows'])} игр | {s['total_steps']} действий | {rate:.2f} действий/с"
                     f" | inference {s['inference_ms']:.1f} мс | игра {s['game_ms']:.1f} мс"
                     f" | RAM игр {ram:.0f} МиБ + агент {fmt(s['agent_rss_mib'],0)} МиБ" + cuda)
+        values=dict(rate=f"{rate:.2f}",steps=str(s["total_steps"]),ppo=str((s.get("training") or {}).get("updates","—")),
+                    ram=f"{(ram+(s['agent_rss_mib'] or 0))/1024:.2f} ГиБ",
+                    vram="—" if s["cuda_used_mib"] is None else f"{s['cuda_used_mib']/1024:.2f} ГиБ",
+                    crashes=str(sum(r.get("crashes",0) for r in s["rows"])))
+        for key,value in values.items():
+            if metric_vars[key].get()!=value:metric_vars[key].set(value)
         panels.update(s, rate, ram)
         demos.snapshot(s)
         if s.get('history_error'):
@@ -604,7 +625,7 @@ def main():
             e=tr.get("evaluation") or {}
             best=e.get("best")
             eval_text.set((f"Оценка: {e.get('batches',0)}/{e.get('target',0)} | " if e.get("active") else "") + (f"Лучшая PPO #{best['update']}: {best['mean_observed_survival_seconds']:.1f} с | {best['checkpoint']}" if best else "Нет лучшей модели"))
-            if tabs.select()==str(eval_tab):
+            if tabs.select()==str(eval_tab_page):
                 eval_table.delete(*eval_table.get_children())
                 for r in reversed(e.get("history",[])[-200:]):
                     eval_table.insert("","end",values=(r["update"],fmt(r.get("mean_observed_survival_seconds")),fmt(r.get("max_observed_survival_seconds")),r.get("crashes","—"),fmt(r.get("total_reward"))))
@@ -681,6 +702,7 @@ def main():
         preview.configure(image="")
         graph.delete("all")
         metrics.set("Нет активной сессии")
+        for var in metric_vars.values():var.set("—")
         preview_caption.set("Ожидание наблюдений")
         detail.set("")
         log.configure(state="normal")
@@ -845,6 +867,7 @@ def main():
         refresh_buttons()
 
     root.protocol("WM_DELETE_WINDOW",shutdown)
+    tabs.initialize(nav)
     try:
         read_config(config.get(), initial=True)
         panels.reload_rewards()
