@@ -2,10 +2,10 @@ name: CDDA AI quick tests
 on:
   push:
     branches: [feature/ai-environment]
-    paths: ['ai/**', 'src/**', '.github/workflows/cdda-ai-tests.yml']
+    paths: ['ai/**', 'src/**', 'README*.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'SECURITY.md', 'ISSUES.md', 'CODE_OF_CONDUCT.md', '.github/workflows/cdda-ai-tests.yml']
   pull_request:
     branches: [feature/ai-environment]
-    paths: ['ai/**', 'src/**', '.github/workflows/cdda-ai-tests.yml', '.github/workflows/cdda-ai-distribution.yml']
+    paths: ['ai/**', 'src/**', 'README*.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'SECURITY.md', 'ISSUES.md', 'CODE_OF_CONDUCT.md', '.github/workflows/cdda-ai-tests.yml', '.github/workflows/cdda-ai-distribution.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -34,6 +34,8 @@ jobs:
           cmake --build build/ai-tests --parallel 2
       - name: C++ regression tests
         run: ctest --test-dir build/ai-tests --output-on-failure --timeout 60
+      - name: Check documentation entry points
+        run: python ai/tools/check_docs.py
       - name: Python tests
         run: |
           python -m compileall -q ai

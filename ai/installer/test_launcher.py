@@ -128,3 +128,24 @@ class LauncherTests(unittest.TestCase):
                            launcher.release_key(dict(tag_name="ai-v0.2.9")))
         m["game"]["display_version"]="0.1.1"
         with self.assertRaises(ValueError):launcher.validate_manifest(m)
+
+
+class QualificationTests(unittest.TestCase):
+    def test_bad_candidate_never_installs_and_records_failure(self):
+        import json
+        from unittest.mock import patch
+        import qualify_distribution
+        with tempfile.TemporaryDirectory() as tmp:
+            out=Path(tmp)
+            def asset(kind, revision):
+                return dict(version=revision, sha256="b"*64, size=1, display_version="0.2.3",
+                            url=f"https://github.com/{launcher.REPO}/releases/download/ai-v0.2.3/CDDA-AI-{kind}-v0.2.3.zip")
+            m=dict(format=2,release_version="0.2.3",installer_version="1.1.4",
+                   agent=asset("Agent","a"*40),game=asset("Game","c"*40),
+                   python="3.12.10",torch="2.14.1",backends=["cpu"])
+            (out/"CDDA-AI-Agent-v0.2.3.zip").write_bytes(b"x")
+            with patch.object(launcher,"install") as install:
+                with self.assertRaisesRegex(RuntimeError,"SHA-256"):
+                    qualify_distribution.qualify(out,m,"a"*40)
+                install.assert_not_called()
+            self.assertEqual(json.loads((out/"qualification.json").read_text(encoding="utf-8"))["status"],"failed")

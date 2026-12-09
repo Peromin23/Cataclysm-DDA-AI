@@ -1,5 +1,7 @@
 # Integration & Benchmark
 
+> Current release results: [STATUS.md](STATUS.md) and [v0.2.2 matched CPU comparison](../research/results/2026-12-09-v022-cpu-comparison.json). Historical measurements below are retained for reproducibility.
+
 Current status (2026-12-09): Windows build and [four-update CPU training smoke](https://github.com/Peromin23/Cataclysm-DDA-AI/actions/runs/48063837541) passed (4096 transitions, checkpoint round-trip). CUDA and long-run policy quality are not verified. Historical run notes below preserve the order of earlier failures and fixes; they do not represent the current project status.
 
 ## Run on the target machine
