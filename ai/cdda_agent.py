@@ -150,6 +150,11 @@ class CDDAAgent(nn.Module):
             self.actor_critic.actor = nn.Sequential(nn.Linear(gru_hidden_size, 256), nn.ReLU(), nn.Linear(256, num_actions))
             self.actor_critic.critic = nn.Sequential(nn.Linear(gru_hidden_size, 256), nn.ReLU(), nn.Linear(256, 1))
 
+    @property
+    def deterministic_frame_encoder(self):
+        # External encoders may contain stochastic or batch-dependent layers.
+        return type(self.cnn) is CNNEncoder
+
     def encode_frames(self, frames):
         return self.cnn(frames)
 
