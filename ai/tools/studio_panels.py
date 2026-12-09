@@ -8,18 +8,26 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from environment.history import list_runs, read_run
+from environment.safe_io import read_json,atomic_json
+from studio_widgets import update_rows,scroll_form
 
 
 class StudioPanels:
-    def __init__(self, tabs, root_path, config, status, settings_widgets):
+    def __init__(self, tabs, root_path, config, status, settings_widgets, readers=None):
         self.tabs, self.root_path, self.config, self.status = tabs, root_path, config, status
+        self.readers=readers
+        self.history_cache={}
+        self.history_pending=None
+        self.history_after=None
         self.points = deque(maxlen=600)
         self.latest = None
         self.reward_path = None
         self.reward_fields = {}
-        monitor, rewards, stats = [ttk.Frame(tabs, padding=10) for _ in range(3)]
+        monitor,stats=[ttk.Frame(tabs,padding=10) for _ in range(2)]
+        reward_page,rewards=scroll_form(tabs)
+        self.monitor_tab=monitor
         self.stats_tab = stats
-        for tab, label in ((monitor,"Мониторинг"), (rewards,"Награды"), (stats,"Статистика")):
+        for tab, label in ((monitor,"Мониторинг"), (reward_page,"Награды"), (stats,"Статистика")):
             tabs.add(tab, text=label)
         self.monitor_text = tk.StringVar(value="Нет активной сессии")
         ttk.Label(monitor, textvariable=self.monitor_text, justify="left").pack(fill="x")
@@ -105,7 +113,7 @@ class StudioPanels:
         selector.bind("<<ComboboxSelected>>",lambda _:self.render_history())
         self.history_chart=tk.Canvas(self.history_tab,height=170,background="#f6f7f9",highlightthickness=0)
         self.history_chart.pack(fill="both",expand=True)
-        self.history_chart.bind("<Configure>",lambda _:self.render_history())
+        self.history_chart.bind("<Configure>",lambda _:self.schedule_history())
         ttk.Label(self.history_tab,text="X — действия с начала сессии. Последние 500 записей; выживание — средняя последних 20 terminal без crash, потребности и память — среднее по доступным играм.").pack(anchor="w")
         self.history_detail=tk.Text(self.history_tab,height=10,wrap="word",state="disabled")
         self.history_detail.pack(fill="both",expand=True)
@@ -126,7 +134,7 @@ class StudioPanels:
         return tree
 
     def resolve_reward_path(self):
-        cfg = json.loads(Path(self.config.get()).read_text(encoding="utf-8"))
+        cfg = read_json(self.config.get())
         path = Path(cfg.get("reward_config", "ai/config/rewards.json")).expanduser()
         return (self.root_path / path).resolve() if not path.is_absolute() else path.resolve()
 
@@ -134,7 +142,7 @@ class StudioPanels:
         self.reward_path = None
         try:
             path = self.resolve_reward_path()
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = read_json(path)
             defaults = {"crash":-100, "idle_grace_steps":100, "idle_penalty":-.001}
             for key, var in self.reward_fields.items():
                 var.set(str(data.get(key, defaults.get(key, ""))))
@@ -147,7 +155,7 @@ class StudioPanels:
         try:
             if self.reward_path is None or self.resolve_reward_path() != self.reward_path:
                 raise ValueError("Сначала перечитайте выбранный файл наград")
-            updated = json.loads(self.reward_path.read_text(encoding="utf-8"))
+            updated = read_json(self.reward_path)
             for key, var in self.reward_fields.items():
                 value = int(var.get()) if key == "idle_grace_steps" else float(var.get())
                 negative = key in ("damage", "death", "crash", "blocked", "idle_penalty")
@@ -158,9 +166,7 @@ class StudioPanels:
                 updated[key] = value
             if updated["healing"] > -updated["damage"]:
                 raise ValueError("Награда за лечение превышает штраф за урон")
-            tmp = self.reward_path.with_suffix(self.reward_path.suffix + ".tmp")
-            tmp.write_text(json.dumps(updated, ensure_ascii=False, indent=4) + "\n", encoding="utf-8")
-            os.replace(tmp, self.reward_path)
+            atomic_json(self.reward_path,updated)
             self.reload_rewards()
             self.status.set("Коэффициенты сохранены; применятся при следующем запуске")
         except Exception as exc:
@@ -208,7 +214,8 @@ class StudioPanels:
         self.monitor_text.set(summary + f"\nRAM игр: {ram:.0f} МиБ; агент: {snapshot['agent_rss_mib']} МиБ")
         self.points.append((rate, sum(r["total_reward"] for r in snapshot["rows"]), ram,
                             snapshot["agent_rss_mib"] or 0))
-        self.render_charts()
+        if self.tabs.select()==str(self.monitor_tab):
+            self.render_charts()
         self.memory_latest=snapshot
         if self.tabs.select()==str(self.memory_tab):
             self.render_memory()
@@ -249,26 +256,39 @@ class StudioPanels:
             if write>0:
                 canvas.create_rectangle(x,y+size-max(1,size*.18),x+(size-1)*write/write_max,y+size-1,fill="#b57624",outline="")
 
+    def _read(self,key,fn,done,failed):
+        if self.readers is not None:
+            self.readers.request(key,fn,done,failed)
+        else:
+            try:done(fn())
+            except Exception as exc:failed(exc)
+
     def refresh_history(self):
-        try:
-            selected=self.history_table.selection()
-            self.history_rows={r["id"]:r for r in list_runs(self.history_path)}
-            self.history_table.delete(*self.history_table.get_children())
+        def done(rows):
+            self.history_rows={r["id"]:r for r in rows}
+            result=[]
             for key,r in self.history_rows.items():
                 meta=r["metadata"]
                 d=r["latest"]
                 steps=d.get("training") or {}
-                self.history_table.insert("","end",iid=key,values=(
-                    datetime.fromtimestamp(r["started"]).strftime("%Y-%m-%d %H:%M"),
+                values=(datetime.fromtimestamp(r["started"]).strftime("%Y-%m-%d %H:%M"),
                     r["policy"],"Да" if meta.get("architecture",{}).get("memory_enabled") else "Нет",
-                    r["latest_steps"]-r["base_steps"],
-                    steps.get("updates","—"),r["completed"],
-                    f"{r['mean_life']:.1f}" if r["mean_life"] is not None else "—",r["crashes"],r["status"]))
-            self.history_table.selection_set([k for k in selected if k in self.history_rows])
+                    r["latest_steps"]-r["base_steps"],steps.get("updates","—"),r["completed"],
+                    f"{r['mean_life']:.1f}" if r["mean_life"] is not None else "—",r["crashes"],r["status"])
+                result.append((key,values,()))
+            update_rows(self.history_table,result)
+            self.history_cache.clear()
             self.history_text.set(f"{self.history_path} | последних сессий: {len(self.history_rows)}")
             self.render_history()
-        except Exception as exc:
-            self.history_text.set("История: "+str(exc))
+        self._read("history-list",lambda:list_runs(self.history_path),done,lambda exc:self.history_text.set("История: "+str(exc)))
+
+    def schedule_history(self):
+        if self.history_after is not None:
+            self.history_chart.after_cancel(self.history_after)
+        def draw():
+            self.history_after=None
+            self.render_history()
+        self.history_after=self.history_chart.after(120,draw)
 
     @staticmethod
     def history_series(d,metric):
@@ -306,13 +326,30 @@ class StudioPanels:
         return result
 
     def render_history(self):
+        if self.tabs.select()!=str(self.history_tab):
+            return
+        ids=tuple(self.history_table.selection()[:4])
+        if any(k not in self.history_cache for k in ids):
+            if self.history_pending==ids:
+                return
+            self.history_pending=ids
+            def done(data):
+                self.history_pending=None
+                # Bound cached history to the currently selected runs.
+                self.history_cache=data
+                self.render_history()
+            def failed(exc):
+                self.history_pending=None
+                self.history_text.set("История: "+str(exc))
+            self._read("history-detail",lambda:{k:read_run(self.history_path,k) for k in ids},done,failed)
+            return
         canvas=self.history_chart
         canvas.delete("all")
         colors=("#365eab","#25804b","#b57624","#8e5cb4")
         series,detail=[],[]
         try:
             for i,key in enumerate(self.history_table.selection()[:4]):
-                d=read_run(self.history_path,key)
+                d=self.history_cache[key]
                 r=d["run"]
                 last=d["samples"][-1]["data"] if d["samples"] else {}
                 series.append((colors[i],self.history_series(d,self.history_metric.get())))
@@ -353,8 +390,10 @@ class StudioPanels:
         if path:
             try:
                 # The DB retains the full history; this export is bounded to the latest 500 records per table.
-                Path(path).write_text(json.dumps([read_run(self.history_path,k) for k in ids],ensure_ascii=False,indent=2),encoding="utf-8")
-                self.status.set("Экспорт: последние 500 записей каждого типа на выбранную сессию")
+                def export_data():
+                    atomic_json(path,[read_run(self.history_path,k) for k in ids])
+                self._read("history-export",export_data,lambda _:self.status.set("Экспорт: последние 500 записей каждого типа на выбранную сессию"),
+                           lambda exc:messagebox.showerror("История",str(exc)))
             except Exception as exc:
                 messagebox.showerror("История",str(exc))
 
@@ -367,16 +406,13 @@ class StudioPanels:
         if self.latest is None:
             return
         st = self.latest
-        for tree in (self.action_table, self.episode_table):
-            tree.delete(*tree.get_children())
-        for name,n in st["actions"]:
-            self.action_table.insert("", "end", values=(name,n,f"{100*n/max(1,st['total_steps']):.1f}"))
-        for e in reversed(st["episodes"][-200:]):
-            self.episode_table.insert("", "end", values=(e["slot"],e["episode"],e["steps"],
-                                      f"{e['seconds']:.1f}",f"{e['reward']:+.3f}",e["reason"]))
+        update_rows(self.action_table,[(name,(name,n,f"{100*n/max(1,st['total_steps']):.1f}"),()) for name,n in st["actions"]])
+        update_rows(self.episode_table,[(f"{e['slot']}:{e['generation']}:{e['episode']}",(e["slot"],e["episode"],e["steps"],
+                                      f"{e['seconds']:.1f}",f"{e['reward']:+.3f}",e["reason"]),()) for e in reversed(st["episodes"][-200:])])
 
     def on_tab(self, _event):
-        self.render_charts()
+        if self.tabs.select()==str(self.monitor_tab):
+            self.render_charts()
         if self.tabs.select()==str(self.memory_tab):
             self.render_memory()
         if self.tabs.select()==str(self.history_tab):
