@@ -27,6 +27,8 @@ class BridgeClient:
         self._request_fields = None
         self._pending_reset = None
         self._auto_ack_episode = None
+        self.step_wait_ms = 0
+        self._timeout_ms = timeout_ms
 
     def request(self, command, **fields):
         # A timed-out receive still owns its outstanding request. Drain it
@@ -43,6 +45,7 @@ class BridgeClient:
 
     def receive(self):
         parts = self.socket.recv_multipart()
+        command = (self._request_fields or {}).get('command')
         self.outstanding = False
         self._request_fields = None
         if not 1 <= len(parts) <= 2 or len(parts[0])>256*1024:
@@ -59,6 +62,9 @@ class BridgeClient:
                                   header.get("frame_width") != 640 or
                                   header.get("frame_height") != 480):
             raise BridgeError("Invalid RGB frame")
+        if command == 'hello':
+            offered = header.get('step_wait_ms', 0)
+            self.step_wait_ms = min(20, offered, getattr(self, '_timeout_ms', 1000)//2) if type(offered) is int and offered > 0 else 0
         return header, frame
 
     def frame(self):
@@ -157,6 +163,10 @@ class BridgeClient:
         # The next intentional press must use a NEW step_id.
         deadline = time.monotonic() + timeout
         fields = dict(episode_id=episode_id, step_id=step_id, action_id=action_id)
+        wait_ms = getattr(self, 'step_wait_ms', 0)
+        if wait_ms:
+            fields['wait_ms'] = wait_ms
+        delay = .001
         if self.outstanding and self._request_fields["command"] == "status":
             self.request("status")
         while True:
@@ -195,7 +205,10 @@ class BridgeClient:
                 raise TimeoutError(
                     f"Step still pending; retry the same IDs, not a new step. "
                     f"episode={episode_id} step={step_id} action={action_id}; {diagnostic}")
-            time.sleep(0.02)
+            # New bridge waits on the completion condition; old bridge uses
+            # short adaptive polling without changing action identity.
+            time.sleep(.001 if wait_ms else delay)
+            delay = min(.02, delay*2)
 
     def close(self):
         if not self.socket.closed:
