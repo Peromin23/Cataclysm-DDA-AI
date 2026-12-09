@@ -23,6 +23,7 @@ from dataclasses import asdict
 from environment.instance_manager import ROOT
 from studio_panels import StudioPanels
 from demo_panel import DemoPanel
+from library_panel import LibraryPanel
 from environment.behavior_cloning import train as train_bc, Cancelled as BCCancelled
 
 
@@ -49,6 +50,8 @@ def main():
     manual_wait_frame=False
     bc_cancel=threading.Event()
     bc_progress=SimpleQueue()
+    queue_cancel=threading.Event()
+    queue_progress=SimpleQueue()
 
     config = tk.StringVar(value=args.config)
     exe = tk.StringVar()
@@ -412,7 +415,7 @@ def main():
                    autonomy_options={k:type(v)(auto_vars[k].get()) for k,v in auto_defaults.items()},
                    replay_options={k:type(v)(replay_vars[k].get()) for k,v in replay_defaults.items()},
                    evaluation_options={k:int(eval_vars[k].get()) for k in eval_defaults},
-                   history_path=panels.history_path)
+                   history_path=panels.history_path,demonstration_paths=list(demos.table.selection()))
         except Exception as exc:
             status.set(str(exc))
 
@@ -441,15 +444,51 @@ def main():
             if req is None:
                 return
             paths,out,bc_config=req
-            checkpoint=weights.get().strip() or None
+            resume_bc=demos.resume_path.get().strip() or None
+            checkpoint=None if resume_bc else weights.get().strip() or None
             bc_cancel.clear()
             submit("bc",train_bc,paths,out,config=bc_config,device=device.get(),checkpoint=checkpoint,
-                   model_options=model_options(),precision=model_vars["precision"].get(),cancel=bc_cancel,progress=bc_progress.put)
+                   model_options=model_options(),precision=model_vars["precision"].get(),cancel=bc_cancel,progress=bc_progress.put,resume=resume_bc)
         except Exception as exc:
             demos.train_text.set(str(exc))
 
     demos=DemoPanel(tabs,Path(os.environ.get("CDDA_AI_DATA_DIR",str(ROOT)))/"demos",
                     manual_action,begin_record,end_record,begin_bc,cancel_bc)
+
+    def experiment_settings():
+        cfg=json.loads(Path(config.get()).read_text(encoding='utf-8'))
+        cfg.update(executable=exe.get(),instance_count=int(count.get()),base_port=int(port.get()),frame_source=source.get(),offscreen=hidden.get(),keep_worlds=False)
+        if hidden.get():cfg['fixed_layout']=True
+        train_opts={k:type(v)(ppo_vars[k].get()) for k,v in defaults.items()}
+        PPOConfig(**train_opts)
+        return dict(config=cfg,device=device.get(),checkpoint=weights.get().strip() or None,seed=int(seed.get()),
+                    inference_options=dict(cache=model_vars['cache'].get(),deduplicate=model_vars['deduplicate'].get(),precision=model_vars['precision'].get(),max_frames=int(model_vars['microbatch'].get()),model_options=model_options()),
+                    training_options=train_opts,history_path=str(panels.history_path),demonstration_paths=list(demos.table.selection()),
+                    checkpoint_keep=int(checkpoint_keep.get()),checkpoint_interval=int(checkpoint_interval.get()))
+
+    def apply_model(info):
+        meta=info.get('metadata')
+        if meta:
+            if meta.get('factory')!='cdda_agent:create_model':raise ValueError('Неподдерживаемая модель')
+            a=meta['architecture']
+            model_vars['pool'].set('x'.join(map(str,a.get('adaptive_pool_size',[4,4]))))
+            model_vars['hidden'].set(str(a.get('gru_hidden_size',256)))
+            model_vars['mlp'].set(bool(a.get('mlp_heads',False)))
+            for k,default in (('memory_enabled',False),('memory_slots',512),('memory_dimension',256),('memory_read_heads',1)):
+                model_vars[k].set(bool(a.get(k,default)) if k=='memory_enabled' else str(a.get(k,default)))
+            if a.get('cnn_feature_size',256)!=256 or a.get('gru_num_layers',1)!=1:raise ValueError('Архитектура не поддерживается настройками Studio')
+        if info.get('kind')=='BC checkpoint':
+            demos.resume_path.set(info['path']);tabs.select(demos.tab)
+        else:
+            weights.set(info['path']);resume_path.set('')
+        library.model_text.set(json.dumps(info,ensure_ascii=False,default=str)[:2500])
+
+    def run_queue():
+        if not active and pending is None and not closing:
+            queue_cancel.clear();submit('queue',library.queue.run,queue_cancel,queue_progress.put)
+
+    library=LibraryPanel(tabs,Path(os.environ.get('CDDA_AI_DATA_DIR',str(ROOT))),submit,apply_model,experiment_settings,
+                         lambda:[weights.get(),resume_path.get(),demos.resume_path.get()],run_queue,queue_cancel.set)
 
     def step():
         if active and policy.get()!="manual" and not stopping and not running and pending is None and (last_snapshot or {}).get("ready"):
@@ -474,6 +513,9 @@ def main():
 
     def stop():
         nonlocal running, stopping
+        if pending is not None and kind=="queue":
+            queue_cancel.set()
+            return
         if pending is not None and kind=="bc":
             cancel_bc()
             return
@@ -596,6 +638,7 @@ def main():
         ready = bool((last_snapshot or {}).get("ready"))
         manual=policy.get()=="manual"
         recording=bool(((last_snapshot or {}).get("demonstration") or {}).get("recording"))
+        library.controls(not active and not busy and not stopping and not closing,busy and kind=="queue")
         demos.update_controls(active and manual and ready and not busy and not stopping and not manual_wait_frame,
                               recording,not active and not busy and not stopping and not closing,busy and kind=="bc")
         for w, normal in settings_widgets:
@@ -618,6 +661,11 @@ def main():
         nonlocal pending, active, running, stopping, last_sample, manual_wait_frame
         while True:
             try:
+                library.show_progress(queue_progress.get_nowait())
+            except Empty:
+                break
+        while True:
+            try:
                 demos.show_progress(bc_progress.get_nowait())
             except Empty:
                 break
@@ -632,9 +680,16 @@ def main():
                         status.set("Ручная игра: щёлкни по кадру на вкладке «Демонстрации».")
                     else:
                         status.set("Готово. Запусти агента или выполни один шаг.")
+                elif kind=="queue":
+                    library.refresh_jobs();library.refresh_models();status.set("Очередь завершена")
+                elif kind=="model_info":
+                    apply_model(result)
+                elif kind in ("model_import","resource_cleanup","resource_delete"):
+                    library.refresh_models();library.refresh_resources();status.set("Операция завершена")
                 elif kind=="bc":
                     demos.train_text.set("Готово: "+result["weights"]+f" | эпоха {result['selected_epoch']}")
                     weights.set(result["weights"])
+                    demos.resume_path.set("")
                     status.set("BC завершено; веса выбраны для следующего запуска")
                 elif kind=="manual_step":
                     last_sample=0
@@ -642,6 +697,8 @@ def main():
                     active = stopping = False
                     clear()
                     status.set("Остановлено")
+                    if library.auto.get() and not closing:
+                        library.clean(automatic=True)
                 elif kind == "sample":
                     draw(result)
                     if not result["ready"] and not (running and ((result.get("training") or {}).get("autonomy") or {}).get("enabled")):
