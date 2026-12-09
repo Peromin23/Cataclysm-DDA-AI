@@ -50,6 +50,8 @@ def main():
     activity=None
     controls_key=None
     preview_key=None
+    budget_key=None
+    last_budget=0.
     last_snapshot = None
     last_sample = 0.0
     graph_points = []
@@ -428,6 +430,12 @@ def main():
                 cfg["fixed_layout"] = True
             if not exe.get().strip():
                 raise ValueError("Укажи путь к EXE")
+            cfg=load_config(cfg)
+            if policy.get()=="training" and resume_path.get().strip() and weights.get().strip():
+                raise ValueError("Выберите либо начальные веса, либо PPO checkpoint в разделе «Обучение».")
+            if policy.get()=="training" and resume_path.get().strip():
+                Path(resume_path.get()).expanduser().resolve(strict=True)
+            persist_settings()
             checkpoint = None if policy.get()=="manual" else weights.get().strip() or None
             if checkpoint:
                 checkpoint = str(Path(checkpoint).resolve(strict=True))
@@ -542,6 +550,7 @@ def main():
         else:
             weights.set(info['path']);resume_path.set('')
         library.model_text.set(json.dumps(info,ensure_ascii=False,default=str)[:2500])
+        refresh_budget(force=True)
 
     def run_queue():
         if not controller.active and controller.pending is None and not controller.closing:
@@ -709,6 +718,91 @@ def main():
         log.delete("1.0","end")
         log.configure(state="disabled")
 
+    # Only UI choices are persisted; the launcher's managed EXE/config remain
+    # authoritative after an application update.
+    settings_path=Path(os.environ.get("CDDA_AI_DATA_DIR",str(ROOT)))/"studio-settings.json"
+    setting_vars=dict(count=count,port=port,source=source,hidden=hidden,keep=keep,policy=policy,device=device,
+                      weights=weights,seed=seed,preview=preview_enabled,resume=resume_path,checkpoint_dir=checkpoint_dir,
+                      checkpoint_interval=checkpoint_interval,checkpoint_keep=checkpoint_keep,
+                      bc_resume=demos.resume_path,cleanup_keep=library.keep,cleanup_days=library.days,
+                      cleanup_world_days=library.world_days,cleanup_auto=library.auto)
+    for prefix,values in (("model",model_vars),("ppo",ppo_vars),("auto",auto_vars),("replay",replay_vars),("eval",eval_vars),("bc",demos.vars)):
+        setting_vars.update({prefix+"."+k:v for k,v in values.items()})
+
+    def persist_settings():
+        if args.ui_check:
+            return
+        try:
+            save_settings(settings_path,setting_vars)
+        except Exception as exc:
+            status.set("Настройки не сохранены: "+str(exc))
+
+    def apply_profile(name):
+        if controller.active or controller.busy or controller.stopping:
+            return
+        if name=="cpu":
+            policy.set("training");device.set("cpu");count.set("1");model_vars["precision"].set("fp32")
+            model_vars["memory_enabled"].set(False);model_vars["microbatch"].set("1")
+            ppo_vars["horizon"].set("128");ppo_vars["microbatch"].set("1")
+            eval_vars["interval"].set("0");replay_vars["enabled"].set(False)
+            keep.set(False)
+        elif name=="cuda":
+            policy.set("training");device.set("cuda");count.set("2");model_vars["precision"].set("fp16")
+            model_vars["memory_enabled"].set(False);model_vars["microbatch"].set("4")
+            ppo_vars["horizon"].set("128");ppo_vars["microbatch"].set("4")
+            eval_vars["interval"].set("0")
+        else:
+            policy.set("manual");count.set("1");preview_enabled.set(True)
+        status.set("Профиль применён. Проверьте конфигурацию перед запуском.")
+        refresh_budget(force=True)
+
+    for label,key in (("Экономный CPU","cpu"),("CUDA FP16","cuda"),("Ручная игра","manual")):
+        w=ttk.Button(profile_bar,text=label,command=lambda p=key:apply_profile(p))
+        w.pack(side="left",padx=3)
+        settings_widgets.append((w,"normal"))
+    w=ttk.Button(profile_bar,text="Сохранить настройки",command=persist_settings)
+    w.pack(side="left",padx=3)
+    settings_widgets.append((w,"normal"))
+
+    def refresh_budget(force=False):
+        nonlocal budget_key,last_budget
+        if controller.active or controller.busy:
+            return
+        now=time.monotonic()
+        if not force and now-last_budget<.5:
+            return
+        last_budget=now
+        key=tuple(v.get() for v in [count,policy,*ppo_vars.values(),*model_vars.values(),*replay_vars.values(),*eval_vars.values()])
+        # Available system RAM changes even when parameters do not.
+        if key==budget_key and not force:
+            return
+        budget_key=key
+        try:
+            n=int(count.get())
+            mode=policy.get()
+            train={k:type(v)(ppo_vars[k].get()) for k,v in defaults.items()} if mode=="training" else {}
+            replay={k:type(v)(replay_vars[k].get()) for k,v in replay_defaults.items()} if mode=="training" else {}
+            eval_slots=int(eval_vars["slots"].get()) if mode=="training" and int(eval_vars["interval"].get()) else 0
+            b=forecast(n,mode,train,model_options(),replay,eval_slots)
+            typical=b["typical_bytes"]/1048576
+            upper=b["upper_buffer_bytes"]/1048576
+            # This game RSS is an observed short Windows test, not a limit.
+            game=(b["slots"]+b["evaluation_slots"])*1400
+            text=f"Буферы агента: ~{typical:.0f} МиБ (верхняя оценка {upper:.0f}). Игры: ~{game/1024:.1f} ГиБ по короткому тесту."
+            if b["evaluation_slots"]:
+                text+=f" Оценка может добавить {b['evaluation_slots']} игр."
+            try:
+                import psutil
+                free=psutil.virtual_memory().available/1048576
+                text+=f" Доступно сейчас: {free/1024:.1f} ГиБ."
+                if typical+game+512>free:
+                    text+=" ВНИМАНИЕ: возможна нехватка памяти."
+            except (ImportError,OSError):
+                pass
+            budget_text.set(text+" Без активаций модели, PyTorch и прочих процессов. Реальное потребление зависит от мира.")
+        except Exception as exc:
+            budget_text.set("Проверьте параметры: "+str(exc))
+
     def refresh_buttons():
         nonlocal controls_key
         busy = controller.busy
@@ -753,6 +847,7 @@ def main():
     def tick():
         nonlocal last_sample, manual_wait_frame, activity
         readers.poll()
+        refresh_budget()
         event=queue_progress.take()
         if event is not None:library.show_progress(event)
         event=bc_progress.take()
@@ -839,6 +934,7 @@ def main():
                     if controller.closing:
                         controller.shutdown()
                         readers.close()
+                        persist_settings()
                         root.destroy()
                         return
             elif controller.active:
@@ -870,6 +966,9 @@ def main():
     tabs.initialize(nav)
     try:
         read_config(config.get(), initial=True)
+        if not args.ui_check:
+            load_settings(settings_path,setting_vars)
+        refresh_budget(force=True)
         panels.reload_rewards()
         if not args.ui_check:
             demos.refresh()
