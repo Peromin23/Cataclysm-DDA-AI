@@ -1,5 +1,7 @@
 # Integration & Benchmark
 
+Current status (2026-12-09): Windows build and [four-update CPU training smoke](https://github.com/Peromin23/Cataclysm-DDA-AI/actions/runs/48063837541) passed (4096 transitions, checkpoint round-trip). CUDA and long-run policy quality are not verified. Historical run notes below preserve the order of earlier failures and fixes; they do not represent the current project status.
+
 ## Run on the target machine
 
 Build an actual desktop game with CMake TILES=ON and CDDA_AI_BRIDGE=ON.
@@ -138,7 +140,7 @@ The workflow is not yet verified by an actual Windows build. The CI runner
 does not represent the target RTX 4060 Ti GPU and cannot certify performance.
 Check Actions logs for errors; do not assume an artifact exists before success.
 
-## Status
+## Historical integration status
 
 Quick C++/Python/wire CI was verified successful on earlier commits in this
 integration stage. Benchmark unit tests have been added, but no real game
@@ -167,3 +169,7 @@ Run 47820065724 completed with both visible capture sources timing out before wo
 Run 47822249639 compiled, installed and published the new executable successfully. Both real-game capture trials reported the actual startup debug error immediately: options.cpp:4371 requested non-existing option GENERIC_PROFESSION_ID, stage save_world_options (also covered avatar reset). Character::Character calls profession::has_initialized(), which accesses the data-driven option when game::new_game is false. The managed path now explicitly sets new_game before reconstructing the avatar, both at creation and detachment, and traces activation/avatar reset separately. This preserves the existing profession initialization guard and does not invent a default option. Runtime confirmation pending.
 
 Dedicated two-instance model integration: commit marker [ai-model-smoke] runs the same Windows workflow with the latest known successful binary (b0d3168e, run 47980573560). CPU PyTorch 2.7.1, mandatory model shape/adapter tests, two independent trials of 2 concurrent instances and 20 model-selected batches: hidden ASCII recovery, visible human control. Checks include unchanged state_dict SHA-256, actor/critic output, FIFO/reward/step identity, duplicate step, pause/reconnect, explicit reset, and healthy-peer lease/identity across reset and owned-process recovery. No training or image persistence. Fixed the vector keepalive omission for non-participating healthy peers during single-slot reset/recovery; regression test uses a slow fake reset with the supervisor lock held. Actual game verification is pending. Old binary artifact expires after three days; refresh reference or request a new build when necessary.
+
+## Next benchmark (proposed)
+
+Measure end-to-end trained transitions/s including PPO update, not only inference; CPU/GPU, 1/2/4/8 slots as resources permit, FP32 vs AMP, cache/dedup on/off, RAM/VRAM, rollout/update/reset and capture timing, stability. Standard rollout 4*256=1024 transitions, 4 epochs => 40960 frame presentations in PPO forward (plus bootstrap and backward), excluding inference. Compare random and trained policies on matching seeds and decision budgets; no proof of GPU performance or learning quality from CPU smoke alone. Verify ASCII menus and human fallback visually in Studio. See ROADMAP.md.
