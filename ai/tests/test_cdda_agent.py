@@ -58,6 +58,91 @@ class ModelTests(unittest.TestCase):
         a.predict(pixels,infos)
         np.testing.assert_allclose(a.transition_memory(infos[1])[0],0)
 
+    def test_trainable_bank_and_sequence_equivalence(self):
+        import torch
+        from cdda_agent import CDDAAgent
+        torch.manual_seed(17)
+        model=CDDAAgent(num_actions=3,cnn_feature_size=8,gru_hidden_size=8,
+                        memory_enabled=True,memory_slots=8,memory_dimension=4,memory_read_heads=2)
+        features=torch.randn(2,6,8)
+        state=model.initial_hidden(2)
+        logits,values,after=model.recurrent_features(features,state)
+        # Read-before-write: empty bank has no effect on the first action.
+        first,_=model.temporal.sequence(features[:,:1],state[0])
+        base_logits,base_values=model.actor_critic(first)
+        torch.testing.assert_close(logits[:,:1],base_logits)
+        torch.testing.assert_close(values[:,:1],base_values)
+        with torch.no_grad():
+            h=model.initial_hidden(2)
+            steps=[]
+            for t in range(features.shape[1]):
+                a,b,h=model.recurrent_features(features[:,t:t+1],h)
+                steps.append(a)
+            torch.testing.assert_close(torch.cat(steps,dim=1),logits)
+            for x,y in zip(h,after):
+                torch.testing.assert_close(x,y)
+        # Reward/actor gradients on later actions reach the earlier writes.
+        (logits[:,-1].square().sum()+values[:,-1].square().sum()).backward()
+        for layer in (model.memory_bank.query,model.memory_bank.read_gate,model.memory_bank.fusion,
+                      model.memory_bank.write_key,model.memory_bank.write_value,
+                      model.memory_bank.write_gate,model.memory_bank.write_address):
+            grad=layer.weight.grad
+            self.assertIsNotNone(grad)
+            self.assertTrue(torch.isfinite(grad).all())
+            self.assertGreater(float(grad.abs().sum()),0.)
+        self.assertEqual(tuple(after[1].shape),(8,2,9))
+        self.assertTrue((after[1][:,:,-1]>=0).all() and (after[1][:,:,-1]<=1).all())
+
+    def test_bank_adapter_identity_and_weight_upgrade(self):
+        import tempfile
+        import torch
+        from environment.model_adapter import ModelAdapter
+        from environment.checkpoint import FORMAT,architecture
+        from environment.env import load_manifest
+        from environment.frame_buffer import SHAPE
+        factory="cdda_agent:create_model"
+        base_options=dict(cnn_feature_size=8,gru_hidden_size=8)
+        bank_options=dict(base_options,memory_enabled=True,memory_slots=8,memory_dimension=4,memory_read_heads=2)
+        count=20
+        base=ModelAdapter(factory,count,device="cpu",model_options=base_options)
+        self.assertIsNone(base.model.memory_bank)
+        with tempfile.TemporaryDirectory() as tmp:
+            file=Path(tmp)/"weights.pt"
+            torch.save(dict(format=FORMAT,metadata=dict(factory=factory,
+                architecture=architecture(factory,base_options),manifest_hash=load_manifest()[2],
+                observation_shape=list(SHAPE)),model=base.model.state_dict()),file)
+            a=ModelAdapter(factory,count,device="cpu",checkpoint=str(file),model_options=bank_options,cache=True)
+            for k,v in base.model.state_dict().items():
+                torch.testing.assert_close(v,a.model.state_dict()[k])
+            file=Path(tmp)/"bank.pt"
+            torch.save(a.model.state_dict(),file)
+            with self.assertRaises((ValueError,RuntimeError)):
+                ModelAdapter(factory,count,device="cpu",checkpoint=str(file),model_options=base_options)
+        # Fast tiny encoder; full-size observation/identity interface remains unchanged.
+        a.model.cnn=torch.nn.Sequential(torch.nn.AdaptiveAvgPool2d((1,1)),
+                                        torch.nn.Flatten(),torch.nn.Linear(3,8))
+        pixels=np.zeros((2,10,3,480,640),np.uint8)
+        pixels[1,-1]=127
+        infos=[dict(instance_id=str(i),generation_id="g",episode_id=1,
+                    capture_profile_id="p",step_id=0) for i in range(2)]
+        a.predict(pixels,infos)
+        first=[a.transition_bank(i,before=True,after=True) for i in infos]
+        for before,after in first:
+            np.testing.assert_array_equal(before,0)
+            self.assertGreater(float(np.abs(after).sum()),0)
+        a.predict(pixels,infos)
+        for i,(_,after) in zip(infos,first):
+            np.testing.assert_array_equal(a.transition_bank(i,before=False,after=True)[1],after)
+        a.clear_cache()
+        infos[0].update(episode_id=2,step_id=0)
+        infos[1]["step_id"]=1
+        a.predict(pixels,infos)
+        np.testing.assert_array_equal(a.transition_bank(infos[0],before=True,after=False)[0],0)
+        np.testing.assert_array_equal(a.transition_bank(infos[1],before=True,after=False)[0],first[1][1])
+        a.reset_memory()
+        a.predict(pixels,infos)
+        np.testing.assert_array_equal(a.transition_bank(infos[1],before=True,after=False)[0],0)
+
     def test_manifest_and_adapter(self):
         from environment.model_adapter import ModelAdapter
         count = len(json.loads((AI / "config/actions.json").read_text(encoding="utf-8"))["actions"])

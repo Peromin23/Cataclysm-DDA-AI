@@ -39,6 +39,7 @@ def main():
     p.add_argument("--output",required=True,type=Path)
     p.add_argument("--device",default="cpu")
     p.add_argument("--cycles",type=int,default=4)
+    p.add_argument("--memory-bank",action="store_true",help="Exercise the optional trainable bank")
     p.add_argument("--binary-commit",default="local")
     args=p.parse_args()
     if args.cycles<1:
@@ -57,7 +58,7 @@ def main():
     ppo=PPOConfig()
     report=dict(status="failed",binary_commit=args.binary_commit,device=args.device,
                 binary_sha256=hashlib.sha256(args.exe.read_bytes()).hexdigest(),
-                target_cycles=args.cycles,slots=4,horizon=ppo.horizon,updates=[],
+                target_cycles=args.cycles,slots=4,horizon=ppo.horizon,updates=[],memory_bank=args.memory_bank,
                 limitation="Fresh test weights; no evaluation until update 9; CPU run is not GPU validation.")
     start=time.monotonic()
     def write():
@@ -65,7 +66,8 @@ def main():
         (out/"ci-summary.json").write_text(json.dumps(report,indent=2,ensure_ascii=False,default=str,allow_nan=False),encoding="utf-8")
     try:
         session.start(cfg,policy="training",device=args.device,seed=123,
-                      inference_options=dict(cache=True,deduplicate=True,max_frames=4),
+                      inference_options=dict(cache=True,deduplicate=True,max_frames=4,
+                                             model_options=dict(memory_enabled=args.memory_bank)),
                       checkpoint_directory=out/"checkpoints",checkpoint_interval=1,
                       checkpoint_keep=max(5,args.cycles+1),
                       autonomy_options=dict(enabled=True,retries=3),
@@ -90,7 +92,9 @@ def main():
                 check(current!=previous,"Weights unchanged after PPO")
                 status=session.trainer.status()
                 check(status["trained_steps"]==update*4*ppo.horizon,"Wrong trained transition count")
-                check(status["optimizer_steps"]==ppo.epochs*(4*ppo.horizon//ppo.minibatch),"Wrong optimizer step count")
+                minimum=ppo.epochs*(4*ppo.horizon//ppo.minibatch)
+                check(status["optimizer_steps"]>=minimum if args.memory_bank else status["optimizer_steps"]==minimum,
+                      "Wrong optimizer step count")
                 check(all(math.isfinite(float(status[k])) for k in ("actor_loss","value_loss","entropy","approx_kl","clip_fraction")),"Nonfinite PPO metrics")
                 check(not session.trainer.buffer.rows,"Rollout was not cleared")
                 saved=Path(session.checkpoints.last_path)

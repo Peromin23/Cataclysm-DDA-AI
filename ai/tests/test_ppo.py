@@ -82,6 +82,71 @@ class OptimizerTests(unittest.TestCase):
         self.assertTrue(any(not torch.equal(a,b) for a,b in zip(before,model.parameters())))
         self.assertTrue(all(np.isfinite(v) for v in metrics.values()))
 
+    def test_bank_ppo_segment_snapshots_and_gradients(self):
+        import torch
+        from cdda_agent import CDDAAgent
+        torch.manual_seed(22)
+        model=CDDAAgent(num_actions=2,cnn_feature_size=4,gru_hidden_size=4,
+                        memory_enabled=True,memory_slots=8,memory_dimension=4,memory_read_heads=2)
+        model.cnn=torch.nn.Sequential(torch.nn.Flatten(),torch.nn.Linear(4,4))
+        adapter=SimpleNamespace(torch=torch,model=model,device=torch.device("cpu"),
+                                precision="fp32",clear_cache=lambda:None,recurrent=True,bank_enabled=True)
+        snapshots={}
+        def snap(i):
+            return snapshots[(i["instance_id"],i["episode_id"],i["step_id"])]
+        adapter.transition_memory=lambda i:snap(i)[:2]
+        adapter.transition_bank=lambda i,*,before,after: (snap(i)[2] if before else None,
+                                                           snap(i)[3] if after else None)
+        trainer=PPOTrainer(adapter,PPOConfig(horizon=5,epochs=2,minibatch=4,sequence_length=3),2)
+        states=[model.initial_hidden(1) for _ in range(2)]
+        expected={}
+        for step in range(5):
+            for slot in range(2):
+                h=states[slot]
+                x=np.full((3,1,2,2),step*40+slot*15,np.uint8)
+                y=x.copy(); y[-1]=(step+1)*40+slot*15
+                a,b=info(step),info(step+1)
+                a["instance_id"]=b["instance_id"]=str(slot)
+                before,bank_before=(t.detach().numpy()[:,0].copy() for t in h)
+                with torch.no_grad():
+                    logits,v,h=model.forward_step(torch.from_numpy(x[-1:]).float()/255,h)
+                    lp=torch.distributions.Categorical(logits=logits).log_prob(torch.tensor([step%2]))
+                    _,nv,_=model.forward_step(torch.from_numpy(y[-1:]).float()/255,h)
+                states[slot]=h
+                after,bank_after=(t.detach().numpy()[:,0].copy() for t in h)
+                snapshots[(str(slot),1,step)]=(before,after,bank_before,bank_after)
+                terminal=step==4 and slot==0
+                truncated=step==4 and slot==1
+                trainer.record(slot,x,a,(y,float(step+1),terminal,truncated,b),step%2,v.item(),lp.item())
+                if step==4:
+                    expected[len(trainer.buffer.rows)-1]=0. if terminal else nv.item()
+        rows=trainer.buffer.rows
+        self.assertEqual(sum(r.bank_before is not None for r in rows),4)
+        self.assertEqual(sum(r.bank_after is not None for r in rows),1)
+        boot=trainer._bootstrap()
+        for i,v in expected.items():
+            self.assertAlmostEqual(boot[i],v,places=5)
+        visited=[]
+        with torch.no_grad():
+            for batch in trainer._minibatches(rows):
+                self.assertLessEqual(sum(map(len,batch)),4)
+                for ix in batch:
+                    self.assertIsNotNone(rows[ix[0]].bank_before)
+                    logits,values=trainer._recurrent_forward([rows[i].window for i in ix],
+                        rows[ix[0]].hidden_before,rows[ix[0]].bank_before)
+                    logp=torch.distributions.Categorical(logits=logits).log_prob(
+                        torch.tensor([rows[i].action for i in ix]))
+                    np.testing.assert_allclose(logp.numpy(),[rows[i].log_prob for i in ix],atol=1e-5)
+                    np.testing.assert_allclose(values.numpy(),[rows[i].value for i in ix],atol=1e-5)
+                    visited.extend(ix.tolist())
+        self.assertEqual(sorted(visited),list(range(10)))
+        weights=model.memory_bank.write_value.weight.detach().clone()
+        metrics=trainer.update()
+        self.assertEqual(trainer.trained_steps,10)
+        self.assertTrue(all(np.isfinite(v) for v in metrics.values()))
+        self.assertFalse(torch.equal(weights,model.memory_bank.write_value.weight))
+        self.assertFalse(trainer.buffer.rows)
+
     def test_tiny_training(self):
         import torch
         class Net(torch.nn.Module):
