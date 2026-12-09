@@ -200,6 +200,8 @@ class AgentSession:
                     raise ValueError("Invalid initial batch")
                 for i in range(n):
                     self._initial(i, batch[i], infos[i])
+            if self.memory_budget is not None:
+                self.memory_budget=check_memory(self.memory_budget,AutonomyConfig(**(autonomy_options or {})).min_ram_mib)
             self.model_card_metadata["capture_profiles"]=sorted(set(x["capture_profile_id"] for x in self.infos))
             self.model_card_metadata["frame_source"]=cfg.get("frame_source")
             self.model_card_metadata["action_input"]="previous-action-residual-v1" if getattr(self.model,"action_input",False) else None
@@ -660,8 +662,10 @@ class AgentSession:
             raise ValueError("Human action outside manual mode")
         elif self.model is not None:
             if isinstance(self.model, ModelAdapter):
-                pixels = np.stack([obs[-1] for obs in self.observations]) if self.model.recurrent else np.stack(self.observations)
-                actions, values, probs = self.model.select(pixels, self.infos, deterministic=self.deterministic_actions)
+                if self.model.recurrent:
+                    actions,values,probs=self.model.select_latest([obs[-1] for obs in self.observations],self.infos,deterministic=self.deterministic_actions)
+                else:
+                    actions, values, probs = self.model.select(np.stack(self.observations), self.infos, deterministic=self.deterministic_actions)
             else:
                 actions, values, probs = self.model.select(np.stack(self.observations))
         else:
