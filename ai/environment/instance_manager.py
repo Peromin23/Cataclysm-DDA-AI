@@ -301,6 +301,7 @@ class InstanceManager:
         self._running = False
         self._closed = False
         self.vector_env = ManagedVector(self)
+        self.lazy_history = False
 
     def _index(self, index):
         if type(index) is not int or not 0 <= index < len(self.slots):
@@ -315,7 +316,10 @@ class InstanceManager:
         slot = next(s for s in self.slots if s.port == port)
         if slot.token != token:
             raise RuntimeError("Stale endpoint")
-        return self._env_factory(slot, self.config)
+        env = self._env_factory(slot, self.config)
+        if isinstance(env, ManagedEnv):
+            env.lazy_history = self.lazy_history
+        return env
 
     def _spawn(self, slot):
         c = self.config
