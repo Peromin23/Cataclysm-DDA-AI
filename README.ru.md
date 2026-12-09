@@ -1,5 +1,7 @@
 # Cataclysm-DDA-AI
 
+<img src="ai/docs/media/logo.svg" alt="CDDA AI logo" width="84" align="right" />
+
 **Учимся выживать в постапокалипсисе с помощью визуального агента.**
 
 [English](README.md) · [Документация](ai/docs/README.md) · [Релизы](https://github.com/Peromin23/Cataclysm-DDA-AI/releases) · [История изменений](CHANGELOG.md)

@@ -1,5 +1,7 @@
 # Cataclysm-DDA-AI
 
+<img src="ai/docs/media/logo.svg" alt="CDDA AI logo" width="84" align="right" />
+
 **Teaching a visual agent to survive the apocalypse.**
 
 [Русский](README.ru.md) · [Documentation](ai/docs/README.md) · [Releases](https://github.com/Peromin23/Cataclysm-DDA-AI/releases) · [Changelog](CHANGELOG.md)

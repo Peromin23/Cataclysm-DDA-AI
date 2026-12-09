@@ -13,7 +13,7 @@ Most detailed technical documents are currently in Russian; protocol and benchma
 - [Architecture](ARCHITECTURE.md), [API](API.md), [Python environment](PYTHON_ENVIRONMENT.md)
 - [Bridge and build](BRIDGE.md), [frame capture](FRAME_CAPTURE.md), [offscreen](OFFSCREEN.md), [input controller](INPUT_CONTROLLER.md)
 - [Episode manager](EPISODE_MANAGER.md), [instance manager](INSTANCE_MANAGER.md)
-- [Release process](RELEASE.md), [verification status](STATUS.md)
+- [Release process](RELEASE.md), [verification status](STATUS.md), [repository administration](REPOSITORY_SETUP.md)
 - [Upstream game documentation](../../doc/)
 
 ## Research / Исследования
