@@ -229,7 +229,12 @@ class ManagedVector:
         with m._lock:
             m._require_running()
             m._scan()
-            indices = range(self.num_envs) if method in ("reset", "reset_rows", "step", "step_rows", "heartbeat") else [m._index(args[0])]
+            if method == "reset_many":
+                indices = [m._index(i) for i in args[0]]
+                if len(indices)!=len(set(indices)):
+                    raise ValueError("Duplicate reset slot")
+            else:
+                indices = range(self.num_envs) if method in ("reset", "reset_rows", "step", "step_rows", "heartbeat") else [m._index(args[0])]
             lost = {i: m._lost(m.slots[i]) for i in indices if m.slots[i].recovery_required}
             if lost:
                 if method in ("step", "step_rows"):
@@ -243,6 +248,15 @@ class ManagedVector:
                     finally:
                         m._scan()
                     raise VectorError(rows, lost)
+                if method == "reset_many":
+                    try:
+                        rows = m._vector.reset_many(i for i in indices if i not in lost)
+                    except VectorError as exc:
+                        rows = exc.results
+                        lost.update(exc.errors)
+                    finally:
+                        m._scan()
+                    raise VectorError(rows,lost)
                 raise VectorError({}, lost)
             try:
                 return getattr(m._vector, method)(*args)
@@ -260,6 +274,9 @@ class ManagedVector:
 
     def step(self, actions):
         return self._call("step", actions)
+
+    def reset_many(self, indices):
+        return self._call("reset_many", list(indices))
 
     def reset_at(self, index):
         return self._call("reset_at", index)
