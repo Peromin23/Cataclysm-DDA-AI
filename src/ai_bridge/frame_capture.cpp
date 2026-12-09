@@ -117,24 +117,18 @@ captured_frame frame_capture::capture( const draw_scene &draw, std::string profi
     require( SDL_SetRenderViewport( r, nullptr ), "reset capture viewport" );
     require( SDL_SetRenderClipRect( r, nullptr ), "reset capture clip" );
     require( SDL_SetRenderScale( r, 1.0f, 1.0f ), "reset capture scale" );
-    const SDL_Rect bounds{ 0, 0, capture_profile::width, capture_profile::height };
-    surface_ptr read( SDL_RenderReadPixels( r, &bounds ) );
-    if( !read ) {
-        fail( "SDL_RenderReadPixels" );
-    }
-    surface_ptr rgb( SDL_ConvertSurface( read.get(), SDL_PIXELFORMAT_RGB24 ) );
-    if( !rgb ) {
-        fail( "SDL_ConvertSurface" );
-    }
-    if( rgb->w != capture_profile::width || rgb->h != capture_profile::height ||
-        rgb->pitch < static_cast<int>( capture_profile::row_bytes ) ) {
-        throw std::runtime_error( "unexpected offscreen surface dimensions" );
-    }
-    locked_surface lock( rgb.get() );
-    const auto pitch = static_cast<std::size_t>( rgb->pitch );
-    return { pack_rgb24( static_cast<const std::uint8_t *>( rgb->pixels ),
-                         pitch * static_cast<std::size_t>( rgb->h ), pitch ),
-             std::move( profile_id ) };
+    // This is a private software renderer with a persistent backing surface.
+    // Flush queued draws before reading it; convert directly into the wire buffer.
+    require( SDL_FlushRenderer( r ), "SDL_FlushRenderer" );
+    SDL_Surface *surface = impl_->surface.get();
+    locked_surface lock( surface );
+    std::vector<std::uint8_t> rgb( capture_profile::bytes );
+    require( SDL_ConvertPixels( capture_profile::width, capture_profile::height,
+                                surface->format, surface->pixels, surface->pitch,
+                                SDL_PIXELFORMAT_RGB24, rgb.data(),
+                                static_cast<int>( capture_profile::row_bytes ) ),
+             "SDL_ConvertPixels" );
+    return { std::move( rgb ), std::move( profile_id ) };
 }
 
 captured_frame frame_capture::read_game_target( SDL_Renderer &renderer, int width, int height )
@@ -155,15 +149,14 @@ captured_frame frame_capture::read_game_target( SDL_Renderer &renderer, int widt
     require( SDL_SetSurfaceBlendMode( read.get(), SDL_BLENDMODE_NONE ), "game frame blend" );
     require( SDL_BlitSurfaceScaled( read.get(), nullptr, scaled.get(), nullptr,
                                    SDL_SCALEMODE_LINEAR ), "scale game frame" );
-    surface_ptr rgb( SDL_ConvertSurface( scaled.get(), SDL_PIXELFORMAT_RGB24 ) );
-    if( !rgb || rgb->pitch < static_cast<int>( capture_profile::row_bytes ) ) {
-        fail( "convert game frame to RGB24" );
-    }
-    locked_surface lock( rgb.get() );
-    const auto pitch = static_cast<std::size_t>( rgb->pitch );
-    return { pack_rgb24( static_cast<const std::uint8_t *>( rgb->pixels ),
-                         pitch * static_cast<std::size_t>( rgb->h ), pitch ),
-             "human-rgb640x480-v1" };
+    locked_surface lock( scaled.get() );
+    std::vector<std::uint8_t> rgb( capture_profile::bytes );
+    require( SDL_ConvertPixels( capture_profile::width, capture_profile::height,
+                                scaled->format, scaled->pixels, scaled->pitch,
+                                SDL_PIXELFORMAT_RGB24, rgb.data(),
+                                static_cast<int>( capture_profile::row_bytes ) ),
+             "convert game frame to RGB24" );
+    return { std::move( rgb ), "human-rgb640x480-v1" };
 }
 
 void frame_capture::save_bmp( const captured_frame &frame, const std::filesystem::path &path )
