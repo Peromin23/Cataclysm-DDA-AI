@@ -5,11 +5,15 @@ import tkinter as tk
 from tkinter import ttk,filedialog,messagebox,simpledialog
 from environment.library import model_files,model_info,import_model,delete_model,resource_inventory,cleanup_candidates,cleanup,stopped_worlds,delete_world
 from environment.experiment_queue import ExperimentQueue
+from studio_widgets import update_rows
 
 class LibraryPanel:
-    def __init__(self,tabs,root,submit,apply_model,settings,protected,on_run,on_cancel):
+    def __init__(self,tabs,root,submit,apply_model,settings,protected,on_run,on_cancel,readers=None):
         self.root=Path(root)
         self.submit=submit
+        self.readers=readers
+        self.idle=True
+        self.model_rows={}
         self.apply_model=apply_model
         self.settings=settings
         self.protected=protected
@@ -19,6 +23,7 @@ class LibraryPanel:
         tabs.add(self.models,text="Модели")
         self.model_table=self.table(self.models,("path","type","size"),("Файл","Тип","МиБ"),(660,140,80))
         self.model_text=tk.StringVar()
+        self.model_table.bind('<<TreeviewSelect>>',lambda _:self.model_detail())
         ttk.Label(self.models,textvariable=self.model_text,wraplength=1100).pack(fill="x")
         b=ttk.Frame(self.models);b.pack(fill="x")
         for label,fn in (("Обновить",self.refresh_models),("Импорт весов",self.import_weights),
@@ -27,15 +32,17 @@ class LibraryPanel:
         self.resources=ttk.Frame(tabs,padding=10)
         tabs.add(self.resources,text="Ресурсы")
         self.resource_table=self.table(self.resources,("category","count","size"),("Категория","Файлов","МиБ"),(240,120,120))
+        self.resource_files=self.table(self.resources,('category','path','size'),('Категория','Крупнейшие файлы (до 200)','МиБ'),(130,650,80))
         self.resource_text=tk.StringVar()
         ttk.Label(self.resources,textvariable=self.resource_text,wraplength=1100).pack(fill="x")
+        limits=ttk.Frame(self.resources);limits.pack(fill='x')
         bar=ttk.Frame(self.resources);bar.pack(fill="x")
         self.keep=tk.StringVar(value="5")
         self.days=tk.StringVar(value="30")
         self.world_days=tk.StringVar(value="0")
         for label,var in (("Оставить checkpoint на запуск",self.keep),("Возраст replay, дней",self.days),("Временные миры, дней (0=нет)",self.world_days)):
-            ttk.Label(bar,text=label).pack(side="left")
-            ttk.Entry(bar,textvariable=var,width=5).pack(side="left",padx=4)
+            ttk.Label(limits,text=label).pack(side="left")
+            ttk.Entry(limits,textvariable=var,width=5).pack(side="left",padx=4)
         self.button(bar,"Обновить",self.refresh_resources)
         self.button(bar,"Очистить служебные",self.clean)
         self.button(bar,"Удалить остановленный мир",self.remove_world)
@@ -70,13 +77,15 @@ class LibraryPanel:
         for key,label,width in zip(cols,labels,widths):
             t.heading(key,text=label);t.column(key,width=width)
         y=ttk.Scrollbar(frame,orient="vertical",command=t.yview);t.configure(yscrollcommand=y.set)
-        y.pack(side="right",fill="y");t.pack(fill="both",expand=True)
+        x=ttk.Scrollbar(frame,orient='horizontal',command=t.xview);t.configure(xscrollcommand=x.set)
+        x.pack(side='bottom',fill='x');y.pack(side="right",fill="y");t.pack(fill="both",expand=True)
         return t
 
     def button(self,parent,label,fn):
         b=ttk.Button(parent,text=label,command=fn);b.pack(side="left",padx=3);self.buttons.append(b)
 
     def controls(self,idle,queue_running):
+        self.idle=idle
         for b in self.buttons:
             b.configure(state="normal" if idle else "disabled")
         self.cancel.configure(state="normal" if queue_running else "disabled")
@@ -89,12 +98,31 @@ class LibraryPanel:
         if tabs.select()==str(self.resources):self.refresh_resources()
         if tabs.select()==str(self.experiments):self.refresh_jobs()
 
+    def _read(self,key,fn,done,failed):
+        if self.readers is not None:
+            self.readers.request(key,fn,done,failed)
+        else:
+            try:done(fn())
+            except Exception as exc:failed(exc)
+
     def refresh_models(self):
-        try:
-            self.model_table.delete(*self.model_table.get_children())
-            for m in model_files(self.root):
-                self.model_table.insert("","end",iid=m["path"],values=(m["path"],m["kind"],f"{m['size']/1048576:.1f}"))
-        except Exception as exc:self.model_text.set(str(exc))
+        def done(models):
+            self.model_rows={m["path"]:m for m in models}
+            update_rows(self.model_table,[(m["path"],(m["path"],m["kind"],f"{m['size']/1048576:.1f}"),()) for m in models])
+            self.model_detail()
+        self._read("models",lambda:model_files(self.root),done,lambda exc:self.model_text.set(str(exc)))
+
+    def model_detail(self):
+        s=self.model_table.selection()
+        if s and s[0] in self.model_rows:
+            self.describe_model(self.model_rows[s[0]])
+
+    def describe_model(self,info):
+        m=info.get("metadata") or {}
+        a=m.get("architecture") or {}
+        self.model_text.set(f"{Path(info['path']).name} | {info.get('kind','—')} | шагов {info.get('steps','—')} | PPO {info.get('updates','—')}\n"
+            f"Сетка {a.get('adaptive_pool_size','—')}, GRU {a.get('gru_hidden_size','—')}, банк {'да' if a.get('memory_enabled') else 'нет / неизвестно'} | "
+            f"Кадры: {m.get('frame_source','—')} | родитель: {info.get('parent') or '—'}\n{info['path']}")
 
     def import_weights(self):
         p=filedialog.askopenfilename(filetypes=[("PyTorch","*.pt *.pth")])
@@ -118,15 +146,20 @@ class LibraryPanel:
             self.submit("resource_delete",delete_model,s[0],self.root,self.protected()+self.queue.protected())
 
     def refresh_resources(self):
-        self.resource_table.delete(*self.resource_table.get_children())
-        totals={}
-        for r in resource_inventory(self.root):
-            n,size=totals.get(r["category"],(0,0));totals[r["category"]]=(n+1,size+r["size"])
-        for k,(n,size) in totals.items():
-            self.resource_table.insert("","end",values=(k,n,f"{size/1048576:.1f}"))
-        import shutil
-        free=shutil.disk_usage(self.root).free/1048576 if self.root.exists() else 0
-        self.resource_text.set(f"Всего: {sum(v[1] for v in totals.values())/1048576:.1f} МиБ | свободно: {free:.0f} МиБ")
+        def scan():
+            import shutil
+            totals={}
+            inventory=resource_inventory(self.root)
+            for r in inventory:
+                n,size=totals.get(r["category"],(0,0));totals[r["category"]]=(n+1,size+r["size"])
+            free=shutil.disk_usage(self.root).free/1048576 if self.root.exists() else 0
+            return totals,sorted(inventory,key=lambda r:r["size"],reverse=True)[:200],free
+        def done(result):
+            totals,files,free=result
+            update_rows(self.resource_table,[(k,(k,n,f"{size/1048576:.1f}"),()) for k,(n,size) in sorted(totals.items())])
+            update_rows(self.resource_files,[(r["path"],(r["category"],r["path"],f"{r['size']/1048576:.1f}"),()) for r in files])
+            self.resource_text.set(f"Всего: {sum(v[1] for v in totals.values())/1048576:.1f} МиБ | свободно: {free:.0f} МиБ")
+        self._read("resources",scan,done,lambda exc:self.resource_text.set(str(exc)))
 
     def clean(self,automatic=False):
         try:
@@ -134,13 +167,20 @@ class LibraryPanel:
             protected=self.protected()+self.queue.protected()
             if self.queue.error:
                 raise RuntimeError("Нельзя чистить файлы: очередь повреждена, неизвестны используемые веса")
-            paths=cleanup_candidates(self.root,keep,days,protected,world_days)
-            if not paths:
-                self.resource_text.set("Нет служебных файлов для очистки")
-                return
-            preview="\n".join(str(p.relative_to(self.root.resolve())) for p in paths[:12])
-            if automatic or messagebox.askyesno("Очистка",f"Удалить {len(paths)} старых служебных файлов/каталогов?\n\n"+preview+("\n…" if len(paths)>12 else "")):
-                self.submit("resource_cleanup",cleanup,self.root,keep,days,protected,world_days,expected=paths)
+            def done(paths):
+                if not self.idle:
+                    self.resource_text.set("Очистка отменена: другая операция уже запущена")
+                    return
+                if not paths:
+                    self.resource_text.set("Нет служебных файлов для очистки")
+                    return
+                preview="\n".join(str(p.relative_to(self.root.resolve())) for p in paths[:12])
+                if automatic or messagebox.askyesno("Очистка",f"Удалить {len(paths)} старых служебных файлов/каталогов?\n\n"+preview+("\n…" if len(paths)>12 else "")):
+                    # Re-evaluate the protection set at confirmation time.
+                    current=self.protected()+self.queue.protected()
+                    if self.queue.error or not self.submit("resource_cleanup",cleanup,self.root,keep,days,current,world_days,expected=paths):
+                        self.resource_text.set("Очистка не запущена: состояние изменилось")
+            self._read("cleanup-preview",lambda:cleanup_candidates(self.root,keep,days,protected,world_days),done,lambda exc:self.resource_text.set(str(exc)))
         except Exception as exc:self.resource_text.set(str(exc))
 
     def remove_world(self):
