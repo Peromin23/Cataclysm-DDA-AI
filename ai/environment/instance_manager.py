@@ -16,6 +16,7 @@ from .env import CDDAEnv
 from .protocol import BridgeError
 from .vector_env import VectorCDDAEnv, VectorError
 from .process_monitor import ProcessMonitor
+from .safe_io import read_json
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -28,8 +29,10 @@ class InstanceLost(RuntimeError):
 
 
 def load_config(config, root=ROOT):
-    defaults = json.loads((ROOT / "ai/config/environment.json").read_text(encoding="utf-8"))
-    data = dict(config) if isinstance(config, dict) else json.loads(Path(config).read_text(encoding="utf-8"))
+    defaults = read_json(ROOT / 'ai/config/environment.json')
+    data = dict(config) if isinstance(config,dict) else read_json(config)
+    if not isinstance(data,dict):
+        raise ValueError('Environment configuration must be a JSON object')
     unknown = set(data) - set(defaults)
     if unknown:
         raise ValueError(f"Unknown settings: {sorted(unknown)}")
