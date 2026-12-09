@@ -66,3 +66,50 @@ jobs:
             build/training-test/game-logs/**
           if-no-files-found: warn
           retention-days: 7
+
+  recovery:
+    if: contains(github.event.head_commit.message, '[ai-recovery-test]')
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: cdda-ai-windows-3fdede5f66e4705993dcc1086fbdef49b5795586
+          run-id: 48053495041
+          github-token: ${{ github.token }}
+          path: build/ai-install
+      - name: Dependencies
+        run: |
+          python -m pip install -r ai/requirements-environment.txt pillow
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install torch==2.7.1 --index-url https://download.pytorch.org/whl/cpu
+          exit $LASTEXITCODE
+      - name: GUI construction
+        run: python ai/tools/agent_gui.py --ui-check
+      - name: Real game fault injection and evaluation
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem build/ai-install -Recurse -Filter cataclysm-tiles.exe | Select-Object -First 1
+          if (-not $exe) { throw "Compiled executable not found" }
+          python -u ai/tools/ci_recovery.py --exe "$($exe.FullName)" --output build/recovery-test
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cdda-ai-recovery-${{ github.sha }}
+          path: |
+            build/recovery-test/recovery-summary.json
+            build/recovery-test/checkpoints/**/*.pt
+            build/recovery-test/weights.pt
+            build/recovery-test/games/**/logs/**
+          if-no-files-found: warn
+          retention-days: 7
