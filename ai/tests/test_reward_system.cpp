@@ -20,6 +20,18 @@ int main() {
         eq( r.state_rate( i, 50 ), 0 );
     }
     eq( ideal, 1 );
+    assert( r.config().version == "reward-v2" );
+    eq( r.config().day_bonus, 5 );
+    eq( r.config().practical, 2 );
+    eq( r.config().theoretical, 1 );
+    const need_values expected_hour = { -.60, -.90, -.70, -.75 };
+    const need_values expected_day = { -9.4, -16.6, -11.8, -13.0 };
+    for( std::size_t i = 0; i < 4; ++i ) {
+        const double hour = ideal - r.state_rate( i, 100 ) + r.state_rate( i, 0 ) + r.config().survival_hour;
+        eq( hour, expected_hour[i] );
+        eq( 24 * hour + r.config().day_bonus, expected_day[i] );
+    }
+    eq( 24 * ( ideal + r.config().survival_hour ) + r.config().day_bonus, 41 );
     for( std::size_t i = 0; i < 4; ++i ) {
         assert( ideal - r.state_rate( i, 100 ) + r.state_rate( i, 0 ) < 0 );
     }
@@ -63,7 +75,7 @@ int main() {
     r.skill( "survival", 1, 1, 0 );
     r.skill( "survival", 3, 5, 0 );
     a = r.finish( 0, s, false );
-    eq( a.total, 20 );
+    eq( a.total, 4 );
     // Count complete days since episode start, across steps.
     s.needs = { 100, 100, 100, 100 };
     r.new_world();
@@ -73,14 +85,14 @@ int main() {
     eq( a.breakdown.at( "survival" ), .5 * 86399 / 3600 );
     r.start( 90000 + 86399, s );
     a = r.finish( 90000 + 86400, s, false );
-    eq( a.breakdown.at( "survival" ), 25 + .5 / 3600 );
+    eq( a.breakdown.at( "survival" ), 5 + .5 / 3600 );
     r.start( 90000 + 86400, s );
     a = r.finish( 90000 + 3 * 86400, s, true );
-    eq( a.breakdown.at( "survival" ), 74 );
+    eq( a.breakdown.at( "survival" ), 34 );
     eq( a.breakdown.at( "event" ), -100 );
-    eq( a.total, 48 + 74 - 100 );
+    eq( a.total, 48 + 34 - 100 );
     eq( r.finish( 90000 + 3 * 86400, s, true ).total, 0 );
-    eq( r.totals().at( "survival" ), 111 );
+    eq( r.totals().at( "survival" ), 51 );
     // Truncation does not invent death. Bounded detail log preserves sums.
     r.new_world();
     r.begin( 0, s );
