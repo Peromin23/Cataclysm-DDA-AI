@@ -79,6 +79,7 @@ class ModelAdapter:
         self.recurrent = all(callable(getattr(self.model, k, None)) for k in
                              ("initial_hidden", "recurrent_features", "encode_frames"))
         self._memory = {}
+        self._cpu_memory = {}
         self._revision = 0
         self.configure(cache=cache, deduplicate=deduplicate, precision=precision, max_frames=max_frames)
 
@@ -106,16 +107,33 @@ class ModelAdapter:
 
     def reset_memory(self):
         self._memory.clear()
+        self._cpu_memory.clear()
         self.clear_cache()
 
     @staticmethod
     def _identity(info):
         return tuple(info[k] for k in ("instance_id", "generation_id", "episode_id", "capture_profile_id"))
 
+    def prepare_transition_memory(self, infos):
+        if not self.recurrent:
+            return
+        self._cpu_memory.clear()
+        keys = [self._identity(i) for i in infos]
+        entries = [self._memory[k] for k in keys]
+        if any(e['step']!=i['step_id'] for e,i in zip(entries,infos)):
+            raise ValueError('Recurrent action identity mismatch')
+        # One transfer for all slots and both GRU states, not 2*N synchronizations.
+        with self.torch.inference_mode():
+            data = self.torch.stack([self.torch.stack([_parts(e[x])[0][:,0] for x in ('before','after')]) for e in entries]).float().cpu().numpy()
+        self._cpu_memory = {k:(e['step'],data[i]) for i,(k,e) in enumerate(zip(keys,entries))}
+
     def transition_memory(self, info):
         entry = self._memory[self._identity(info)]
         if entry["step"] != info["step_id"]:
             raise ValueError("Recurrent action identity mismatch")
+        cached=self._cpu_memory.get(self._identity(info))
+        if cached is not None and cached[0]==info['step_id']:
+            return tuple(cached[1])
         return tuple(_parts(h)[0][:,0].float().cpu().numpy().copy() for h in (entry["before"],entry["after"]))
 
     def transition_bank(self,info,*,before,after):
@@ -149,6 +167,7 @@ class ModelAdapter:
 
     def _predict_recurrent(self, pixels, infos):
         torch = self.torch
+        self._cpu_memory.clear()
         keys = [self._identity(info) for info in infos] if infos is not None else list(range(len(pixels)))
         if len(set(keys)) != len(keys):
             raise ValueError("Duplicate recurrent slot identity")
@@ -211,8 +230,9 @@ class ModelAdapter:
         logits,values=torch.stack(logits).float(),torch.stack(values).float()
         if logits.shape != (len(keys),self.action_count) or values.shape not in ((len(keys),),(len(keys),1)):
             raise ValueError("Unexpected recurrent output shape")
-        if not torch.isfinite(logits).all() or not torch.isfinite(values).all() or any(
-                not torch.isfinite(part).all() for e in next_memory.values() for part in _parts(e["after"])):
+        finite = [torch.isfinite(logits).all(),torch.isfinite(values).all()]
+        finite.extend(torch.isfinite(part).all() for e in next_memory.values() for part in _parts(e["after"]))
+        if not torch.stack(finite).all():
             raise ValueError("Nonfinite recurrent model output")
         if infos is not None:
             self._memory=next_memory
@@ -298,5 +318,6 @@ class ModelAdapter:
             logits, value = self.predict(pixels, infos)
             distribution = self.torch.distributions.Categorical(logits=logits)
             actions = logits.argmax(dim=-1) if deterministic else distribution.sample()
-            return (actions.cpu().numpy(), value.reshape(len(pixels)).cpu().numpy(),
-                    distribution.log_prob(actions).cpu().numpy())
+            packed = self.torch.stack((actions.float(), value.reshape(len(pixels)),
+                                       distribution.log_prob(actions))).cpu().numpy()
+            return packed[0].astype(np.int64),packed[1],packed[2]
