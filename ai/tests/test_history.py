@@ -4,9 +4,48 @@ from pathlib import Path
 import sys
 import unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from environment.history import RunHistory,list_runs,read_run
+from environment.history import RunHistory,SessionHistory,list_runs,read_run
 
 class HistoryTests(unittest.TestCase):
+    def test_session_sampling_and_failure_isolation(self):
+        class Log:
+            def __init__(self,*args):
+                self.samples=[]
+                self.status=None
+            def sample(self,steps,data):
+                self.samples.append((steps,data))
+            def event(self,*args):
+                raise OSError("disk full")
+            def close(self,status):
+                self.status=status
+        now=[10.]
+        notices=[]
+        h=SessionHistory(notices.append,factory=Log,clock=lambda:now[0])
+        h.open("unused","training",{},0)
+        log=h.log
+        builds=[]
+        def build(stamp,rate,resources,ram,memory):
+            builds.append(stamp)
+            return dict(rate=rate,resources=resources,ram=ram,memory=memory)
+        h.sample(0,build,force=True)
+        now[0]=12.
+        h.sample(4,build,resources={"rss":1},ram=2,memory=[3])
+        self.assertEqual(builds,[10.])
+        now[0]=15.
+        h.sample(10,build)
+        self.assertEqual(log.samples[-1],(10,dict(rate=2.,resources={"rss":1},ram=2,memory=[3])))
+        now[0]=20.
+        h.sample(10,build)
+        self.assertEqual(builds,[10.,15.])
+        h.call("event",10,"test",{})
+        self.assertIsNone(h.log)
+        self.assertEqual(log.status,"logging_error")
+        self.assertIn("disk full",h.error)
+        h.sample(20,build,force=True)
+        self.assertEqual(builds,[10.,15.])
+        h.reset()
+        self.assertEqual(h.error,"")
+
     def test_persistence_resume_and_comparison(self):
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp)/"history.sqlite3"
