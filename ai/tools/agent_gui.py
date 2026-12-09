@@ -496,7 +496,7 @@ def main():
 
     demos=DemoPanel(tabs,Path(os.environ.get("CDDA_AI_DATA_DIR",str(ROOT)))/"demos",
                     manual_action,begin_record,end_record,begin_bc,cancel_bc,submit,
-                    lambda:library.queue.protected_demos())
+                    lambda:library.queue.protected_demos(),readers=readers)
 
     def experiment_settings():
         cfg=read_json(config.get())
@@ -537,9 +537,8 @@ def main():
                 if k in demos.vars:demos.vars[k].set(str(v))
                 elif k=='seed':seed.set(str(v))
             demos.vars['epochs'].set(str(max(int(demos.vars['epochs'].get()),info.get('epoch',0)+1)))
-            demos.refresh()
             wanted=[r['path'] for group in info.get('dataset',{}).values() for r in group]
-            demos.table.selection_set([p for p in wanted if p in demos.rows])
+            demos.refresh(selection=wanted)
             tabs.select(demos.tab)
         elif resume:
             if info.get('kind')!='PPO checkpoint':raise ValueError('Это не PPO checkpoint')
@@ -547,8 +546,7 @@ def main():
             for k,v in info.get('ppo_config',{}).items():
                 if k in ppo_vars:ppo_vars[k].set(str(v))
             if meta and meta.get('expert_dataset'):
-                demos.refresh()
-                demos.table.selection_set([r['path'] for r in meta['expert_dataset'] if r['path'] in demos.rows])
+                demos.refresh(selection=[r['path'] for r in meta['expert_dataset']])
         else:
             weights.set(info['path']);resume_path.set('')
         library.describe_model(info)
