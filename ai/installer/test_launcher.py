@@ -6,6 +6,19 @@ import launcher
 
 
 class LauncherTests(unittest.TestCase):
+    def test_json_is_bounded_and_unambiguous(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/"config.json"
+            p.write_bytes(b'{"version": 1}')
+            self.assertEqual(launcher.read_json(p),{"version":1})
+            for raw in (b'{"version":1,"version":2}', b'{"value":NaN}',
+                        b'{"value":Infinity}', b'{"value":1e999}'):
+                p.write_bytes(raw)
+                with self.assertRaises(ValueError):launcher.read_json(p)
+            with p.open("wb") as stream:
+                stream.truncate(launcher.JSON_LIMIT+1)
+            with self.assertRaises(ValueError):launcher.read_json(p)
+
     def test_extract(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
