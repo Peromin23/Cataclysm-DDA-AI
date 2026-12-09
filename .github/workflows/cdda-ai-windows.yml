@@ -191,8 +191,8 @@ jobs:
           python -u ai/tools/performance_benchmark.py --exe "$($exe.FullName)" --output "$out/optimized" --commit "$env:GITHUB_SHA" --binary-commit "$binaryCommit" --transitions 160 --slots 4 --frames 10
           $optimizedExit = $LASTEXITCODE
           if ($baselineExit -ne 0 -or $optimizedExit -ne 0) { throw "Performance trial failed: baseline=$baselineExit optimized=$optimizedExit" }
-          $old = Get-Content "$out/baseline/summary.json" -Raw | ConvertFrom-Json
-          $new = Get-Content "$out/optimized/summary.json" -Raw | ConvertFrom-Json
+          $old = Get-Content "$out/baseline/summary.json" -Raw | ConvertFrom-Json -AsHashtable
+          $new = Get-Content "$out/optimized/summary.json" -Raw | ConvertFrom-Json -AsHashtable
           $comparison = [ordered]@{
             binary_commit = $binaryCommit
             scope = "Matched game binary; Python changes only. Random initialized policy; PPO and actual game transitions."
@@ -234,7 +234,7 @@ jobs:
             Get-Content $p | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
             '~~~' >> $env:GITHUB_STEP_SUMMARY
           }
-      - name: Upload diagnostics without save worlds or images
+      - name: Upload diagnostics (performance benchmark includes selected RGB frames)
         if: always()
         uses: actions/upload-artifact@v4
         with:
