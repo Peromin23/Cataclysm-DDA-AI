@@ -1,0 +1,28 @@
+import tempfile
+from pathlib import Path
+import unittest
+import zipfile
+import launcher
+
+
+class LauncherTests(unittest.TestCase):
+    def test_extract(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            z=root/"test.zip"
+            with zipfile.ZipFile(z,"w") as f:f.writestr("ai/test.py","abc")
+            launcher.unpack(z,root/"ok")
+            self.assertEqual((root/"ok/ai/test.py").read_text(),"abc")
+            with zipfile.ZipFile(z,"w") as f:f.writestr("../escape","bad")
+            with self.assertRaises(ValueError):launcher.unpack(z,root/"bad")
+            self.assertFalse((root/"escape").exists())
+
+    def test_manifest(self):
+        tag="ai-package-"+"a"*40
+        def a(kind):
+            return dict(version="a"*40,sha256="b"*64,size=1,
+                        url=f"https://github.com/{launcher.REPO}/releases/download/{tag}/{kind}-"+("a"*40)+".zip")
+        m=dict(format=1,agent=a("agent"),game=a("game"),python="3.12.10",torch="2.7.1",backends=["cpu"])
+        self.assertEqual(launcher.validate_manifest(m),m)
+        m["agent"]["url"]="https://example.com/evil.zip"
+        with self.assertRaises(ValueError):launcher.validate_manifest(m)

@@ -2,6 +2,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import sys
 import time
@@ -169,7 +170,7 @@ def main():
     train_progress = ttk.Progressbar(train_tab,mode="determinate",length=500)
     train_progress.grid(row=9,column=0,columnspan=4,sticky="ew",pady=8)
     resume_path = tk.StringVar()
-    checkpoint_dir = tk.StringVar(value=str(ROOT / "checkpoints"))
+    checkpoint_dir = tk.StringVar(value=str(Path(os.environ.get("CDDA_AI_DATA_DIR", str(ROOT))) / "checkpoints"))
     checkpoint_interval = tk.StringVar(value="1")
     checkpoint_keep = tk.StringVar(value="5")
     for row,label,var in ((10,"Возобновить checkpoint",resume_path),
