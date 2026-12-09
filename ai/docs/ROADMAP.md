@@ -50,3 +50,7 @@
 ## Надёжность
 
 Выполнен первичный hardening: exclusive data-root lease, строгая проверка NPZ/JSON, bounded tensor-only load и finite validation, защита от reparse points, preview очистки, validated/frozen experiment queue и bounded stall handling. См. [SAFETY.md](SAFETY.md). Проверить реальный Windows lifecycle, полный игровой прогон и CUDA перед релизом; компонентные тесты не заменяют аудит безопасности.
+
+### Performance follow-up (2026-12-09)
+
+Implemented exact recurrent rollout deduplication, per-segment shared CNN graph, device-side PPO statistics, batched GRU transfers and deferred bank tails; immutable lazy FIFO with shared frames; RAM preflight, parallel episode resets, bounded Studio run slices, throttled telemetry, negotiated 20 ms condition-variable long polling and direct SDL RGB conversion; v2 lossless temporal delta demo/replay archives. The matched 160-transition CPU experiment and frame exports are documented in BENCHMARK.md. The new Windows executable and SDL fixture must pass before claiming C++ performance/visual parity. Asynchronous independent-slot scheduling, GPU profiling and continuous background recording remain separate work; do not compromise rollout identities or weight consistency to obtain throughput.
