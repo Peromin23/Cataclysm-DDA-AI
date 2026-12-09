@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import sys
 import time
+import threading
+from queue import SimpleQueue, Empty
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
@@ -20,6 +22,8 @@ from environment.evaluation import EvaluationConfig
 from dataclasses import asdict
 from environment.instance_manager import ROOT
 from studio_panels import StudioPanels
+from demo_panel import DemoPanel
+from environment.behavior_cloning import train as train_bc, Cancelled as BCCancelled
 
 
 def main():
@@ -42,6 +46,9 @@ def main():
     rate = 0.0
     previous = None
     photo = None
+    manual_wait_frame=False
+    bc_cancel=threading.Event()
+    bc_progress=SimpleQueue()
 
     config = tk.StringVar(value=args.config)
     exe = tk.StringVar()
@@ -107,14 +114,14 @@ def main():
     entry("Экземпляров", count, 0, 3)
     entry("Первый порт", port, 1, 3)
     entry("Источник кадров", source, 2, 3, choices=("ascii", "human"))
-    entry("Агент", policy, 0, 6, choices=("model", "random", "training"))
+    entry("Агент", policy, 0, 6, choices=("model", "random", "training", "manual"))
     entry("Устройство", device, 1, 6, choices=("auto", "cpu", "cuda", "cuda:0"))
     entry("Seed агента", seed, 2, 6)
     for col, text, var in [(0, "Скрытые окна игры", hidden), (3, "Сохранять игровые миры", keep)]:
         w = ttk.Checkbutton(settings, text=text, variable=var)
         w.grid(row=3, column=col, columnspan=3, sticky="w", padx=4)
         settings_widgets.append((w, "normal"))
-    ttk.Label(settings, text="model = inference; training = PPO.").grid(row=3, column=6, columnspan=2, sticky="w")
+    ttk.Label(settings, text="model = inference; training = PPO; manual = ручная игра.").grid(row=3, column=6, columnspan=2, sticky="w")
 
     controls = ttk.Frame(root, padding=(8, 4))
     controls.pack(fill="x")
@@ -365,6 +372,12 @@ def main():
         pending = worker.submit(fn, *a, **kw)
         return True
 
+    def model_options():
+        return dict(adaptive_pool_size=tuple(map(int,model_vars["pool"].get().split("x"))),
+                    gru_hidden_size=int(model_vars["hidden"].get()),mlp_heads=model_vars["mlp"].get(),
+                    memory_enabled=model_vars["memory_enabled"].get(),memory_slots=int(model_vars["memory_slots"].get()),
+                    memory_dimension=int(model_vars["memory_dimension"].get()),memory_read_heads=int(model_vars["memory_read_heads"].get()))
+
     def start():
         if pending is not None or active or stopping or closing:
             return
@@ -372,6 +385,9 @@ def main():
             cfg = json.loads(Path(config.get()).read_text(encoding="utf-8"))
             cfg.update(executable=exe.get(), instance_count=int(count.get()), base_port=int(port.get()),
                        frame_source=source.get(), offscreen=hidden.get(), keep_worlds=keep.get())
+            if policy.get()=="manual":
+                cfg.update(instance_count=1,fixed_layout=True)
+                history.set(9)
             if hidden.get():
                 cfg["fixed_layout"] = True
             if not exe.get().strip():
@@ -395,8 +411,8 @@ def main():
                 train_opts = {k:type(v)(ppo_vars[k].get()) for k,v in defaults.items()}
                 PPOConfig(**train_opts)
             submit("start", session.start, cfg, policy=policy.get(), device=device.get(),
-                   checkpoint=checkpoint, seed=action_seed, inference_options=opts,
-                   training_options=train_opts, resume=resume_path.get().strip() or None,
+                   checkpoint=None if policy.get()=="manual" else checkpoint, seed=action_seed, inference_options=opts,
+                   training_options=train_opts, resume=(resume_path.get().strip() or None) if policy.get()=="training" else None,
                    checkpoint_directory=checkpoint_dir.get().strip() or None,
                    checkpoint_interval=int(checkpoint_interval.get()), checkpoint_keep=int(checkpoint_keep.get()),
                    autonomy_options={k:type(v)(auto_vars[k].get()) for k,v in auto_defaults.items()},
@@ -406,14 +422,49 @@ def main():
         except Exception as exc:
             status.set(str(exc))
 
+    def manual_action(action):
+        nonlocal manual_wait_frame
+        if active and policy.get()=="manual" and not stopping and not manual_wait_frame and (last_snapshot or {}).get("ready"):
+            if submit("manual_step",session.manual_step,action):
+                manual_wait_frame=True
+                demos.manual_ready=False
+
+    def begin_record():
+        operate("Начать запись",session.start_recording,demos.root_dir)
+
+    def end_record():
+        operate("Остановить запись",session.stop_recording)
+
+    def cancel_bc():
+        bc_cancel.set()
+        demos.train_text.set("Остановка после текущего обучающего сегмента…")
+
+    def begin_bc():
+        if active or pending is not None or stopping or closing:
+            return
+        try:
+            req=demos.training_request(int(seed.get()))
+            if req is None:
+                return
+            paths,out,bc_config=req
+            checkpoint=weights.get().strip() or None
+            bc_cancel.clear()
+            submit("bc",train_bc,paths,out,config=bc_config,device=device.get(),checkpoint=checkpoint,
+                   model_options=model_options(),precision=model_vars["precision"].get(),cancel=bc_cancel,progress=bc_progress.put)
+        except Exception as exc:
+            demos.train_text.set(str(exc))
+
+    demos=DemoPanel(tabs,Path(os.environ.get("CDDA_AI_DATA_DIR",str(ROOT)))/"demos",
+                    manual_action,begin_record,end_record,begin_bc,cancel_bc)
+
     def step():
-        if active and not stopping and not running and pending is None and (last_snapshot or {}).get("ready"):
+        if active and policy.get()!="manual" and not stopping and not running and pending is None and (last_snapshot or {}).get("ready"):
             status.set("Выполняется один батч")
             submit("step", session.supervised_step)
 
     def run_pause():
         nonlocal running
-        if active and not stopping and (running or (last_snapshot or {}).get("ready")):
+        if active and policy.get()!="manual" and not stopping and (running or (last_snapshot or {}).get("ready")):
             running = not running
             status.set("Автоматический выбор действий" if running else "Пауза после текущего батча")
 
@@ -429,13 +480,17 @@ def main():
 
     def stop():
         nonlocal running, stopping
+        if pending is not None and kind=="bc":
+            cancel_bc()
+            return
         if active or pending is not None:
             running = False
             stopping = True
             status.set("Остановка после текущей операции…")
 
     def draw(s):
-        nonlocal photo, previous, rate, last_snapshot, last_sample
+        nonlocal photo, previous, rate, last_snapshot, last_sample, manual_wait_frame
+        manual_wait_frame=False
         last_snapshot = s
         last_sample = time.monotonic()
         now = s["elapsed"]
@@ -453,6 +508,7 @@ def main():
                     f" | inference {s['inference_ms']:.1f} мс | игра {s['game_ms']:.1f} мс"
                     f" | RAM игр {ram:.0f} МиБ + агент {fmt(s['agent_rss_mib'],0)} МиБ" + cuda)
         panels.update(s, rate, ram)
+        demos.snapshot(s)
         if s.get('history_error'):
             status.set('История SQLite: '+s['history_error'])
         tr = s.get("training")
@@ -520,7 +576,10 @@ def main():
             log.configure(state="disabled")
 
     def clear():
-        nonlocal last_snapshot, last_sample, previous, photo, rate
+        nonlocal last_snapshot, last_sample, previous, photo, rate, manual_wait_frame
+        manual_wait_frame=False
+        demos.clear()
+        demos.refresh()
         last_snapshot = previous = photo = None
         last_sample = rate = 0.0
         graph_points.clear()
@@ -541,6 +600,10 @@ def main():
     def refresh_buttons():
         busy = pending is not None
         ready = bool((last_snapshot or {}).get("ready"))
+        manual=policy.get()=="manual"
+        recording=bool(((last_snapshot or {}).get("demonstration") or {}).get("recording"))
+        demos.update_controls(active and manual and ready and not busy and not stopping and not manual_wait_frame,
+                              recording,not active and not busy and not stopping and not closing,busy and kind=="bc")
         for w, normal in settings_widgets:
             w.configure(state="disabled" if active or busy or stopping else normal)
         for w in bank_widgets:
@@ -548,24 +611,39 @@ def main():
         for key,b in buttons.items():
             enabled = ((key == "start" and not active and not busy and not stopping)
                        or (key == "stop" and (active or busy) and not stopping)
-                       or (key == "run" and active and (ready or running) and not stopping)
-                       or (key == "step" and active and ready and not running and not busy and not stopping)
+                       or (key == "run" and active and not manual and (ready or running) and not stopping)
+                       or (key == "step" and active and not manual and ready and not running and not busy and not stopping)
                        or (key in ("reset","recover","restart","show","hide") and active and not stopping and not busy))
             b.configure(state="normal" if enabled else "disabled")
         buttons["run"].configure(text="Пауза" if running else "Запустить агента")
         save_button.configure(state="normal" if active and not busy and not stopping and policy.get()=="training" and not ((last_snapshot or {}).get("training") or {}).get("failed") else "disabled")
         rollback_button.configure(state="normal" if active and not busy and not stopping and policy.get()=="training" else "disabled")
-        export_button.configure(state="normal" if active and not busy and not stopping and policy.get()!="random" and not ((last_snapshot or {}).get("training") or {}).get("failed") else "disabled")
+        export_button.configure(state="normal" if active and not busy and not stopping and policy.get() in ("model","training") and not ((last_snapshot or {}).get("training") or {}).get("failed") else "disabled")
 
     def tick():
-        nonlocal pending, active, running, stopping, last_sample
+        nonlocal pending, active, running, stopping, last_sample, manual_wait_frame
+        while True:
+            try:
+                demos.show_progress(bc_progress.get_nowait())
+            except Empty:
+                break
         if pending is not None and pending.done():
             f, pending = pending, None
             try:
                 result = f.result()
                 if kind == "start":
                     active = True
-                    status.set("Готово. Запусти агента или выполни один шаг.")
+                    if policy.get()=="manual":
+                        tabs.select(demos.tab)
+                        status.set("Ручная игра: щёлкни по кадру на вкладке «Демонстрации».")
+                    else:
+                        status.set("Готово. Запусти агента или выполни один шаг.")
+                elif kind=="bc":
+                    demos.train_text.set("Готово: "+result["weights"]+f" | эпоха {result['selected_epoch']}")
+                    weights.set(result["weights"])
+                    status.set("BC завершено; веса выбраны для следующего запуска")
+                elif kind=="manual_step":
+                    last_sample=0
                 elif kind == "close":
                     active = stopping = False
                     clear()
@@ -578,7 +656,12 @@ def main():
                             status.set("Требуется восстановление одного из экземпляров")
                 elif kind != "step":
                     status.set(kind + ": завершено")
+                    if policy.get()=="manual":
+                        manual_wait_frame=True
+                        demos.refresh()
                     last_sample = 0
+            except BCCancelled as exc:
+                demos.train_text.set(str(exc))
             except StopRequested as exc:
                 running = False
                 stopping = active
@@ -587,6 +670,10 @@ def main():
             except Exception as exc:
                 running = False
                 status.set(f"{kind}: {type(exc).__name__}: {exc}")
+                if kind=="bc":
+                    demos.train_text.set(str(exc))
+                if kind=="manual_step":
+                    manual_wait_frame=True
                 if kind == "start":
                     active = False
                 if kind == "close":
@@ -605,7 +692,7 @@ def main():
                         return
             elif active:
                 if last_snapshot is None or time.monotonic()-last_sample >= .35:
-                    submit("sample", session.snapshot, selected(), history.get())
+                    submit("sample", session.snapshot, selected(), 9 if policy.get()=="manual" else history.get())
                 elif running:
                     submit("step", session.supervised_step)
         refresh_buttons()
@@ -630,6 +717,8 @@ def main():
     try:
         read_config(config.get(), initial=True)
         panels.reload_rewards()
+        if not args.ui_check:
+            demos.refresh()
     except Exception as exc:
         status.set(f"Конфигурация: {exc}")
     if args.ui_check:
