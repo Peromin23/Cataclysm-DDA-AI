@@ -1,0 +1,102 @@
+from pathlib import Path
+import sys
+import tempfile
+import time
+from threading import Event
+import unittest
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tools"))
+from studio_runtime import Controller, Latest, Phase, ReadTasks
+from studio_settings import forecast,load_settings,save_settings
+from environment.ppo import PPOConfig
+from dataclasses import asdict
+
+
+class Var:
+    def __init__(self,value):self.value=value
+    def get(self):return self.value
+    def set(self,value):self.value=value
+
+
+class StudioTests(unittest.TestCase):
+    def test_controller_permissions_and_cancellation(self):
+        c=Controller()
+        self.addCleanup(c.shutdown)
+        self.assertEqual(c.phase(False),Phase.IDLE)
+        self.assertTrue(c.permissions(False,False)["start"])
+        gate=Event()
+        self.addCleanup(gate.set)
+        self.assertTrue(c.submit("start",gate.wait))
+        self.assertEqual(c.phase(False),Phase.STARTING)
+        self.assertFalse(c.submit("start",lambda:None))
+        c.stop()
+        self.assertTrue(c.stop_event.is_set())
+        self.assertEqual(c.phase(False),Phase.STOPPING)
+        gate.set()
+        c.pending.result(timeout=3)
+        self.assertIsNotNone(c.completed())
+        c.stopping=False
+        self.assertTrue(c.submit("start",lambda:None))
+        c.pending.result(timeout=3)
+        c.completed()
+        self.assertFalse(c.stop_event.is_set())
+        c.active=True
+        self.assertFalse(c.submit("resource_delete",lambda:None))
+        self.assertTrue(c.permissions(True,False)["step"])
+        c.resume()
+        self.assertFalse(c.permissions(True,False)["reset"])
+        self.assertTrue(c.permissions(True,False)["run"])
+        c.pause()
+        self.assertTrue(c.run_cancel.is_set())
+        self.assertTrue(c.permissions(False,False,True)["recover"])
+        self.assertFalse(c.permissions(False,False,True)["reset"])
+        c.closing=True
+        self.assertFalse(c.submit("step",lambda:None))
+
+    def test_latest_progress_and_bounded_reads(self):
+        box=Latest()
+        for i in range(1000):box.put(i)
+        self.assertEqual(box.take(),999)
+        self.assertIsNone(box.take())
+        reads=ReadTasks(limit=1)
+        self.addCleanup(reads.close)
+        gate=Event()
+        self.addCleanup(gate.set)
+        done=[]; errors=[]
+        self.assertTrue(reads.request("a",lambda:(gate.wait(),1)[1],done.append,errors.append))
+        self.assertTrue(reads.request("a",lambda:2,done.append,errors.append))
+        self.assertTrue(reads.request("a",lambda:3,done.append,errors.append))
+        self.assertFalse(reads.request("b",lambda:0,done.append,errors.append))
+        gate.set()
+        deadline=time.monotonic()+3
+        while reads.pending and time.monotonic()<deadline:
+            reads.poll()
+            time.sleep(.005)
+        self.assertEqual(done,[3])
+        self.assertEqual(len(errors),1)
+
+    def test_settings_and_forecast(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/"studio-settings.json"
+            vars={"mode":Var("training"),"memory":Var(False)}
+            save_settings(p,vars)
+            vars["mode"].set("manual");vars["memory"].set(True)
+            load_settings(p,vars)
+            self.assertEqual(vars["mode"].get(),"training")
+            self.assertIs(vars["memory"].get(),False)
+            p.write_text('{"version":1,"values":{"mode":42,"memory":"yes"}}')
+            load_settings(p,vars)
+            self.assertEqual(vars["mode"].get(),"training")
+            self.assertIs(vars["memory"].get(),False)
+        model=dict(gru_hidden_size=256,memory_enabled=False,memory_slots=512,memory_dimension=256)
+        ppo=asdict(PPOConfig())
+        b=forecast(4,"training",ppo,model,dict(enabled=False,frames=32),1)
+        self.assertEqual(b["transitions"],1024)
+        self.assertEqual(b["evaluation_slots"],1)
+        self.assertGreater(b["typical_bytes"],forecast(1,"training",ppo,model,dict(enabled=False,frames=32))["typical_bytes"])
+        self.assertEqual(forecast(4,"manual",{},model,{})["slots"],1)
+
+
+if __name__=="__main__":
+    unittest.main()
