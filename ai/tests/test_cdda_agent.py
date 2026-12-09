@@ -40,14 +40,21 @@ class ModelTests(unittest.TestCase):
                 info["step_id"]=step
             with torch.inference_mode():
                 logits,value,h=a.model.forward_step(torch.from_numpy(pixels[:,-1]).float()/255,h)
-            actual=a.predict(pixels,infos)
+            actual=a.predict(pixels[:,-1] if step%2 else pixels,infos)
             torch.testing.assert_close(actual[0],logits,atol=1e-5,rtol=1e-4)
             torch.testing.assert_close(actual[1],value,atol=1e-5,rtol=1e-4)
             for i,info in enumerate(infos):
                 np.testing.assert_allclose(a.transition_memory(info)[1],h[:,i].cpu().numpy(),atol=1e-5)
         count=a.encoded_frames
-        a.predict(pixels,infos)
+        full=a.predict(pixels,infos)
+        latest=a.predict(pixels[:,-1],infos)
+        torch.testing.assert_close(full[0],latest[0])
+        torch.testing.assert_close(full[1],latest[1])
         self.assertEqual(a.encoded_frames,count)
+        with self.assertRaises(ValueError):
+            a.predict(pixels[:,-1].astype(np.float32),infos)
+        with self.assertRaises(ValueError):
+            a.predict(pixels[:,-1,:,:,:-1],infos)
         a.clear_cache()
         infos[0].update(episode_id=2,step_id=0)
         infos[1]["step_id"]=3
