@@ -229,10 +229,10 @@ class ManagedVector:
         with m._lock:
             m._require_running()
             m._scan()
-            indices = range(self.num_envs) if method in ("reset", "step", "heartbeat") else [m._index(args[0])]
+            indices = range(self.num_envs) if method in ("reset", "reset_rows", "step", "step_rows", "heartbeat") else [m._index(args[0])]
             lost = {i: m._lost(m.slots[i]) for i in indices if m.slots[i].recovery_required}
             if lost:
-                if method == "step":
+                if method in ("step", "step_rows"):
                     # Preserve healthy peers even when a crash preceded the batch.
                     healthy = {i: (args[0][i],) for i in indices if i not in lost}
                     try:
@@ -251,6 +251,12 @@ class ManagedVector:
 
     def reset(self):
         return self._call("reset")
+
+    def reset_rows(self):
+        return self._call("reset_rows")
+
+    def step_rows(self, actions):
+        return self._call("step_rows", actions)
 
     def step(self, actions):
         return self._call("step", actions)
