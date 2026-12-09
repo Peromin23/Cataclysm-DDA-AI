@@ -69,7 +69,7 @@ json snapshot( bridge &b ) {
         { "window_control", w.supported }, { "window_visible", w.visible },
         { "window_pending", w.pending }, { "window_error", w.error },
         { "frame_width", frame_width }, { "frame_height", frame_height },
-        { "frame_format", "RGB24" }, { "lease_seconds", lease.count() } };
+        { "frame_format", "RGB24" }, { "lease_seconds", lease.count() }, { "step_wait_ms", 20 } };
 }
 
 json error( const char *code ) {
@@ -266,7 +266,20 @@ void transport::run( std::uint16_t port, const std::string &token,
                                 command cmd{ request["episode_id"].get<std::uint64_t>(),
                                              request["step_id"].get<std::uint64_t>(),
                                              request["action_id"].get<std::uint32_t>() };
-                                const auto r = mailbox_.submit( cmd );
+                                auto r = mailbox_.submit( cmd );
+                                // Optional wire-v0 extension: older clients still get
+                                // immediate accepted/in_progress replies.
+                                if( !r.value && ( r.code == outcome::accepted || r.code == outcome::in_progress ) &&
+                                    request.contains( "wait_ms" ) && request["wait_ms"].is_number_unsigned() ) {
+                                    const auto ms = request["wait_ms"].get<std::uint64_t>();
+                                    if( ms > 0 ) {
+                                        auto completed = mailbox_.wait_completed( cmd,
+                                            std::chrono::milliseconds( ms > 20 ? 20 : ms ) );
+                                        if( completed ) {
+                                            r = { outcome::completed, std::move( completed ) };
+                                        }
+                                    }
+                                }
                                 if( r.value ) {
                                     frame = std::shared_ptr<const std::vector<std::uint8_t>>(
                                                 r.value, &r.value->data.rgb );
