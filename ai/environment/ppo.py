@@ -20,6 +20,7 @@ class PPOConfig:
     max_grad_norm: float = .5
     microbatch: int = 1  # CNN checkpoint chunk / legacy windows
     sequence_length: int = 16
+    bc_coef: float = 0.0  # optional separate supervised loss
 
     def __post_init__(self):
         for key in ("horizon", "epochs", "minibatch", "microbatch", "sequence_length"):
@@ -29,7 +30,7 @@ class PPOConfig:
         if self.microbatch > self.minibatch:
             raise ValueError("microbatch must not exceed minibatch")
         for key in ("learning_rate", "gamma", "gae_lambda", "clip", "entropy_coef",
-                    "value_coef", "max_grad_norm"):
+                    "value_coef", "max_grad_norm", "bc_coef"):
             x = getattr(self, key)
             if type(x) not in (int, float) or not math.isfinite(x) or x < 0:
                 raise ValueError(f"invalid {key}")
@@ -182,6 +183,23 @@ class PPOTrainer:
         self.trained_steps = 0
         self.metrics = {}
         self.failed = False
+        self.expert_items=[]
+        self.expert_stream=None
+
+    def configure_expert(self,paths,profiles):
+        self.expert_items=[]
+        self.expert_stream=None
+        if not self.config.bc_coef:
+            return []
+        if not self.recurrent or not hasattr(self.model,"action_embedding"):
+            raise ValueError("BC auxiliary requires the built-in recurrent policy")
+        from .demonstrations import split_demos
+        from .behavior_cloning import dataset_signature
+        items,_=split_demos(paths,0,123)
+        if any(m["identity"]["capture_profile_id"] not in profiles for _,m in items):
+            raise ValueError("Demonstrations and PPO capture profile mismatch")
+        self.expert_items=items
+        return dataset_signature(items)
 
     def record(self, *args):
         if self.failed:
@@ -336,6 +354,12 @@ class PPOTrainer:
             samples = 0
             optimizer_steps = 0
             bank_grad_sum = None
+            expert_sum=0.
+            if cfg.bc_coef and not self.expert_items:
+                raise ValueError("Select human demonstrations for BC auxiliary")
+            if cfg.bc_coef and self.expert_stream is None:
+                from .behavior_cloning import expert_batches
+                self.expert_stream=expert_batches(self.adapter,self.expert_items,min(cfg.sequence_length,cfg.minibatch),cfg.microbatch)
             for _ in range(cfg.epochs):
                 for segments in self._minibatches(rows):
                     batch_size=sum(len(ix) for ix in segments)
@@ -365,6 +389,13 @@ class PPOTrainer:
                             clipfrac = ((ratio-1).abs()>cfg.clip).float().mean()
                             metrics += len(ix)*np.array([actor.item(),critic.item(),entropy.item(),kl.item(),clipfrac.item()])
                             samples += len(ix)
+                    if cfg.bc_coef:
+                        expert_loss=next(self.expert_stream)
+                        if not torch.isfinite(expert_loss):
+                            raise ValueError("Nonfinite auxiliary BC loss")
+                        self.scaler.scale(cfg.bc_coef*expert_loss).backward()
+                        expert_sum+=float(expert_loss.detach())
+                        del expert_loss
                     self.scaler.unscale_(self.optimizer)
                     if self.bank_enabled:
                         # Pre-clipping gradient L2 per optimizer step; aggregate on device.
@@ -382,11 +413,14 @@ class PPOTrainer:
             self.metrics = dict(zip(names,(metrics/samples).tolist()))
             self.metrics.update(update_seconds=time.monotonic()-started, optimizer_steps=optimizer_steps,
                                 rollout_reward=float(np.mean([r.reward for r in rows])))
+            if cfg.bc_coef:
+                self.metrics["bc_loss"]=expert_sum/optimizer_steps
             if bank_grad_sum is not None:
                 self.metrics["bank_grad_norm"]=float((bank_grad_sum/optimizer_steps).item())
         except BaseException:
             # Partial optimizer updates cannot be safely retried using this rollout.
             self.failed = True
+            self.expert_stream=None
             raise
         finally:
             self.optimizer.zero_grad(set_to_none=True)

@@ -1,6 +1,7 @@
 """Offline supervised imitation of confirmed human decisions, never PPO data."""
 from dataclasses import dataclass,asdict
 import math
+import hashlib
 from pathlib import Path
 import time
 import numpy as np
@@ -104,8 +105,48 @@ def _epoch(adapter,items,config,optimizer=None,scaler=None,cancel=None,progress=
                 by_action={str(i):dict(count=int(n),correct=int(k)) for i,(n,k) in enumerate(by_action) if n})
 
 
+BC_FORMAT="cdda-bc-checkpoint-v1"
+
+def dataset_signature(items):
+    # Hash actual contents, not paths or timestamps. Resume cannot silently use
+    # a modified training set. Stream files to bound memory.
+    result=[]
+    for path,meta in items:
+        h=hashlib.sha256()
+        for name in ["metadata.json"]+[c["file"] for c in meta["chunks"]]:
+            with (Path(path)/name).open("rb") as stream:
+                for block in iter(lambda:stream.read(1024*1024),b""):
+                    h.update(block)
+        result.append(dict(path=str(path),sha256=h.hexdigest()))
+    return result
+
+def expert_batches(adapter,items,sequence_length,microbatch):
+    """Cyclic, chronological supervised batches with detached recurrent state.
+    Caller consumes one loss per PPO optimizer step; no on-policy samples."""
+    torch=adapter.torch
+    from torch.utils.checkpoint import checkpoint
+    model=adapter.model
+    while True:
+        for path,meta in items:
+            state=model.initial_hidden(1)
+            previous=-1
+            for data in iter_chunks(path,meta):
+                for start in range(0,len(data["actions"]),sequence_length):
+                    stop=min(start+sequence_length,len(data["actions"]))
+                    x=torch.from_numpy(data["frames"][start:stop]).to(adapter.device,dtype=torch.float32).div_(255)
+                    y=torch.as_tensor(data["actions"][start:stop],device=adapter.device,dtype=torch.long)
+                    prev=torch.cat((y.new_tensor([previous]),y[:-1])).unsqueeze(0)
+                    with torch.autocast(device_type=adapter.device.type,dtype=torch.bfloat16 if adapter.precision=="bf16" else torch.float16,enabled=adapter.precision!="fp32"):
+                        z=torch.cat([checkpoint(model.encode_frames,p,use_reentrant=False) for p in x.split(microbatch)])
+                        logits,_,state=model.recurrent_features(z.unsqueeze(0),state,previous_actions=prev)
+                        loss=torch.nn.functional.cross_entropy(logits[0].float(),y)
+                    state=_detach(state)
+                    previous=int(data["actions"][stop-1])
+                    yield loss
+                    del loss,logits,z,x,y,prev
+
 def train(paths,output,*,config=None,device="auto",checkpoint=None,model_options=None,
-          precision="fp32",cancel=None,progress=None):
+          precision="fp32",cancel=None,progress=None,resume=None):
     config=config or BCConfig()
     output=Path(output).expanduser().resolve()
     if output.suffix.lower() not in (".pt",".pth"):
@@ -113,6 +154,11 @@ def train(paths,output,*,config=None,device="auto",checkpoint=None,model_options
     report_path=output.with_suffix(output.suffix+".json")
     if output.exists() or report_path.exists():
         raise FileExistsError("Choose a new weights filename")
+    resume_path=output.with_suffix(output.suffix+".bc-resume.pt")
+    if resume_path.exists() and not resume:
+        raise FileExistsError("BC checkpoint exists; resume or choose a new output")
+    if resume and checkpoint:
+        raise ValueError("Choose BC resume or initial weights, not both")
     train_items,valid_items=split_demos(paths,config.validation_fraction,config.seed)
     train_steps=sum(m["steps"] for _,m in train_items)
     valid_steps=sum(m["steps"] for _,m in valid_items)
@@ -135,8 +181,39 @@ def train(paths,output,*,config=None,device="auto",checkpoint=None,model_options
                 train_steps=train_steps,validation_steps=valid_steps,epochs=[])
     best=None
     best_state=None
+    done=0
+    signature=dict(train=dataset_signature(train_items),validation=dataset_signature(valid_items))
+    settings=dict(architecture=report["architecture"],manifest_hash=digest,capture_profile=report["capture_profile"],
+                  action_input="previous-action-residual-v1",config={k:v for k,v in asdict(config).items() if k!="epochs"},dataset=signature,
+                  precision=precision)
+    if resume:
+        saved=torch.load(resume,map_location="cpu",weights_only=True)
+        if saved.get("format")!=BC_FORMAT or saved.get("settings")!=settings:
+            raise ValueError("BC resume configuration/dataset mismatch")
+        done=int(saved["epoch"])
+        if not 0<=done<=config.epochs:
+            raise ValueError("Invalid completed epoch count")
+        model.load_state_dict(saved["model"],strict=True)
+        optimizer.load_state_dict(saved["optimizer"])
+        scaler.load_state_dict(saved["scaler"])
+        rng.bit_generator.state=saved["rng"]
+        torch.set_rng_state(saved["torch_rng"])
+        if adapter.device.type=="cuda" and saved.get("cuda_rng") and len(saved["cuda_rng"])==torch.cuda.device_count():
+            torch.cuda.set_rng_state_all(saved["cuda_rng"])
+        best,best_state=saved["best"],saved["best_state"]
+        report=saved["report"]
+        report["config"]=asdict(config)
+        report["resumed_from"]=str(resume)
     started=time.monotonic()
-    for epoch in range(1,config.epochs+1):
+    def save_epoch(epoch):
+        atomic_torch_save(torch,dict(format=BC_FORMAT,settings=settings,epoch=epoch,
+            model=model.state_dict(),optimizer=optimizer.state_dict(),scaler=scaler.state_dict(),
+            rng=rng.bit_generator.state,torch_rng=torch.get_rng_state(),
+            cuda_rng=torch.cuda.get_rng_state_all() if adapter.device.type=="cuda" else [],
+            best=best,best_state=best_state,report=report),resume_path)
+    # A cancelled/failed partial epoch is replayed from its last committed boundary.
+    save_epoch(done)
+    for epoch in range(done+1,config.epochs+1):
         order=[train_items[i] for i in rng.permutation(len(train_items))]
         def notify(phase,count,total):
             if progress:
@@ -157,9 +234,11 @@ def train(paths,output,*,config=None,device="auto",checkpoint=None,model_options
             best=va["loss"] if va is not None else None
             best_state={k:v.detach().cpu().clone() for k,v in model.state_dict().items()}
             report["selected_epoch"]=epoch
+        save_epoch(epoch)
     _check_cancel(cancel)
     report.update(seconds=time.monotonic()-started,weights=str(output))
     # No optimizer or fake PPO log probabilities. Export normal state_dict for Studio.
     atomic_torch_save(torch,best_state,output)
     atomic_json(report_path,report)
+    resume_path.unlink(missing_ok=True)
     return report

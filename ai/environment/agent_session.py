@@ -94,7 +94,7 @@ class AgentSession:
               factory="cdda_agent:create_model", inference_options=None, training_options=None,
               resume=None, checkpoint_directory=None, checkpoint_interval=1, checkpoint_keep=5,
               autonomy_options=None, replay_options=None, evaluation_options=None,
-              deterministic_actions=False, history_path=None):
+              deterministic_actions=False, history_path=None, demonstration_paths=None):
         if self.manager is not None:
             raise RuntimeError("Session already started")
         if policy not in ("model", "random", "training", "manual"):
@@ -117,6 +117,7 @@ class AgentSession:
         self.inference_ms = self.game_ms = 0.0
         self.rng = np.random.default_rng(seed)
         self.policy = policy
+        self.expert_paths=list(demonstration_paths or [])
         self.demo_root=None
         self.demo_writer=None
         self.demo_count=0
@@ -195,6 +196,9 @@ class AgentSession:
                     metadata['memory_mode']='stateful-gru-bank-v1' if getattr(self.model,'bank_enabled',False) else 'stateful-gru-v1'
                 if getattr(self.model,"action_input",False):
                     metadata["action_input"]="previous-action-residual-v1"
+                expert=self.trainer.configure_expert(self.expert_paths,metadata["capture_profiles"])
+                if expert:
+                    metadata["expert_dataset"]=expert
                 base = Path(checkpoint_directory or ROOT / "checkpoints").expanduser().resolve()
                 run_dir = base / (datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8])
                 self.checkpoints = CheckpointManager(run_dir, metadata, checkpoint_keep)
@@ -341,6 +345,7 @@ class AgentSession:
         # Rebuild Adam and AMP scaler: a failed unscale/step may leave an
         # internal scaler stage that loading its public state_dict cannot reset.
         self.trainer = PPOTrainer(self.model, self.trainer.config, len(self.records))
+        self.trainer.configure_expert(self.expert_paths,self.checkpoints.metadata["capture_profiles"])
         if self.model.device.type == "cuda":
             self.model.torch.cuda.empty_cache()
         try:
