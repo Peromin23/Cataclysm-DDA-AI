@@ -19,6 +19,7 @@ from studio_runtime import Controller, Latest, ReadTasks
 from studio_widgets import GroupedNotebook, scroll_form, update_rows
 from studio_settings import load_settings, save_settings, forecast
 from studio_viewer import FrameViewer
+from studio_perf import PerformancePanel
 from environment.ppo import PPOConfig
 from environment.autonomy import AutonomyConfig, StopRequested
 from environment.replay import load_replay
@@ -66,6 +67,8 @@ def main():
     bc_progress=Latest()
     queue_cancel=threading.Event()
     queue_progress=Latest()
+    perf_cancel=threading.Event()
+    perf_progress=Latest()
 
     config = tk.StringVar(value=args.config)
     exe = tk.StringVar()
@@ -565,6 +568,9 @@ def main():
     library=LibraryPanel(tabs,Path(os.environ.get('CDDA_AI_DATA_DIR',str(ROOT))),submit,apply_model,experiment_settings,
                          lambda:[weights.get(),resume_path.get(),demos.resume_path.get()],run_queue,queue_cancel.set,readers=readers)
 
+    perf=PerformancePanel(tabs,ROOT,Path(os.environ.get('CDDA_AI_DATA_DIR',str(ROOT))),
+                          lambda:(exe.get(),device.get(),int(port.get())),submit,perf_cancel,perf_progress)
+
     def step():
         if controller.active and policy.get()!="manual" and not controller.stopping and not controller.running and controller.pending is None and (last_snapshot or {}).get("ready"):
             status.set("Выполняется один батч")
@@ -591,10 +597,15 @@ def main():
         if controller.pending is not None and controller.kind=="queue":
             queue_cancel.set()
             return
+        if controller.pending is not None and controller.kind=='performance':
+            perf_cancel.set()
+            return
         if controller.pending is not None and controller.kind=="bc":
             cancel_bc()
             return
         if controller.active or controller.pending is not None:
+            if activity=='ppo' and not controller.closing and not messagebox.askyesno('Остановка PPO','Прервать обновление после текущего minibatch? Частичное обновление будет отброшено; последний сохранённый checkpoint останется.'):
+                return
             controller.stop()
             status.set("Остановка после текущей операции…")
 
@@ -824,7 +835,9 @@ def main():
         key=(busy,controller.kind,controller.active,controller.running,controller.stopping,controller.closing,ready,manual,recording,manual_wait_frame,model_vars["memory_enabled"].get(),policy.get(),fault,failed)
         if controls_key==key:return
         controls_key=key
-        library.controls(not controller.active and not busy and not controller.stopping and not controller.closing,busy and controller.kind=="queue")
+        idle=not controller.active and not busy and not controller.stopping and not controller.closing
+        library.controls(idle,busy and controller.kind=='queue')
+        perf.controls(idle,busy and controller.kind=='performance')
         demos.update_controls(controller.active and manual and ready and not busy and not controller.stopping and not manual_wait_frame,
                               recording,not controller.active and not busy and not controller.stopping and not controller.closing,busy and controller.kind=="bc")
         for w, normal in settings_widgets:
@@ -857,6 +870,8 @@ def main():
         refresh_budget()
         event=queue_progress.take()
         if event is not None:library.show_progress(event)
+        event=perf_progress.take()
+        if event is not None:perf.show(event)
         event=bc_progress.take()
         if event is not None:demos.show_progress(event)
         event=controller.progress.take()
@@ -877,6 +892,8 @@ def main():
                         status.set("Готово. Запусти агента или выполни один шаг.")
                 elif controller.kind=="queue":
                     library.refresh_jobs();library.refresh_models();status.set("Очередь завершена")
+                elif controller.kind=='performance':
+                    perf.finished(result);status.set('Benchmark: '+result.get('status','—'))
                 elif controller.kind in ("model_info","model_resume"):
                     apply_model(result,resume=controller.kind=="model_resume")
                 elif controller.kind in ("demo_import","demo_export","demo_annotate","demo_delete"):
@@ -920,9 +937,11 @@ def main():
             except Exception as exc:
                 controller.pause()
                 activity=None
-                status.set(f"{controller.kind}: {type(exc).__name__}: {exc}")
+                report_error(controller.kind,exc)
                 if controller.kind=="bc":
                     demos.train_text.set(str(exc))
+                if controller.kind=='performance':
+                    perf.message.set(str(exc))
                 if controller.kind=="manual_step":
                     manual_wait_frame=True
                 if controller.kind == "start":
@@ -970,6 +989,20 @@ def main():
         refresh_buttons()
 
     root.protocol("WM_DELETE_WINDOW",shutdown)
+    def report_error(where,exc):
+        # Persistent short error summary, bounded; never collect protocol tokens or environment dumps.
+        text=f'{where}: {type(exc).__name__}: {exc}'
+        status.set(text)
+        if args.ui_check:return
+        try:
+            path=Path(os.environ.get('CDDA_AI_DATA_DIR',str(ROOT)))/'studio-errors.log'
+            if path.exists() and path.stat().st_size>1024**2:
+                os.replace(path,path.with_suffix('.previous.log'))
+            with path.open('a',encoding='utf-8') as stream:
+                stream.write(time.strftime('%Y-%m-%d %H:%M:%S')+' '+text[:4000]+'\n')
+        except OSError:
+            pass
+    root.report_callback_exception=lambda t,v,tb:report_error('GUI',v)
     tabs.initialize(nav)
     try:
         read_config(config.get(), initial=True)
