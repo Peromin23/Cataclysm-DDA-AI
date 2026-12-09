@@ -2,20 +2,24 @@
 import json
 from pathlib import Path
 import tkinter as tk
-from tkinter import ttk,filedialog,messagebox
+from tkinter import ttk,filedialog,messagebox,simpledialog
 from datetime import datetime
 from PIL import Image,ImageTk
 from environment.demonstrations import list_demos,read_meta,iter_chunks
 from environment.env import load_manifest
 from environment.behavior_cloning import BCConfig
+from environment.library import export_demos,import_demos,annotate_demo,demo_annotation,delete_demo
 
 
 from environment.human_input import action_from_key
 
 
 class DemoPanel:
-    def __init__(self,tabs,root_dir,on_action,on_record,on_stop_record,on_train,on_cancel):
+    def __init__(self,tabs,root_dir,on_action,on_record,on_stop_record,on_train,on_cancel,submit=None,protected_demos=None):
         self.root_dir=Path(root_dir)
+        self.submit=submit
+        self.protected_demos=protected_demos or (lambda:[])
+        self.manage_buttons=[]
         self.actions=load_manifest()[0]
         self.on_action=on_action
         self.tab=ttk.Frame(tabs,padding=10)
@@ -61,6 +65,9 @@ class DemoPanel:
         ttk.Label(library,textvariable=self.details,wraplength=480).pack(fill="x")
         self.preview_button=ttk.Button(library,text="Посмотреть запись",command=self.preview)
         self.preview_button.pack(anchor="w",pady=3)
+        tools=ttk.Frame(library);tools.pack(fill='x')
+        for label,fn in (('Импорт',self.import_archive),('Экспорт',self.export_archive),('Описание',self.annotate),('Удалить',self.delete)):
+            b=ttk.Button(tools,text=label,command=fn);b.pack(side='left',padx=2);self.manage_buttons.append(b)
         form=ttk.Frame(self.tab)
         form.pack(fill="x",pady=4)
         self.vars={}
@@ -74,6 +81,11 @@ class DemoPanel:
             var=tk.StringVar(value=str(value))
             self.vars[key]=var
             ttk.Entry(form,textvariable=var,width=12).grid(row=i//3,column=(i%3)*2+1,padx=4,pady=3)
+        resume_bar=ttk.Frame(self.tab);resume_bar.pack(fill='x')
+        self.resume_path=tk.StringVar()
+        ttk.Label(resume_bar,text='BC resume (необязательно)').pack(side='left')
+        ttk.Entry(resume_bar,textvariable=self.resume_path,width=55).pack(side='left',padx=4)
+        b=ttk.Button(resume_bar,text='…',command=self.choose_resume);b.pack(side='left');self.manage_buttons.append(b)
         footer=ttk.Frame(self.tab)
         footer.pack(fill="x")
         self.train=ttk.Button(footer,text="Обучить на выбранных записях",command=on_train)
@@ -104,6 +116,7 @@ class DemoPanel:
         self.stop_record.configure(state="normal" if manual_ready and recording else "disabled")
         self.train.configure(state="normal" if can_train else "disabled")
         self.cancel.configure(state="normal" if training else "disabled")
+        for b in self.manage_buttons:b.configure(state='normal' if can_train else 'disabled')
 
     def snapshot(self,s):
         d=s.get("demonstration",{})
@@ -141,7 +154,7 @@ class DemoPanel:
             self.table.delete(*self.table.get_children())
             for path,m in self.rows.items():
                 self.table.insert("","end",iid=path,values=(
-                    datetime.fromtimestamp(m["created"]).strftime("%Y-%m-%d %H:%M:%S"),
+                    demo_annotation(path).get("title") or datetime.fromtimestamp(m["created"]).strftime("%Y-%m-%d %H:%M:%S"),
                     m["steps"],m["identity"]["capture_profile_id"],
                     m.get("end_reason") or "незавершена"))
             self.table.selection_set([k for k in old if k in self.rows])
@@ -154,6 +167,46 @@ class DemoPanel:
         self.details.set(f"Выбрано: {len(selected)} | действий: {sum(m['steps'] for m in selected)} | "
                          "Для валидации нужны разные эпизоды/seed.")
 
+    def choose_resume(self):
+        p=filedialog.askopenfilename(filetypes=[("BC checkpoint","*.bc-resume.pt"),("PyTorch","*.pt")])
+        if p:self.resume_path.set(p)
+
+    def import_archive(self):
+        p=filedialog.askopenfilename(filetypes=[("Demonstrations","*.zip")])
+        if p:self.submit("demo_import",import_demos,p,self.root_dir)
+
+    def export_archive(self):
+        paths=list(self.table.selection())
+        if not paths:return
+        p=filedialog.asksaveasfilename(defaultextension=".zip",filetypes=[("Demonstrations","*.zip")])
+        if p:self.submit("demo_export",export_demos,paths,p)
+
+    def annotate(self):
+        ids=self.table.selection()
+        if len(ids)!=1:return
+        path=ids[0]
+        old=demo_annotation(path)
+        title=simpledialog.askstring("Название","Название записи",initialvalue=old.get("title",""))
+        if title is None:return
+        desc=simpledialog.askstring("Описание","Описание",initialvalue=old.get("description",""))
+        if desc is None:return
+        tags=simpledialog.askstring("Теги","Через запятую",initialvalue=",".join(old.get("tags",[])))
+        if tags is None:return
+        self.submit("demo_annotate",annotate_demo,path,title,desc,tags.split(","))
+
+    def delete(self):
+        ids=list(self.table.selection())
+        if not ids:return
+        if {Path(p).resolve() for p in ids}&{Path(p).resolve() for p in self.protected_demos()}:
+            messagebox.showerror("Демонстрации","Запись используется в очереди экспериментов")
+            return
+        if messagebox.askyesno("Удалить",f"Удалить {len(ids)} записей без возможности восстановления?"):
+            self.submit("demo_delete",self._delete_all,ids,self.root_dir)
+
+    @staticmethod
+    def _delete_all(ids,root):
+        for p in ids:delete_demo(p,root)
+
     def training_request(self,seed):
         paths=list(self.table.selection())
         if not paths:
@@ -161,8 +214,10 @@ class DemoPanel:
         config=BCConfig(epochs=int(self.vars["epochs"].get()),learning_rate=float(self.vars["learning_rate"].get()),
                         sequence_length=int(self.vars["sequence_length"].get()),microbatch=int(self.vars["microbatch"].get()),
                         validation_fraction=float(self.vars["validation_fraction"].get()),seed=seed)
+        models=self.root_dir.parent/"models"
+        models.mkdir(parents=True,exist_ok=True)
         path=filedialog.asksaveasfilename(defaultextension=".pt",filetypes=[("PyTorch weights","*.pt *.pth")],
-                                          initialdir=str(self.root_dir.parent),title="Новый файл обученных весов")
+                                          initialdir=str(models),title="Новый файл обученных весов")
         return (paths,path,config) if path else None
 
     def show_progress(self,p):

@@ -247,7 +247,7 @@ def cleanup_candidates(root,keep=5,replay_days=30,protected=()):
     pinned={Path(p).resolve() for p in protected if p}
     groups={}
     replay=[]
-    for p in _safe_tree(root/"checkpoints"):
+    for p in list(_safe_tree(root/"checkpoints"))+list(_safe_tree(root/"experiments")):
         if p.resolve() in pinned:
             continue
         if re.fullmatch(r"update-[0-9]{12}-[0-9a-f]{8}\.pt",p.name):

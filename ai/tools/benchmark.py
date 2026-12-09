@@ -267,6 +267,7 @@ def trial(args, cfg, directory, label, reference=None, stop=None):
                     transition_check(batch[i], new[i], infos[i], nxt[i], reward[i])
                     require(not (terminated[i] and truncated[i]), "Conflicting terminal flags")
                     info = nxt[i]
+                    info["previous_action"]=int(actions[i])
                     metrics = info.get("timing", {})
                     frame_hash = digest(new[i,-1]) if args.profile == "deterministic" else ""
                     if args.profile == "deterministic":

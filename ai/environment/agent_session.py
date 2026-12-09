@@ -202,6 +202,9 @@ class AgentSession:
                 expert=self.trainer.configure_expert(self.expert_paths,metadata["capture_profiles"])
                 if expert:
                     metadata["expert_dataset"]=expert
+                if self.initialized_from:
+                    # Lineage is provenance, not a resume compatibility requirement.
+                    self.model_card_metadata["parent"]=self.initialized_from
                 base = Path(checkpoint_directory or ROOT / "checkpoints").expanduser().resolve()
                 run_dir = base / (datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8])
                 self.checkpoints = CheckpointManager(run_dir, metadata, checkpoint_keep)

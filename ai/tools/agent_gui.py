@@ -233,12 +233,14 @@ def main():
     rollback_button=ttk.Button(train_tab,text="Откат к checkpoint…",command=rollback_now,state="disabled")
     rollback_button.grid(row=15,column=2,columnspan=2,sticky="w")
     def export_now():
-        path=filedialog.asksaveasfilename(defaultextension=".pt",filetypes=[("PyTorch weights","*.pt")])
+        model_dir=Path(os.environ.get("CDDA_AI_DATA_DIR",str(ROOT)))/"models"
+        model_dir.mkdir(parents=True,exist_ok=True)
+        path=filedialog.asksaveasfilename(defaultextension=".pt",filetypes=[("PyTorch weights","*.pt")],initialdir=str(model_dir))
         if path:
             operate("Экспорт весов",session.export_weights,path)
     export_button=ttk.Button(train_tab,text="Экспорт чистых весов…",command=export_now,state="disabled")
     export_button.grid(row=16,column=0,columnspan=2,sticky="w")
-    ttk.Label(train_tab,text="Resume: Adam и счётчики сохраняются. Поле весов: новая сессия; Adam и счётчики с нуля.",
+    ttk.Label(train_tab,text="Resume: Adam и счётчики сохраняются. Поле весов: новая сессия. bc_coef > 0: выберите демонстрации на вкладке «Демонстрации».",
               wraplength=950).grid(row=17,column=0,columnspan=4,sticky="w",pady=4)
     auto_tab=ttk.Frame(tabs,padding=12)
     tabs.add(auto_tab,text="Автономная работа")
@@ -453,7 +455,8 @@ def main():
             demos.train_text.set(str(exc))
 
     demos=DemoPanel(tabs,Path(os.environ.get("CDDA_AI_DATA_DIR",str(ROOT)))/"demos",
-                    manual_action,begin_record,end_record,begin_bc,cancel_bc)
+                    manual_action,begin_record,end_record,begin_bc,cancel_bc,submit,
+                    lambda:[p for j in library.queue.jobs if j["status"] in ("queued","running") for p in j["settings"].get("demonstration_paths",[])])
 
     def experiment_settings():
         cfg=json.loads(Path(config.get()).read_text(encoding='utf-8'))
@@ -560,7 +563,7 @@ def main():
                     eval_table.insert("","end",values=(r["update"],fmt(r.get("mean_observed_survival_seconds")),fmt(r.get("max_observed_survival_seconds")),r.get("crashes","—"),fmt(r.get("total_reward"))))
             a=tr.get("autonomy") or {}
             auto_status.set(f"Автовосстановление: {a.get('enabled',False)} | использовано попыток: {a.get('failures',0)}/{a.get('retries',0)}")
-            train_status.set(f"Rollout: {tr['collected']}/{tr['target']} | обновлений: {tr['updates']} | обучено переходов: {tr['trained_steps']} | RAM буфера: {tr['buffer_bytes']/1048576:.1f} МиБ\n" + "\n".join(f"{k}: {tr[k]:.5g}" for k in ("actor_loss","value_loss","entropy","approx_kl","clip_fraction","update_seconds") if k in tr) + ("\nОшибка обновления; перезапустите сессию" if tr["failed"] else ""))
+            train_status.set(f"Rollout: {tr['collected']}/{tr['target']} | обновлений: {tr['updates']} | обучено переходов: {tr['trained_steps']} | RAM буфера: {tr['buffer_bytes']/1048576:.1f} МиБ\n" + "\n".join(f"{k}: {tr[k]:.5g}" for k in ("actor_loss","value_loss","entropy","approx_kl","clip_fraction","update_seconds","bc_loss") if k in tr) + ("\nОшибка обновления; перезапустите сессию" if tr["failed"] else ""))
         else:
             train_status.set("Inference: веса не обновляются")
             train_progress.configure(value=0)
@@ -684,6 +687,8 @@ def main():
                     library.refresh_jobs();library.refresh_models();status.set("Очередь завершена")
                 elif kind=="model_info":
                     apply_model(result)
+                elif kind in ("demo_import","demo_export","demo_annotate","demo_delete"):
+                    demos.refresh();status.set("Операция с демонстрациями завершена")
                 elif kind in ("model_import","resource_cleanup","resource_delete"):
                     library.refresh_models();library.refresh_resources();status.set("Операция завершена")
                 elif kind=="bc":
