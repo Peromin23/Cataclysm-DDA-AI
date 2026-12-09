@@ -19,7 +19,7 @@ from environment.safe_io import load_npz
 class PerformanceTests(unittest.TestCase):
     def test_exact_delta_roundtrip_and_compression(self):
         rng=np.random.default_rng(42)
-        image=rng.integers(0,256,(3,100,100),dtype=np.uint8)
+        image=rng.integers(0,256,(3,160,160),dtype=np.uint8)
         frames=[image.copy() for _ in range(8)]
         frames[4][:,50:55,30:35]=0
         data=np.stack(frames)
