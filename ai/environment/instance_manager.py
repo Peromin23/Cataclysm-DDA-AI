@@ -298,6 +298,7 @@ class InstanceManager:
         self._thread = None
         self._vector = None
         self._monitor = ProcessMonitor()
+        self._next_telemetry = 0.
         self._running = False
         self._closed = False
         self.vector_env = ManagedVector(self)
@@ -418,6 +419,10 @@ class InstanceManager:
         slot.next_retry = time.monotonic() + delays[min(slot.attempts, len(delays)-1)]
 
     def _scan(self):
+        now = time.monotonic()
+        sample = now >= self._next_telemetry
+        if sample:
+            self._next_telemetry = now+.5
         for slot in self.slots:
             if slot.process is not None and slot.process.poll() is not None:
                 if not slot.recovery_required or slot.failure == "process replaced; call recover_at":
@@ -425,7 +430,8 @@ class InstanceManager:
                         slot.crash_exit_code = slot.process.returncode
                         slot.crash_generation = slot.generation_id
                     self._quarantine(slot, f"process exited ({slot.process.returncode})")
-            slot.telemetry = self._monitor.sample(slot)
+            if sample or not slot.telemetry or (slot.process is not None and slot.process.poll() is not None):
+                slot.telemetry = self._monitor.sample(slot)
 
     def _restart(self, slot):
         slot.attempts += 1
