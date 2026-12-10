@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     tags: ['ai-build-*']
-    branches: [feature/ai-environment]
+    branches: [main]
 permissions:
   contents: read
 concurrency:
@@ -12,7 +12,7 @@ concurrency:
 jobs:
   build:
     # Heavy builds require a deliberate operator dispatch, tag or commit marker.
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/ai-build-') || (github.ref == 'refs/heads/feature/ai-environment' && contains(github.event.head_commit.message, '[ai-build]'))
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/ai-build-') || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[ai-build]'))
     runs-on: windows-2022
     timeout-minutes: 180
     steps:
@@ -101,7 +101,7 @@ jobs:
   game-smoke:
     # For a combined request, test the new binary, never the older artifact.
     needs: build
-    if: always() && github.ref == 'refs/heads/feature/ai-environment' && (contains(github.event.head_commit.message, '[ai-smoke]') || contains(github.event.head_commit.message, '[ai-model-smoke]') || contains(github.event.head_commit.message, '[ai-gui-smoke]') || contains(github.event.head_commit.message, '[ai-stress]') || (contains(github.event.head_commit.message, '[ai-replay]') || contains(github.event.head_commit.message, '[ai-performance]'))) && (needs.build.result == 'success' || needs.build.result == 'skipped')
+    if: always() && github.ref == 'refs/heads/main' && (contains(github.event.head_commit.message, '[ai-smoke]') || contains(github.event.head_commit.message, '[ai-model-smoke]') || contains(github.event.head_commit.message, '[ai-gui-smoke]') || contains(github.event.head_commit.message, '[ai-stress]') || (contains(github.event.head_commit.message, '[ai-replay]') || contains(github.event.head_commit.message, '[ai-performance]'))) && (needs.build.result == 'success' || needs.build.result == 'skipped')
     runs-on: windows-2022
     timeout-minutes: 240
     permissions:
