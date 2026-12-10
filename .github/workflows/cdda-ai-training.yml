@@ -135,7 +135,7 @@ jobs:
         run: |
           $exe = Get-ChildItem build/ai-install -Recurse -Filter cataclysm-tiles.exe | Select-Object -First 1
           if (-not $exe) { throw "Compiled executable not found" }
-          python -u ai/tools/ci_recovery.py --exe "$($exe.FullName)" --output build/recovery-test
+          python -u ai/tools/ci_recovery.py --exe "$($exe.FullName)" --output build/recovery-test --binary-commit $env:GITHUB_SHA
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@v4
         if: always()
