@@ -29,6 +29,7 @@ class BridgeClient:
         self._auto_ack_episode = None
         self.step_wait_ms = 0
         self.highlight_enabled = False
+        self.highlight_supported = False
         self._timeout_ms = timeout_ms
 
     def request(self, command, **fields):
@@ -80,15 +81,16 @@ class BridgeClient:
                      and (source != "ascii" or (w, h) == (640, 480)))
             if valid and reuse is True and source == "ascii" and len(parts) == 2 and str(
                     header.get("capture_profile_id", "")).startswith("ascii-"):
-                header["_highlight_payload"] = ("ascii", w, h, None)
+                header["_highlight_payload"] = ("ascii", w, h, frame)
             elif valid and reuse is False and len(parts) == 3 and len(parts[2]) == w*h*3:
                 header["_highlight_payload"] = (source, w, h, parts[2])
-            else:
+            elif "highlight_source" in header or getattr(self, "highlight_supported", False) or len(parts) == 3:
                 # A malformed optional frame cannot invalidate a numbered action.
                 header["_highlight_payload"] = ("unavailable", 0, 0, None)
         elif len(parts) == 3:
             raise BridgeError("Unexpected highlight payload")
         if command == 'hello':
+            self.highlight_supported = header.get("highlight_v1") is True
             offered = header.get('step_wait_ms', 0)
             self.step_wait_ms = min(20, offered, getattr(self, '_timeout_ms', 1000)//2) if type(offered) is int and offered > 0 else 0
         return header, frame
