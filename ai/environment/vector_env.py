@@ -156,6 +156,39 @@ class VectorCDDAEnv:
         self._envs[i] = self._workers[i].submit(replace).result()
         # Remains failed until a new initial observation is explicitly accepted.
 
+    def append_at(self, port, token):
+        """Add a socket-owner worker without replacing existing environments."""
+        if self._closed:
+            raise RuntimeError("Vector environment is closed")
+        worker = ThreadPoolExecutor(max_workers=1)
+        try:
+            env = worker.submit(self._env_factory, port=port, token=token,
+                                **self._env_kwargs).result()
+        except BaseException:
+            worker.shutdown(wait=True)
+            raise
+        self._workers.append(worker)
+        self._envs.append(env)
+        self.num_envs += 1
+
+    def trim(self, count):
+        """Detach tail workers; callers must serialize with every vector operation."""
+        if not 1 <= count <= self.num_envs:
+            raise ValueError("Invalid vector size")
+        errors = []
+        for i in range(self.num_envs - 1, count - 1, -1):
+            worker, env = self._workers.pop(), self._envs.pop()
+            try:
+                if env is not None:
+                    worker.submit(env.close).result()
+            except Exception as exc:
+                errors.append(str(exc))
+            finally:
+                worker.shutdown(wait=True)
+        self.num_envs = count
+        self._failed.intersection_update(range(count))
+        return errors
+
     def close(self):
         if self._closed:
             return
