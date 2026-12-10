@@ -498,7 +498,8 @@ class AgentSession:
             raise ValueError("Changing BC coefficient requires restarting with the demonstration dataset")
         auto = AutonomyConfig(**autonomy) if training and autonomy is not None else None
         ev = EvaluationConfig(**evaluation) if training and evaluation is not None else None
-        if ev is not None and (ev.slots > 128 or self.manager.config["base_port"] + count + ev.slots - 1 > 65535):
+        effective_eval = ev if ev is not None else self.eval_config
+        if effective_eval is not None and (effective_eval.slots > 128 or self.manager.config["base_port"] + count + effective_eval.slots - 1 > 65535):
             raise ValueError("Evaluation port range or instance count is invalid")
         for value in (checkpoint_interval, checkpoint_keep):
             if value is not None and (type(value) is not int or value < 1):
@@ -543,6 +544,18 @@ class AgentSession:
                 self.checkpoint_interval = checkpoint_interval
             if checkpoint_keep is not None:
                 self.checkpoints.keep = checkpoint_keep
+        if (count == len(self.records) and (not training or cfg == self.trainer.config)
+                and (ev is None or ev == self.eval_config)
+                and (inf is None or (inf["cache"] == self.model.cache
+                    and inf["deduplicate"] == self.model.deduplicate
+                    and inf["max_frames"] == self.model.max_frames))):
+            self.pending_settings = None
+            self.settings_status = "Настройки применены после текущей операции"
+            self._history_call("event", self.total_steps, "live_settings_applied",
+                               dict(slots=count, autonomy=autonomy, replay=replay,
+                                    checkpoint_interval=checkpoint_interval, checkpoint_keep=checkpoint_keep))
+            self._event(self.settings_status)
+            return self.settings_status
         self.pending_settings = dict(count=count, ppo=cfg, evaluation=ev, inference=inf)
         self.settings_status = "Ожидает безопасной границы PPO / оценки"
         self._history_call("event", self.total_steps, "live_settings_requested",
@@ -630,7 +643,12 @@ class AgentSession:
         finally:
             self._notify("rollout")
         if self.trainer is not None:
-            self.save_checkpoint()
+            try:
+                self.save_checkpoint()
+            except Exception:
+                # The settings are already applied. Existing checkpoint-error
+                # recovery will retry without advancing another policy step.
+                pass
 
     def cancel_settings(self):
         self.pending_settings = None
@@ -957,8 +975,9 @@ class AgentSession:
                 self._notify('checkpoint')
                 self.save_checkpoint()
                 self._notify('rollout')
+        completed = self.last_transitions
         self._apply_pending_settings()
-        return self.last_transitions
+        return completed
 
     def reset(self, index):
         self._close_evaluation()
