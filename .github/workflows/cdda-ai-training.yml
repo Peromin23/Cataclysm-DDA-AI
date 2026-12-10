@@ -21,12 +21,28 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - uses: actions/download-artifact@v4
-        with:
-          name: cdda-ai-windows-8a071d6c52367528f8054ab769af3cc5a666331f
-          run-id: 48295801960
-          github-token: ${{ github.token }}
-          path: build/ai-install
+      - name: Download exact Windows build from this commit
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $deadline = (Get-Date).AddMinutes(45)
+          $run = $null
+          do {
+            $payload = gh api "repos/$env:GITHUB_REPOSITORY/actions/workflows/cdda-ai-windows.yml/runs?head_sha=$env:GITHUB_SHA&event=push&per_page=20" | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0) { throw "Could not query exact-revision Windows build" }
+            $run = $payload.workflow_runs | Where-Object { $_.head_sha -eq $env:GITHUB_SHA -and $_.head_branch -eq "main" } | Sort-Object id -Descending | Select-Object -First 1
+            if ($run -and $run.status -eq "completed") {
+              if ($run.conclusion -ne "success") { throw "Exact-revision Windows build ended: $($run.conclusion)" }
+              break
+            }
+            Start-Sleep -Seconds 30
+          } while ((Get-Date) -lt $deadline)
+          if (-not $run -or $run.status -ne "completed" -or $run.conclusion -ne "success") { throw "Timed out waiting for exact-revision Windows build" }
+          gh run download $run.id --repo $env:GITHUB_REPOSITORY --name "cdda-ai-windows-$env:GITHUB_SHA" --dir build/ai-install
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = @(Get-ChildItem build/ai-install -Recurse -Filter cataclysm-tiles.exe)
+          if ($exe.Count -ne 1) { throw "Expected exactly one cataclysm-tiles.exe, found $($exe.Count)" }
       - name: Install dependencies
         run: |
           python -m pip install -r ai/requirements-environment.txt pillow
@@ -41,7 +57,7 @@ jobs:
         run: |
           $exe = Get-ChildItem build/ai-install -Recurse -Filter cataclysm-tiles.exe | Select-Object -First 1
           if (-not $exe) { throw "Compiled executable not found" }
-          python -u ai/tools/ci_training.py --exe "$($exe.FullName)" --output build/training-test --device cpu --cycles 4 --binary-commit 8a071d6c52367528f8054ab769af3cc5a666331f
+          python -u ai/tools/ci_training.py --exe "$($exe.FullName)" --output build/training-test --device cpu --cycles 4 --binary-commit $env:GITHUB_SHA
           exit $LASTEXITCODE
       - name: Publish report
         if: always()
@@ -84,12 +100,28 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - uses: actions/download-artifact@v4
-        with:
-          name: cdda-ai-windows-8a071d6c52367528f8054ab769af3cc5a666331f
-          run-id: 48295801960
-          github-token: ${{ github.token }}
-          path: build/ai-install
+      - name: Download exact Windows build from this commit
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $deadline = (Get-Date).AddMinutes(45)
+          $run = $null
+          do {
+            $payload = gh api "repos/$env:GITHUB_REPOSITORY/actions/workflows/cdda-ai-windows.yml/runs?head_sha=$env:GITHUB_SHA&event=push&per_page=20" | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0) { throw "Could not query exact-revision Windows build" }
+            $run = $payload.workflow_runs | Where-Object { $_.head_sha -eq $env:GITHUB_SHA -and $_.head_branch -eq "main" } | Sort-Object id -Descending | Select-Object -First 1
+            if ($run -and $run.status -eq "completed") {
+              if ($run.conclusion -ne "success") { throw "Exact-revision Windows build ended: $($run.conclusion)" }
+              break
+            }
+            Start-Sleep -Seconds 30
+          } while ((Get-Date) -lt $deadline)
+          if (-not $run -or $run.status -ne "completed" -or $run.conclusion -ne "success") { throw "Timed out waiting for exact-revision Windows build" }
+          gh run download $run.id --repo $env:GITHUB_REPOSITORY --name "cdda-ai-windows-$env:GITHUB_SHA" --dir build/ai-install
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = @(Get-ChildItem build/ai-install -Recurse -Filter cataclysm-tiles.exe)
+          if ($exe.Count -ne 1) { throw "Expected exactly one cataclysm-tiles.exe, found $($exe.Count)" }
       - name: Dependencies
         run: |
           python -m pip install -r ai/requirements-environment.txt pillow
