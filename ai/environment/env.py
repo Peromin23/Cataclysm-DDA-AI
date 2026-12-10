@@ -160,10 +160,23 @@ class CDDAEnv:
         rgb_array(pixels)
 
     def _info(self, header):
-        return dict(header["info"], instance_id=header["instance_id"],
+        extra = header.pop("_highlight_payload", None)
+        result = dict(header["info"], instance_id=header["instance_id"],
                     episode_id=header["episode_id"], step_id=header["step_id"],
                     capture_profile_id=header.get("capture_profile_id", ""),
                     action_manifest_hash=self.manifest_hash)
+        if extra is not None:
+            source, w, h, pixels = extra
+            if pixels is not None:
+                # Run compression on the socket-owner worker, in parallel across slots.
+                # Preserve exact RGB; optional recording must not break training.
+                try:
+                    import zlib
+                    pixels = zlib.compress(pixels, 1)
+                except Exception:
+                    source, w, h, pixels = "unavailable", 0, 0, None
+            result["_highlight"] = (source, w, h, pixels)
+        return result
 
     def reset(self, *, seed=None, options=None):
         if seed is not None:
@@ -252,6 +265,7 @@ class CDDAEnv:
         replay, pixels = self._client.request("step", episode_id=h["episode_id"],
                                               step_id=h["step_id"], action_id=h["action_id"])
         self._check(replay, pixels)
+        replay.pop("_highlight_payload", None)
         expected = self._fifo.snapshot()[-1]
         if replay != h or not np.array_equal(rgb_array(pixels).transpose(2, 0, 1), expected):
             raise BridgeError("Cached transition differs")
