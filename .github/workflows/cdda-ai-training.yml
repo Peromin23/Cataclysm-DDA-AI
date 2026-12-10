@@ -2,7 +2,7 @@ name: CDDA AI full PPO training
 on:
   workflow_dispatch:
   push:
-    branches: [feature/ai-environment]
+    branches: [main]
 permissions:
   contents: read
   actions: read
