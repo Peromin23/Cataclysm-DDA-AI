@@ -19,7 +19,7 @@ from .instance_manager import InstanceManager, InstanceLost, ROOT
 from .model_adapter import ModelAdapter
 from .ppo import PPOConfig, PPOTrainer
 from .checkpoint import CheckpointManager, architecture, atomic_torch_save
-from .autonomy import Autonomy, AutonomyConfig, StopRequested
+from .autonomy import Autonomy, AutonomyConfig, StopRequested, scale_target
 from .replay import ReplayRecorder
 from .evaluation import EvaluationConfig, summarize, better
 from .history import SessionHistory
@@ -260,6 +260,14 @@ class AgentSession:
             if self.trainer is not None:
                 self.autonomy = Autonomy(AutonomyConfig(**(autonomy_options or {})),
                                          self.total_steps, self.trainer.updates)
+                ac = self.autonomy.config
+                if ac.autoscale:
+                    from .instance_manager import load_config
+                    load_config(dict(self.manager.config, instance_count=ac.scale_max))
+                    if not ac.scale_min <= n <= ac.scale_max:
+                        raise ValueError("Initial count outside autoscaling range")
+                    if self.manager.config["base_port"] + ac.scale_max + self.eval_config.slots - 1 > 65535:
+                        raise ValueError("Invalid autoscaling / evaluation port range")
                 self.autonomy.guard(self, force=True)
                 # A known-good initial snapshot also permits recovery from the first update.
                 self.save_checkpoint()
@@ -533,9 +541,15 @@ class AgentSession:
             frames = recorder.frames if recorder is not None else 0
             reserve = auto.min_ram_mib if auto is not None else self.autonomy.config.min_ram_mib
             # At the boundary the partial rollout is released; check there again.
-            if not self.trainer.buffer.rows:
+            if not self.trainer.buffer.rows and (count >= len(self.records) or cfg != self.trainer.config):
                 check_memory(estimate_memory(count, cfg, self.model, frames), reserve)
         if auto is not None:
+            if auto.autoscale:
+                load_config(dict(self.manager.config, instance_count=auto.scale_max))
+                if not auto.scale_min <= count <= auto.scale_max:
+                    raise ValueError("Requested count outside autoscaling range")
+                if effective_eval is not None and self.manager.config["base_port"] + auto.scale_max + effective_eval.slots - 1 > 65535:
+                    raise ValueError("Autoscaling and evaluation port ranges overlap the limit")
             self.autonomy.config = auto
             self.autonomy.next_check = 0.0
         if training:
@@ -578,8 +592,13 @@ class AgentSession:
         try:
             if self.trainer is not None:
                 frames = self.recorder.frames if self.recorder is not None else 0
-                budget = check_memory(estimate_memory(count, cfg, self.model, frames),
-                                      self.autonomy.config.min_ram_mib)
+                budget = estimate_memory(count, cfg, self.model, frames)
+                reserve = self.autonomy.config.min_ram_mib
+                if count < old and cfg == self.trainer.config:
+                    # Permit reducing load even if RAM is already tight.
+                    budget.update(available_bytes=None, reserve_bytes=reserve * 1048576)
+                else:
+                    budget = check_memory(budget, reserve)
             profiles = set(self.model_card_metadata.get("capture_profiles", []))
             def validate(i, obs, info):
                 if (obs.shape != SHAPE or obs.dtype != np.uint8 or info["step_id"] != 0
@@ -655,10 +674,45 @@ class AgentSession:
         self.settings_status = "Отложенные настройки отменены"
         self._event(self.settings_status)
 
+    def _maybe_autoscale(self):
+        a = self.autonomy
+        if (a is None or not a.config.autoscale or self.pending_settings is not None
+                or not self.ready or self.checkpoint_error or self.evaluation is not None
+                or self.trainer.buffer.rows or not isinstance(self.manager, InstanceManager)):
+            return
+        update = self.trainer.updates
+        if update - a.last_scale_update < a.config.scale_every_updates:
+            return
+        a.last_scale_update = update
+        try:
+            import psutil
+            available = psutil.virtual_memory().available
+            n = len(self.records)
+            rows = self.manager.snapshot()
+            if any(r["state"] != "running" for r in rows):
+                return
+            rss = [r.get("rss_bytes") for r in rows]
+            peer = max(rss) if rss and all(x is not None and x > 0 for x in rss) else None
+            frames = self.recorder.frames if self.recorder is not None else 0
+            current = estimate_memory(n, self.trainer.config, self.model, frames)["upper_buffer_bytes"]
+            following = estimate_memory(n+1, self.trainer.config, self.model, frames)["upper_buffer_bytes"]
+            gpu = None
+            if self.model.device.type == "cuda":
+                gpu, total = self.model.torch.cuda.mem_get_info(self.model.device)
+                if a.config.max_vram_mib:
+                    gpu = min(gpu, a.config.max_vram_mib * 1048576 - (total-gpu))
+            target = scale_target(a.config, n, available, current, following, peer, gpu)
+            if target != n:
+                self._event(f"Автомасштабирование: {n} → {target}")
+                self.request_settings(count=target)
+        except Exception as exc:
+            self._event("Автомасштабирование пропущено: " + str(exc))
+
     def supervised_step(self):
         """One GUI batch, or bounded recovery; never retry an uncertain action."""
         self._check_stop()
         self._apply_pending_settings()
+        self._maybe_autoscale()
         if self.autonomy is None:
             return self.step()
         a = self.autonomy
@@ -1060,6 +1114,7 @@ class AgentSession:
                     history_run=None if self.history_log is None else self.history_log.id,history_error=self.history_error,rows=rows, selected=index, history=history, rgb=rgb,
                     ready=self.ready, total_steps=self.total_steps, memory_budget=self.memory_budget,
                     settings_status=self.settings_status, settings_pending=self.pending_settings is not None,
+                    active_slots=len(self.records), autoscale=bool(self.autonomy and self.autonomy.config.autoscale),
                     elapsed=time.monotonic()-self.started, policy=self.policy, device=self.device,
                     inference_ms=self.inference_ms, game_ms=self.game_ms,
                     events=list(self.events),
