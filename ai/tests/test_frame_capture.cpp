@@ -70,7 +70,14 @@ int main( int argc, char **argv )
         check( static_cast<bool>( renderer ), "human fixture renderer" );
         check( SDL_SetRenderDrawColor( renderer.get(), 15, 123, 241, 255 ) &&
                SDL_RenderClear( renderer.get() ), "human fixture draw" );
-        const auto human = frame_capture::read_game_target( *renderer, 320, 240 );
+        highlight_frame highlight;
+        const auto human = frame_capture::read_game_target( *renderer, 320, 240, &highlight );
+        check( highlight.human && highlight.width == 320 && highlight.height == 240 &&
+               highlight.rgb.size() == 320u * 240u * 3u && highlight.rgb[0] == 15 &&
+               highlight.rgb[1] == 123 && highlight.rgb[2] == 241, "native highlight without upscaling" );
+        highlight_frame extra_only;
+        const auto empty = frame_capture::read_game_target( *renderer, 320, 240, &extra_only, false );
+        check( empty.rgb.empty() && extra_only.rgb == highlight.rgb, "highlight without agent readback" );
         check( human.rgb.size() == capture_profile::bytes &&
                human.rgb[0] == 15 && human.rgb[1] == 123 && human.rgb[2] == 241,
                "scaled human RGB" );
