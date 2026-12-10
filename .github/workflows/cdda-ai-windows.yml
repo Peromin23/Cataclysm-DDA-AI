@@ -101,7 +101,7 @@ jobs:
   game-smoke:
     # For a combined request, test the new binary, never the older artifact.
     needs: build
-    if: always() && github.ref == 'refs/heads/main' && (contains(github.event.head_commit.message, '[ai-smoke]') || contains(github.event.head_commit.message, '[ai-model-smoke]') || contains(github.event.head_commit.message, '[ai-gui-smoke]') || contains(github.event.head_commit.message, '[ai-stress]') || (contains(github.event.head_commit.message, '[ai-replay]') || contains(github.event.head_commit.message, '[ai-performance]'))) && (needs.build.result == 'success' || needs.build.result == 'skipped')
+    if: always() && github.ref == 'refs/heads/main' && (contains(github.event.head_commit.message, '[ai-smoke]') || contains(github.event.head_commit.message, '[ai-model-smoke]') || contains(github.event.head_commit.message, '[ai-gui-smoke]') || contains(github.event.head_commit.message, '[ai-stress]') || (contains(github.event.head_commit.message, '[ai-replay]') || contains(github.event.head_commit.message, '[ai-performance]') || contains(github.event.head_commit.message, '[ai-highlight-smoke]'))) && (needs.build.result == 'success' || needs.build.result == 'skipped')
     runs-on: windows-2022
     timeout-minutes: 240
     permissions:
@@ -152,6 +152,14 @@ jobs:
           if (-not $exe) { throw "Compiled executable not found" }
           $binaryCommit = if ('${{ needs.build.result }}' -eq 'success') { $env:GITHUB_SHA } else { '8a071d6c52367528f8054ab769af3cc5a666331f' }
           python -u ai/tools/ci_agent_gui_smoke.py --exe "$($exe.FullName)" --output build/ai-smoke-report/gui --binary-commit "$binaryCommit"
+          exit $LASTEXITCODE
+      - name: Verify native visible and hidden highlight recording
+        if: contains(github.event.head_commit.message, '[ai-highlight-smoke]')
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem build/ai-install -Recurse -Filter cataclysm-tiles.exe | Select-Object -First 1
+          if (-not $exe) { throw "Compiled executable not found" }
+          python -u ai/tools/ci_highlight_smoke.py --exe "$($exe.FullName)" --output build/ai-smoke-report/highlights --binary-commit "$env:GITHUB_SHA"
           exit $LASTEXITCODE
       - name: Replay exact stress failure
         if: contains(github.event.head_commit.message, '[ai-replay]')
