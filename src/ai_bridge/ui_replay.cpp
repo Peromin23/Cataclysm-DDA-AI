@@ -223,16 +223,31 @@ bool human_frame_enabled() noexcept
 bool ui_replay_enabled() noexcept
 {
     return !state.path.empty() ||
-           ( source == frame_source::ascii && current_game_bridge() );
+           ( current_game_bridge() && ( source == frame_source::ascii || current_game_bridge()->highlights_enabled() ) );
 }
-void publish_human_frame( SDL_Renderer *renderer, int width, int height ) noexcept
+void publish_human_frame( SDL_Renderer *renderer, int width, int height, bool highlight ) noexcept
 {
-    if( !human_frame_enabled() || !renderer ) {
+    auto *bridge = current_game_bridge();
+    const bool agent = human_frame_enabled();
+    if( !bridge || ( !agent && !highlight ) || !renderer ) {
         return;
     }
     try {
-        auto frame = frame_capture::read_game_target( *renderer, width, height );
-        current_game_bridge()->publish_frame( std::move( frame.rgb ) );
+        highlight_frame extra;
+        // Bound optional readback even if the native target was configured huge.
+        const bool capture = highlight && width > 0 && height > 0 &&
+                             width <= 4096 && height <= 4096;
+        if( !agent && !capture ) {
+            return;
+        }
+        auto frame = frame_capture::read_game_target( *renderer, width, height,
+                     capture ? &extra : nullptr, agent );
+        if( agent ) {
+            bridge->publish_frame( std::move( frame.rgb ) );
+        }
+        if( !extra.rgb.empty() ) {
+            bridge->publish_highlight( std::make_shared<const highlight_frame>( std::move( extra ) ) );
+        }
     } catch( const std::exception &err ) {
         DebugLog( D_ERROR, D_MAIN ) << "AI human capture: " << err.what();
     }
@@ -369,9 +384,10 @@ void ui_replay_unsupported( ui_rect rect, const char *reason ) noexcept
     } );
 }
 
-void ui_replay_dump_at_input() noexcept
+void ui_replay_dump_at_input( bool highlight_ascii ) noexcept
 {
-    if( !ui_replay_enabled() || state.open || state.width <= 0 || state.height <= 0 ) {
+    if( ( source != frame_source::ascii && state.path.empty() && !highlight_ascii ) ||
+        !ui_replay_enabled() || state.open || state.width <= 0 || state.height <= 0 ) {
         return;
     }
     try {
@@ -415,8 +431,17 @@ void ui_replay_dump_at_input() noexcept
                 DebugLog( D_ERROR, D_MAIN ) << "AI optional BMP export: " << err.what();
             }
         }
-        if( source == frame_source::ascii && current_game_bridge() ) {
-            current_game_bridge()->publish_frame( std::move( frame.rgb ) );
+        if( auto *bridge = current_game_bridge() ) {
+            if( highlight_ascii ) {
+                auto extra = std::make_shared<highlight_frame>();
+                if( source != frame_source::ascii ) {
+                    extra->rgb = std::move( frame.rgb );
+                }
+                bridge->publish_highlight( std::move( extra ) );
+            }
+            if( source == frame_source::ascii ) {
+                bridge->publish_frame( std::move( frame.rgb ) );
+            }
         }
     } catch( const std::exception &err ) {
         DebugLog( D_ERROR, D_MAIN ) << "AI ASCII capture: " << err.what();
