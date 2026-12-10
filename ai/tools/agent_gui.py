@@ -330,8 +330,8 @@ def main():
             frames,meta=result
             def load(i):
                 event=meta["events"][i]
-                after=frames[i+1] if i+1<len(frames) and not event.get("synthetic_terminal") else None
-                return frames[i],after,f"Игра {meta['slot']} | эпизод {meta['episode']} | "+json.dumps(event,ensure_ascii=False)
+                after=frames[i+1] if (meta.get("format") != "cdda-replay-v3" and i+1<len(frames) and not event.get("synthetic_terminal")) else None
+                return frames[i],after,f"Игра {meta['slot']} | эпизод {meta['episode']} | {meta.get('highlight_source','agent_legacy')} {frames.shape[-1]}×{frames.shape[-2]} | "+json.dumps(event,ensure_ascii=False)
             replay_viewer=FrameViewer(root,readers,"replay-frame","Replay | "+", ".join(meta["tags"]),len(frames),load)
         readers.request("replay-load",lambda:load_replay(path),done,lambda exc:messagebox.showerror("Replay",str(exc)))
     ttk.Button(replay_tab,text="Открыть запись…",command=open_replay).grid(row=5,column=0,sticky="w",padx=8,pady=10)
