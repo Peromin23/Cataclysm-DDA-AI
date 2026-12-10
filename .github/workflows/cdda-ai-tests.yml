@@ -1,10 +1,10 @@
 name: CDDA AI quick tests
 on:
   push:
-    branches: [feature/ai-environment]
+    branches: [main]
     paths: ['ai/**', 'src/**', 'README*.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'SECURITY.md', 'ISSUES.md', 'CODE_OF_CONDUCT.md', '.github/workflows/cdda-ai-tests.yml']
   pull_request:
-    branches: [feature/ai-environment]
+    branches: [main]
     paths: ['ai/**', 'src/**', 'README*.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'SECURITY.md', 'ISSUES.md', 'CODE_OF_CONDUCT.md', '.github/workflows/cdda-ai-tests.yml', '.github/workflows/cdda-ai-distribution.yml']
   workflow_dispatch:
 permissions:
