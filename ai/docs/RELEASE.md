@@ -1,6 +1,6 @@
 # Release process
 
-Use the existing CDDA AI distribution workflow on the active development branch. Keep versioned game and agent ZIPs and installer EXE. The manifest contains component revisions and hashes; unchanged compatible game archives may be reused across releases. Do not delete earlier assets without checking all manifests.
+Use the existing CDDA AI distribution workflow on the default `main` branch. The release gate must verify that `main` still points to the exact scheduled commit. Training, recovery, real-game smoke, and distribution must all use the Windows game artifact built from that same commit whenever game sources changed. Keep versioned game and agent ZIPs and installer EXE. The manifest contains component revisions and hashes; unchanged compatible game archives may be reused across releases. Do not delete earlier assets without checking all manifests.
 
 A release must pass installer unit tests, standalone EXE UI smoke and candidate CPU clean install / idempotent reinstall / Studio smoke before making it public. Candidate install uses the exact staged manifest and archives; public GitHub download discovery is distinct. A failed candidate must not be published. Real-game and CUDA validation are separate, and their status must be stated truthfully. Experimental tags remain prereleases. Do not use GitHub's stable latest-release endpoint for experimental discovery.
 
