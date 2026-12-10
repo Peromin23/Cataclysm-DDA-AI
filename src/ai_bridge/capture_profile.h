@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
+#include <vector>
 
 namespace cdda_ai
 {
@@ -20,5 +21,14 @@ struct capture_profile {
     static constexpr std::string_view format = "RGB24";
     // Reserved for the complete native ASCII scene, not synthetic tests.
     static constexpr std::string_view id = "cdda-ascii-rgb640x480-v1";
+};
+// Separate optional operator capture. An empty ASCII payload reuses obs.rgb.
+struct highlight_frame {
+    static constexpr int max_width = 1280;
+    static constexpr int max_height = 720;
+    int width = 640;
+    int height = 480;
+    bool human = false;
+    std::vector<std::uint8_t> rgb;
 };
 } // namespace cdda_ai
