@@ -190,7 +190,7 @@ def main():
            f"Game source (exact revision): https://github.com/{REPO}/tree/{game['version']}\n"
            "Python agent, installer and project-distributed weights: AGPL-3.0-only; see AI-LICENSE and notices. Game: CC BY-SA 3.0 and original third-party licenses.\n"
            "Download CDDA-AI-Setup.exe to install or update. Legacy v1.0 setup users must download this new EXE once.")
-    if args.require_current_head and api("branches/feature/ai-environment")["commit"]["sha"]!=args.head:
+    if args.require_current_head and api("branches/main")["commit"]["sha"]!=args.head:
         raise RuntimeError("Branch moved during qualification; refusing stale release")
     gh("release","create",tag,"--repo",REPO,"--target",args.head,"--draft","--prerelease",
        "--title","CDDA AI v"+release_version,"--notes",notes)
