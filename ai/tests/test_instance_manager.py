@@ -173,8 +173,11 @@ class ManagerTests(unittest.TestCase):
                             step_id=0, input_source="initial")
                 return obs, info
 
+        rewards = self.root / "rewards.json"
+        rewards.write_text("{}", encoding="utf-8")
+
         def factory(config):
-            return InstanceManager(self.config, root=self.root, popen=self.popen,
+            return InstanceManager(dict(self.config, reward_config=str(rewards)), root=self.root, popen=self.popen,
                                    port_check=lambda port: None, env_factory=InitialEnv)
 
         session = AgentSession(manager_factory=factory)
