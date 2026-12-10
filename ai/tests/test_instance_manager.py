@@ -221,6 +221,29 @@ class ManagerTests(unittest.TestCase):
             self.assertEqual(len(session.records), 2)
             self.assertEqual(session.checkpoints.metadata["slots"], 2)
 
+    def test_autoscale_hysteresis_and_bounds(self):
+        from environment.autonomy import AutonomyConfig, scale_target
+        mib = 1048576
+        c = AutonomyConfig(autoscale=True, scale_min=1, scale_max=4,
+                           min_ram_mib=512, scale_ram_margin_mib=1024,
+                           scale_vram_margin_mib=512)
+        def target(n, ram, gpu=None, rss=1000):
+            return scale_target(c, n, ram*mib, 2000*mib, 3000*mib,
+                                None if rss is None else rss*mib,
+                                None if gpu is None else gpu*mib)
+        self.assertEqual(target(2, 2000), 1)
+        self.assertEqual(target(1, 2000), 1)
+        self.assertEqual(target(2, 5000), 2)
+        self.assertEqual(target(2, 9000), 3)
+        self.assertEqual(target(4, 9000), 4)
+        self.assertEqual(target(2, 9000, 100), 1)
+        self.assertEqual(target(2, 9000, 800), 2)
+        self.assertEqual(target(2, 9000, 2048), 3)
+        self.assertEqual(target(2, 9000, rss=None), 2)
+        self.assertEqual(scale_target(AutonomyConfig(), 2, 0, 0, 0, 0), 2)
+        with self.assertRaises(ValueError):
+            AutonomyConfig(autoscale=True, scale_min=5, scale_max=4)
+
     def test_isolated_launch_recovery_and_cleanup(self):
         with self.manager() as m:
             vec = m.vector_env
