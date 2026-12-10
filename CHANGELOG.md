@@ -3,6 +3,10 @@
 Dates UTC. Experimental releases; game, agent and installer versions are independent.
 
 ## Unreleased
+- Hot changes to instance count and PPO/runtime settings at safe rollout boundaries; optional RAM/VRAM-aware autoscaling.
+- Optional event highlights use native tiled RGB when the game window is visible and the compact ASCII scene when hidden; compressed, bounded, and linked to accepted action IDs.
+- Live highlight archive round-trip, inflation limits, memory bounds, and wire-cache identity regression tests.
+- Release qualification now pins the exact Windows game artifact used by the current source revision and verifies it in real-game smoke tests.
 - Align crash/recovery qualification with direct slot rows and partial-batch semantics; verify unknown actions never enter the rollout, exact peer advancement and actual optimizer fault injection.
 - Validate complete action batches before dispatch to healthy peers during quarantine.
 - Gate the planned prerelease on exact-revision CI and candidate installation.
