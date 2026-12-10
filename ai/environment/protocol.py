@@ -15,7 +15,7 @@ class BridgeClient:
         self.context = zmq.Context()
         self.socket = self.context.socket(zmq.DEALER)
         self.socket.setsockopt(zmq.LINGER, 0)
-        self.socket.setsockopt(zmq.MAXMSGSIZE, 2*1024**2)
+        self.socket.setsockopt(zmq.MAXMSGSIZE, 3*1024**2)
         self.socket.setsockopt(zmq.RCVHWM, 8)
         self.socket.setsockopt(zmq.SNDHWM, 8)
         self.socket.setsockopt(zmq.IDENTITY, secrets.token_bytes(16))
@@ -28,12 +28,19 @@ class BridgeClient:
         self._pending_reset = None
         self._auto_ack_episode = None
         self.step_wait_ms = 0
+        self.highlight_enabled = False
         self._timeout_ms = timeout_ms
 
     def request(self, command, **fields):
         # A timed-out receive still owns its outstanding request. Drain it
         # before sending anything else; never mistake an old reply for a new one.
         payload = {"command": command, "token": self.token, **fields}
+        if command in ("hello", "observe", "reset", "step"):
+            if self.outstanding and (self._request_fields or {}).get("command") == command:
+                if "highlight" in self._request_fields:
+                    payload["highlight"] = self._request_fields["highlight"]
+            elif getattr(self, "highlight_enabled", False):
+                payload["highlight"] = True
         if self.outstanding:
             if payload != self._request_fields:
                 raise BridgeError("A different request is outstanding; retry the original request.")
@@ -45,10 +52,12 @@ class BridgeClient:
 
     def receive(self):
         parts = self.socket.recv_multipart()
-        command = (self._request_fields or {}).get('command')
+        request = self._request_fields or {}
+        command = request.get('command')
+        requested = request.get("highlight") is True
         self.outstanding = False
         self._request_fields = None
-        if not 1 <= len(parts) <= 2 or len(parts[0])>256*1024:
+        if not 1 <= len(parts) <= (3 if requested else 2) or len(parts[0])>256*1024:
             raise BridgeError("Invalid multipart reply")
         try:
             header = json.loads(parts[0])
@@ -56,12 +65,29 @@ class BridgeClient:
             raise BridgeError("Invalid JSON response") from exc
         if not isinstance(header, dict):
             raise BridgeError("Invalid JSON response object")
-        frame = parts[1] if len(parts) == 2 else None
+        frame = parts[1] if len(parts) >= 2 else None
         if frame is not None and (len(frame) != 921600 or
                                   header.get("frame_format") != "RGB24" or
                                   header.get("frame_width") != 640 or
                                   header.get("frame_height") != 480):
             raise BridgeError("Invalid RGB frame")
+        if requested and header.get("status") == "completed" and frame is not None:
+            source = header.get("highlight_source")
+            w, h = header.get("highlight_width"), header.get("highlight_height")
+            reuse = header.get("highlight_reuses_agent")
+            valid = (source in ("ascii", "human") and type(w) is int and type(h) is int
+                     and 1 <= w <= 1280 and 1 <= h <= 720
+                     and (source != "ascii" or (w, h) == (640, 480)))
+            if valid and reuse is True and source == "ascii" and len(parts) == 2 and str(
+                    header.get("capture_profile_id", "")).startswith("ascii-"):
+                header["_highlight_payload"] = ("ascii", w, h, None)
+            elif valid and reuse is False and len(parts) == 3 and len(parts[2]) == w*h*3:
+                header["_highlight_payload"] = (source, w, h, parts[2])
+            else:
+                # A malformed optional frame cannot invalidate a numbered action.
+                header["_highlight_payload"] = ("unavailable", 0, 0, None)
+        elif len(parts) == 3:
+            raise BridgeError("Unexpected highlight payload")
         if command == 'hello':
             offered = header.get('step_wait_ms', 0)
             self.step_wait_ms = min(20, offered, getattr(self, '_timeout_ms', 1000)//2) if type(offered) is int and offered > 0 else 0
