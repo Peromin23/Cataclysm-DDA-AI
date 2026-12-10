@@ -40,7 +40,6 @@ struct command {
 
 struct observation {
     std::vector<std::uint8_t> rgb;
-    std::shared_ptr<const highlight_frame> highlight;
     double reward = 0;
     std::map<std::string, double> breakdown;
     std::map<std::string, double> reward_details, needs, timing;
@@ -53,6 +52,7 @@ struct observation {
     std::string reason;
     std::string capture_profile_id;
     std::optional<std::uint32_t> seed;
+    std::shared_ptr<const highlight_frame> highlight;
 };
 
 struct result {
