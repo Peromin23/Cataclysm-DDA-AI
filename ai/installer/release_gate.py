@@ -26,7 +26,7 @@ def main():
         pending=[]
         for workflow, required in REQUIRED.items():
             runs=api(f"actions/workflows/{workflow}/runs?head_sha={HEAD}&event=push&per_page=20")["workflow_runs"]
-            runs=[r for r in runs if r["head_sha"]==HEAD and r["head_branch"]=="feature/ai-environment"]
+            runs=[r for r in runs if r["head_sha"]==HEAD and r["head_branch"]=="main"]
             if not runs:
                 pending.append(workflow+": waiting for run")
                 continue
