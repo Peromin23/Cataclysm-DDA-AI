@@ -19,7 +19,7 @@ void configure_ui_replay( std::filesystem::path path );
 enum class frame_source { ascii, human };
 void configure_frame_source( frame_source source ) noexcept;
 bool human_frame_enabled() noexcept;
-void publish_human_frame( SDL_Renderer *renderer, int width, int height ) noexcept;
+void publish_human_frame( SDL_Renderer *renderer, int width, int height, bool highlight = false ) noexcept;
 bool ui_replay_enabled() noexcept;
 void configure_fixed_ui_layout( bool enabled ) noexcept;
 bool fixed_ui_layout_enabled() noexcept;
@@ -35,5 +35,5 @@ void ui_replay_finish( const ImDrawData *data ) noexcept;
 void ui_replay_window( const catacurses::window &window, ui_rect rect ) noexcept;
 void ui_replay_local_map( game &session, const map &here, ui_rect rect ) noexcept;
 void ui_replay_unsupported( ui_rect rect, const char *reason ) noexcept;
-void ui_replay_dump_at_input() noexcept;
+void ui_replay_dump_at_input( bool highlight_ascii = false ) noexcept;
 } // namespace cdda_ai
