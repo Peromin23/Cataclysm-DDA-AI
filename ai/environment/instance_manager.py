@@ -330,6 +330,7 @@ class InstanceManager:
         self._next_telemetry = 0.
         self._running = False
         self._closed = False
+        self._retired = []
         self.vector_env = ManagedVector(self)
         self.lazy_history = False
 
@@ -408,6 +409,58 @@ class InstanceManager:
             except BaseException:
                 self.close()
                 raise
+
+    def resize(self, count, validate_initial):
+        """Resize only the tail, under the same lock as steps and supervision.
+
+        On failed expansion retain all original processes and connections.
+        A failed termination during shrink leaves the old slot layout intact
+        so normal recovery can handle any already stopped children.
+        """
+        with self._lock:
+            self._require_running()
+            old = len(self.slots)
+            cfg = load_config(dict(self.config, instance_count=count))
+            if count == old:
+                return {}
+            self._scan()
+            if any(s.recovery_required for s in self.slots):
+                raise RuntimeError("Recover failed slots before resizing")
+            if count < old:
+                for slot in reversed(self.slots[count:]):
+                    self._kill(slot)
+                self._vector.trim(count)
+                del self.slots[count:]
+                self.config["instance_count"] = count
+                return {}
+            added = [Slot(i, cfg["base_port"] + i,
+                          None if cfg["seed_mode"] == "random" else
+                          cfg["seed"] + (i if cfg["seed_mode"] == "sequence" else 0))
+                     for i in range(old, count)]
+            for slot in added:
+                self._port_check(slot.port)
+            try:
+                for slot in added:
+                    self._spawn(slot)
+                    self.slots.append(slot)
+                    self._vector.append_at(slot.port, slot.token)
+                rows = self._vector.reset_many(range(old, count))
+                if set(rows) != set(range(old, count)):
+                    raise ValueError("Invalid new slot set")
+                for i, row in rows.items():
+                    validate_initial(i, *row)
+            except BaseException:
+                for slot in added:
+                    try:
+                        self._kill(slot)
+                    except Exception:
+                        # Keep ownership for close() even if OS termination fails.
+                        self._retired.append(slot)
+                self._vector.trim(old)
+                del self.slots[old:]
+                raise
+            self.config["instance_count"] = count
+            return rows
 
     def _lost(self, slot):
         return InstanceLost(slot.index, slot.crash_generation or slot.generation_id,
@@ -573,7 +626,7 @@ class InstanceManager:
             self._running = False
             errors = []
             # Kill owned processes first so a stuck bridge cannot block cleanup.
-            for s in self.slots:
+            for s in self.slots + self._retired:
                 try:
                     self._kill(s)
                 except Exception as exc:
