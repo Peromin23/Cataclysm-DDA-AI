@@ -267,7 +267,9 @@ class CDDAEnv:
         self._check(replay, pixels)
         replay.pop("_highlight_payload", None)
         expected = self._fifo.snapshot()[-1]
-        if replay != h or not np.array_equal(rgb_array(pixels).transpose(2, 0, 1), expected):
+        fields = ("highlight_source", "highlight_width", "highlight_height", "highlight_reuses_agent")
+        plain = lambda data: {k:v for k,v in data.items() if k not in fields}
+        if plain(replay) != plain(h) or not np.array_equal(rgb_array(pixels).transpose(2, 0, 1), expected):
             raise BridgeError("Cached transition differs")
         return True
 
