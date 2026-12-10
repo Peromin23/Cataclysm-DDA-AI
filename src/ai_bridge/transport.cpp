@@ -69,7 +69,7 @@ json snapshot( bridge &b ) {
         { "window_control", w.supported }, { "window_visible", w.visible },
         { "window_pending", w.pending }, { "window_error", w.error },
         { "frame_width", frame_width }, { "frame_height", frame_height },
-        { "frame_format", "RGB24" }, { "lease_seconds", lease.count() }, { "step_wait_ms", 20 } };
+        { "frame_format", "RGB24" }, { "lease_seconds", lease.count() }, { "step_wait_ms", 20 }, { "highlight_v1", true } };
 }
 
 json error( const char *code ) {
@@ -124,13 +124,18 @@ bool receive_part( void *socket, std::string &out, bool &more ) {
 }
 
 bool send_response( void *socket, const std::string &route, const json &header,
-                    const std::shared_ptr<const std::vector<std::uint8_t>> &frame = nullptr ) {
+                    const std::shared_ptr<const std::vector<std::uint8_t>> &frame = nullptr,
+                    const std::shared_ptr<const highlight_frame> &highlight = nullptr ) {
     const std::string encoded = header.dump();
     if( zmq_send( socket, route.data(), route.size(), ZMQ_SNDMORE ) < 0 ||
         zmq_send( socket, encoded.data(), encoded.size(), frame ? ZMQ_SNDMORE : 0 ) < 0 ) {
         return false;
     }
-    return !frame || zmq_send( socket, frame->data(), frame->size(), 0 ) >= 0;
+    const bool extra = frame && highlight && !highlight->rgb.empty();
+    if( frame && zmq_send( socket, frame->data(), frame->size(), extra ? ZMQ_SNDMORE : 0 ) < 0 ) {
+        return false;
+    }
+    return !extra || zmq_send( socket, highlight->rgb.data(), highlight->rgb.size(), 0 ) >= 0;
 }
 
 void option( void *socket, int key, int value ) {
@@ -223,6 +228,8 @@ void transport::run( std::uint16_t port, const std::string &token,
             while( more && receive_part( socket, discarded, more ) ) {}
             json header;
             std::shared_ptr<const std::vector<std::uint8_t>> frame;
+            std::shared_ptr<const highlight_frame> highlight;
+            bool wants_highlight = false;
             try {
                 const json request = json::parse( payload, nullptr, false );
                 if( extra || request.is_discarded() || !request.is_object() ||
@@ -231,15 +238,20 @@ void transport::run( std::uint16_t port, const std::string &token,
                     header = error( "unauthorized_or_invalid" );
                 } else {
                     const std::string op = request.value( "command", "" );
+                    wants_highlight = request.value( "highlight", false );
                     if( op == "hello" && ( client.empty() || client == route ) ) {
                         client = route;
                         last_seen = clock_type::now();
                         mailbox_.connect();
+                        mailbox_.enable_highlights( wants_highlight );
                         header = snapshot( mailbox_ );
                     } else if( client.empty() || client != route ) {
                         header = error( "hello_required_or_client_busy" );
                     } else {
                         last_seen = clock_type::now();
+                        if( op == "step" || op == "observe" || op == "reset" ) {
+                            mailbox_.enable_highlights( wants_highlight );
+                        }
                         if( op == "status" || op == "heartbeat" ) {
                             header = snapshot( mailbox_ );
                         } else if( op == "show_window" || op == "hide_window" ) {
@@ -283,6 +295,9 @@ void transport::run( std::uint16_t port, const std::string &token,
                                 if( r.value ) {
                                     frame = std::shared_ptr<const std::vector<std::uint8_t>>(
                                                 r.value, &r.value->data.rgb );
+                                    if( wants_highlight ) {
+                                        highlight = r.value->data.highlight;
+                                    }
                                 }
                                 header = r.value ? describe( *r.value ) : error( name( r.code ) );
                                 header["episode_id"] = cmd.episode;
@@ -299,6 +314,9 @@ void transport::run( std::uint16_t port, const std::string &token,
                             if( result ) {
                                 frame = std::shared_ptr<const std::vector<std::uint8_t>>(
                                             result, &result->data.rgb );
+                                if( wants_highlight ) {
+                                    highlight = result->data.highlight;
+                                }
                                 header = describe( *result );
                             } else {
                                 header = error( "not_ready" );
@@ -339,6 +357,9 @@ void transport::run( std::uint16_t port, const std::string &token,
                                 if( r.value ) {
                                     frame = std::shared_ptr<const std::vector<std::uint8_t>>(
                                                 r.value, &r.value->data.rgb );
+                                    if( wants_highlight ) {
+                                        highlight = r.value->data.highlight;
+                                    }
                                     header = describe( *r.value );
                                 } else {
                                     header = { { "status", r.status } };
@@ -358,6 +379,7 @@ void transport::run( std::uint16_t port, const std::string &token,
                 }
             } catch( const std::exception & ) {
                 frame.reset();
+                highlight.reset();
                 header = error( "invalid_request" );
             }
             // A disconnected or slow client must not block game execution.
@@ -366,7 +388,15 @@ void transport::run( std::uint16_t port, const std::string &token,
             if( header.value( "terminated", false ) || header.value( "truncated", false ) ) {
                 header["auto_restart"] = mailbox_.auto_restart() && header.value( "terminated", false );
             }
-            if( !send_response( socket, route, header, frame ) ) {
+            if( wants_highlight && frame && header.value( "status", "" ) == "completed" ) {
+                header["highlight_source"] = highlight ? ( highlight->human ? "human" : "ascii" ) : "unavailable";
+                if( highlight ) {
+                    header["highlight_width"] = highlight->width;
+                    header["highlight_height"] = highlight->height;
+                    header["highlight_reuses_agent"] = highlight->rgb.empty();
+                }
+            }
+            if( !send_response( socket, route, header, frame, highlight ) ) {
                 mailbox_.disconnect();
                 client.clear();
             }
