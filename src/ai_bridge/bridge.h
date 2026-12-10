@@ -2,6 +2,7 @@
 #include "capture_profile.h"
 #include "reward_system.h"
 #include "window_control.h"
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -39,6 +40,7 @@ struct command {
 
 struct observation {
     std::vector<std::uint8_t> rgb;
+    std::shared_ptr<const highlight_frame> highlight;
     double reward = 0;
     std::map<std::string, double> breakdown;
     std::map<std::string, double> reward_details, needs, timing;
@@ -188,6 +190,7 @@ class bridge
             world_ = loaded;
             if( loaded && managed_ ) {
                 live_frame_.reset();
+                live_highlight_.reset();
             }
             if( !loaded ) {
                 ready_ = false;
@@ -536,6 +539,21 @@ class bridge
             return live_frame_;
         }
 
+        void enable_highlights( bool enabled ) noexcept {
+            highlights_enabled_.store( enabled, std::memory_order_relaxed );
+        }
+        bool highlights_enabled() const noexcept {
+            return highlights_enabled_.load( std::memory_order_relaxed );
+        }
+        void publish_highlight( std::shared_ptr<const highlight_frame> frame ) {
+            std::lock_guard<std::mutex> lock( mutex_ );
+            live_highlight_ = std::move( frame );
+        }
+        std::shared_ptr<const highlight_frame> latest_highlight() const {
+            std::lock_guard<std::mutex> lock( mutex_ );
+            return highlights_enabled() ? live_highlight_ : nullptr;
+        }
+
         void stop() {
             std::lock_guard<std::mutex> lock( mutex_ );
             stage_ = phase::stopping;
@@ -587,5 +605,7 @@ class bridge
         std::optional<command> active_;
         std::shared_ptr<const result> latest_;
         std::shared_ptr<const std::vector<std::uint8_t>> live_frame_;
+    std::atomic<bool> highlights_enabled_{ false };
+    std::shared_ptr<const highlight_frame> live_highlight_;
 };
 } // namespace cdda_ai
