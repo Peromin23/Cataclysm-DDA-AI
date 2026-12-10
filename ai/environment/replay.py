@@ -123,6 +123,9 @@ class ReplayRecorder:
                 if ring and ring[-1][0][:3] != (source,w,h):
                     self.reset(slot)
                     ring = self.highlight_windows.setdefault(slot, deque())
+                # Exact repeat: keep the immutable compressed buffer only once.
+                if ring and ring[-1][0][3] == packed:
+                    highlight = (source,w,h,ring[-1][0][3])
                 self.highlight_sequence += 1
                 event = dict(step=info["step_id"], action=int(action), action_name=name,
                              reward=float(reward), game_seconds=float(seconds),
