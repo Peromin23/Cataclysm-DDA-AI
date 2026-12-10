@@ -333,6 +333,16 @@ class InstanceManager:
         self._retired = []
         self.vector_env = ManagedVector(self)
         self.lazy_history = False
+        self.highlight_enabled = False
+
+    def set_highlights(self, enabled):
+        # Serialized with vector operations and supervision; no socket access here.
+        with self._lock:
+            self.highlight_enabled = bool(enabled)
+            if self._vector is not None:
+                for env in self._vector._envs:
+                    if isinstance(env, ManagedEnv):
+                        env._client.highlight_enabled = self.highlight_enabled
 
     def _index(self, index):
         if type(index) is not int or not 0 <= index < len(self.slots):
@@ -350,6 +360,7 @@ class InstanceManager:
         env = self._env_factory(slot, self.config)
         if isinstance(env, ManagedEnv):
             env.lazy_history = self.lazy_history
+            env._client.highlight_enabled = self.highlight_enabled
         return env
 
     def _spawn(self, slot):
