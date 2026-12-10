@@ -2,7 +2,7 @@ name: CDDA AI installer and distribution
 on:
   workflow_dispatch:
   push:
-    branches: [feature/ai-environment]
+    branches: [main]
 permissions:
   contents: write
   actions: read
@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   gate:
-    if: github.ref == 'refs/heads/feature/ai-environment' && contains(github.event.head_commit.message, '[ai-release-after-tests]')
+    if: github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[ai-release-after-tests]')
     runs-on: ubuntu-latest
     timeout-minutes: 350
     permissions:
@@ -27,7 +27,7 @@ jobs:
         run: python -u ai/installer/release_gate.py
   package:
     needs: gate
-    if: always() && github.ref == 'refs/heads/feature/ai-environment' && ((contains(github.event.head_commit.message, '[ai-release-after-tests]') && needs.gate.result == 'success') || (!contains(github.event.head_commit.message, '[ai-release-after-tests]') && needs.gate.result == 'skipped' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[ai-package]') || contains(github.event.head_commit.message, '[ai-release-test]'))))
+    if: always() && github.ref == 'refs/heads/main' && ((contains(github.event.head_commit.message, '[ai-release-after-tests]') && needs.gate.result == 'success') || (!contains(github.event.head_commit.message, '[ai-release-after-tests]') && needs.gate.result == 'skipped' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[ai-package]') || contains(github.event.head_commit.message, '[ai-release-test]'))))
     runs-on: windows-2022
     timeout-minutes: 90
     env:
