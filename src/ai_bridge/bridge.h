@@ -260,6 +260,8 @@ class bridge
 
         void disconnect() {
             std::lock_guard<std::mutex> lock( mutex_ );
+            enable_highlights( false );
+            live_highlight_.reset();
             if( !connected_ ) {
                 return;
             }
