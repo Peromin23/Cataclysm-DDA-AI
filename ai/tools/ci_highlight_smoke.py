@@ -48,6 +48,7 @@ def run_case(exe, root, visible):
                       evaluation_options=dict(interval=0),
                       replay_options=dict(enabled=True,frames=4,keep=2,reward_threshold=0.001))
         check(session.ready and session.recorder is not None,"Training session/replay recorder not ready")
+        session.window(0,visible)
         session.step()
         path=Path(session.recorder.last_path) if session.recorder.last_path else None
         check(path is not None and path.is_file(),"No event archive written from live frame")
