@@ -26,6 +26,14 @@ int main( int argc, char **argv ) {
         if( auto cmd = b.take() ) {
             cdda_ai::observation result;
             result.rgb.assign( cdda_ai::frame_bytes, static_cast<std::uint8_t>( cmd->step % 256 ) );
+            if( b.highlights_enabled() ) {
+                auto highlight = std::make_shared<cdda_ai::highlight_frame>();
+                highlight->human = true;
+                highlight->width = 1280;
+                highlight->height = 720;
+                highlight->rgb.assign( 1280 * 720 * 3, 73 );
+                result.highlight = std::move( highlight );
+            }
             result.reward = 0.1;
             result.breakdown["state"] = 0.1;
             b.finish( *cmd, std::move( result ) );
