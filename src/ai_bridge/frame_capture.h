@@ -41,7 +41,8 @@ class frame_capture
         // Operator-only diagnostic export. Does not read the desktop or
         // change the capture frame. Never expose the path to the agent API.
         // Read a bound game render target and scale to the same RGB24 contract.
-        static captured_frame read_game_target( SDL_Renderer &renderer, int width, int height );
+        static captured_frame read_game_target( SDL_Renderer &renderer, int width, int height,
+                                                highlight_frame *highlight = nullptr, bool agent = true );
 
         static void save_bmp( const captured_frame &frame, const std::filesystem::path &path );
 
