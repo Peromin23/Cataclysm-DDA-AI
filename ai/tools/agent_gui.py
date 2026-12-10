@@ -899,8 +899,9 @@ def main():
             live_vars.update(str(v) for group in (auto_vars,replay_vars,eval_vars) for v in group.values())
             live_vars.update((str(checkpoint_interval),str(checkpoint_keep)))
         for w, normal in settings_widgets:
-            variable = str(w.cget("textvariable")) if "textvariable" in w.keys() else (
-                str(w.cget("variable")) if "variable" in w.keys() else "")
+            variable = str(w.cget("textvariable")) if "textvariable" in w.keys() else ""
+            if not variable and "variable" in w.keys():
+                variable = str(w.cget("variable"))
             w.configure(state=normal if hot and variable in live_vars else
                         "disabled" if controller.active or busy or controller.stopping else normal)
         live_apply.configure(state="normal" if hot else "disabled")
