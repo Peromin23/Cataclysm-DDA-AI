@@ -10,7 +10,13 @@ def estimate_memory(slots, config, model, replay_frames=32):
     ordinary_frames = transitions + slots*(1 if recurrent else HISTORY)
     worst_frames = transitions*(2 if recurrent else HISTORY+1)
     fifo = slots*(HISTORY+1)*FRAME_BYTES
-    replay = slots*replay_frames*FRAME_BYTES
+    # Retain the legacy estimate for old game binaries, and account for
+    # compressed modern rings plus parallel raw receive/compression scratch.
+    replay = 0
+    if replay_frames:
+        extra = 1280*720*3 + 65536
+        replay = max(slots*replay_frames*FRAME_BYTES,
+                     min(64*1024**2, slots*replay_frames*extra)) + slots*extra*2
     hidden = bank = worst_bank = 0
     net = getattr(model, "model", None)
     gru = getattr(getattr(net, "temporal", None), "gru", None)
