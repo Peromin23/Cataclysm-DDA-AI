@@ -1,6 +1,7 @@
 """Short destructive tests only on fresh CI-owned games and disposable weights."""
 import argparse
 import json
+import hashlib
 from pathlib import Path
 import sys
 import time
@@ -19,6 +20,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe",required=True,type=Path)
     parser.add_argument("--output",required=True,type=Path)
+    parser.add_argument("--binary-commit",required=True)
     args=parser.parse_args()
     out=args.output.resolve()
     out.mkdir(parents=True,exist_ok=True)
@@ -28,7 +30,8 @@ def main():
                   instances_directory=str(out/"games"),keep_worlds=False,offscreen=True,
                   fixed_layout=True,frame_source="ascii",restart_on_crash=True)
     s=AgentSession()
-    report=dict(status="failed",checks=[])
+    report=dict(status="failed",binary_commit=args.binary_commit,
+                binary_sha256=hashlib.sha256(args.exe.read_bytes()).hexdigest(),checks=[])
     def mark(name):
         report["checks"].append(name)
         print("PASS:",name,flush=True)
