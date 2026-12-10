@@ -64,6 +64,18 @@ def main():
             client.request("resume")
             third, rgb3 = client.step(episode, 3, 42)
             check(third["step_id"] == 3 and rgb3[0] == 3, "resumed")
+            check(hello["highlight_v1"] is True, "optional capture capability")
+            client.highlight_enabled = True
+            fourth, rgb4 = client.step(episode, 4, 42)
+            extra = fourth["_highlight_payload"]
+            check(rgb4 == bytes([4])*921600, "agent shape unchanged")
+            check(extra[:3] == ("human",1280,720) and extra[3] == bytes([73])*(1280*720*3),
+                  "native highlight is independent and bound to step")
+            duplicate, pixels = client.request("step", episode_id=episode, step_id=4, action_id=42)
+            check(duplicate == fourth and pixels == rgb4, "cached highlight matches retried action")
+            client.highlight_enabled = False
+            fifth, rgb5 = client.step(episode, 5, 42)
+            check("_highlight_payload" not in fifth and rgb5[0] == 5, "recording disabled")
             with BridgeClient(port, "invalid-token", timeout_ms=3000) as wrong:
                 denied, _ = wrong.request("hello")
                 check(denied["status"] == "unauthorized_or_invalid", "token required")
