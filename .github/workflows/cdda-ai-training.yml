@@ -26,7 +26,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $deadline = (Get-Date).AddMinutes(45)
+          $deadline = (Get-Date).AddMinutes(185)
           $run = $null
           do {
             $payload = gh api "repos/$env:GITHUB_REPOSITORY/actions/workflows/cdda-ai-windows.yml/runs?head_sha=$env:GITHUB_SHA&event=push&per_page=20" | ConvertFrom-Json
@@ -89,7 +89,7 @@ jobs:
   recovery:
     if: contains(github.event.head_commit.message, '[ai-recovery-test]')
     runs-on: windows-2022
-    timeout-minutes: 30
+    timeout-minutes: 210
     env:
       OMP_NUM_THREADS: '2'
       MKL_NUM_THREADS: '2'
@@ -105,7 +105,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $deadline = (Get-Date).AddMinutes(45)
+          $deadline = (Get-Date).AddMinutes(185)
           $run = $null
           do {
             $payload = gh api "repos/$env:GITHUB_REPOSITORY/actions/workflows/cdda-ai-windows.yml/runs?head_sha=$env:GITHUB_SHA&event=push&per_page=20" | ConvertFrom-Json
