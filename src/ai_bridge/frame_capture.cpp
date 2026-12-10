@@ -3,6 +3,7 @@
 
 #include <SDL3/SDL.h>
 
+#include <algorithm>
 #include <cstring>
 #include <memory>
 #include <stdexcept>
@@ -131,7 +132,8 @@ captured_frame frame_capture::capture( const draw_scene &draw, std::string profi
     return { std::move( rgb ), std::move( profile_id ) };
 }
 
-captured_frame frame_capture::read_game_target( SDL_Renderer &renderer, int width, int height )
+captured_frame frame_capture::read_game_target( SDL_Renderer &renderer, int width, int height,
+        highlight_frame *highlight, bool agent )
 {
     if( width <= 0 || height <= 0 ) {
         throw std::invalid_argument( "invalid game render target dimensions" );
@@ -140,6 +142,40 @@ captured_frame frame_capture::read_game_target( SDL_Renderer &renderer, int widt
     surface_ptr read( SDL_RenderReadPixels( &renderer, &bounds ) );
     if( !read ) {
         fail( "read game render target" );
+    }
+    if( highlight ) {
+        // A highlight is optional. Its failure must not invalidate agent pixels.
+        try {
+            const double scale = std::min( { 1.0, double( highlight_frame::max_width ) / width,
+                                             double( highlight_frame::max_height ) / height } );
+            const int w = std::max( 1, static_cast<int>( width * scale ) );
+            const int h = std::max( 1, static_cast<int>( height * scale ) );
+            surface_ptr down;
+            SDL_Surface *image = read.get();
+            if( w != width || h != height ) {
+                down.reset( SDL_CreateSurface( w, h, SDL_PIXELFORMAT_RGBA32 ) );
+                if( !down ) {
+                    fail( "create highlight surface" );
+                }
+                require( SDL_SetSurfaceBlendMode( read.get(), SDL_BLENDMODE_NONE ), "highlight blend" );
+                require( SDL_BlitSurfaceScaled( read.get(), nullptr, down.get(), nullptr,
+                                               SDL_SCALEMODE_LINEAR ), "scale highlight" );
+                image = down.get();
+            }
+            locked_surface lock( image );
+            highlight->rgb.resize( static_cast<std::size_t>( w ) * h * 3 );
+            require( SDL_ConvertPixels( w, h, image->format, image->pixels, image->pitch,
+                                        SDL_PIXELFORMAT_RGB24, highlight->rgb.data(), w * 3 ),
+                     "convert highlight" );
+            highlight->width = w;
+            highlight->height = h;
+            highlight->human = true;
+        } catch( const std::exception & ) {
+            highlight->rgb.clear();
+        }
+    }
+    if( !agent ) {
+        return {};
     }
     surface_ptr scaled( SDL_CreateSurface( capture_profile::width, capture_profile::height,
                                            SDL_PIXELFORMAT_RGBA32 ) );
