@@ -157,6 +157,67 @@ class ManagerTests(unittest.TestCase):
             self.assertEqual(len(self.processes), before)
             self.assertEqual(vec.num_envs, 2)
 
+    def test_session_live_settings_wait_for_empty_rollout_and_keep_optimizer(self):
+        from types import SimpleNamespace
+        from dataclasses import asdict
+        from unittest.mock import patch
+        from environment.agent_session import AgentSession
+        from environment.ppo import PPOConfig
+        from environment.autonomy import Autonomy, AutonomyConfig
+        from environment.evaluation import EvaluationConfig
+
+        class InitialEnv(FakeEnv):
+            def reset(self):
+                obs, info = super().reset()
+                info.update(instance_id=str(self.index), capture_profile_id="fake",
+                            step_id=0, input_source="initial")
+                return obs, info
+
+        def factory(config):
+            return InstanceManager(self.config, root=self.root, popen=self.popen,
+                                   port_check=lambda port: None, env_factory=InitialEnv)
+
+        session = AgentSession(manager_factory=factory)
+        session.start({}, policy="random")
+        self.addCleanup(session.close)
+        old_obs = list(session.observations)
+        old_process = session.manager.slots[0].process
+        optimizer = SimpleNamespace(param_groups=[{"lr": .0003}], state={"moments": object()})
+        trainer = SimpleNamespace(config=PPOConfig(), slots=2, failed=False, updates=7,
+                                  buffer=SimpleNamespace(rows=[object()]), optimizer=optimizer)
+        session.trainer = trainer
+        session.autonomy = Autonomy(AutonomyConfig(min_ram_mib=0), 0, 7)
+        session.checkpoints = SimpleNamespace(metadata={"slots": 2}, keep=5)
+        session.eval_config = EvaluationConfig()
+        self.addCleanup(setattr, session, "trainer", None)
+        config = asdict(PPOConfig(horizon=32, learning_rate=.001))
+        with patch("environment.agent_session.check_memory", side_effect=lambda b,r:b), \
+                patch.object(session, "save_checkpoint") as save:
+            session.request_settings(count=3, ppo=config, checkpoint_interval=4,
+                                     autonomy=asdict(AutonomyConfig(min_ram_mib=0, retries=8)))
+            self.assertIsNotNone(session.pending_settings)
+            self.assertEqual(len(session.records), 2)
+            self.assertEqual(session.checkpoint_interval, 4)
+            self.assertEqual(session.autonomy.config.retries, 8)
+            self.assertEqual(optimizer.param_groups[0]["lr"], .0003)
+            trainer.buffer.rows.clear()
+            session._apply_pending_settings()
+            self.assertIsNone(session.pending_settings)
+            self.assertEqual(len(session.records), 3)
+            self.assertEqual(trainer.slots, 3)
+            self.assertEqual(trainer.config.horizon, 32)
+            self.assertEqual(optimizer.param_groups[0]["lr"], .001)
+            self.assertIs(trainer.optimizer, optimizer)
+            self.assertIs(session.observations[0], old_obs[0])
+            self.assertIs(session.manager.slots[0].process, old_process)
+            self.assertEqual(trainer.updates, 7)
+            save.assert_called_once()
+            session.records[2]["steps"] = 5
+            session.request_settings(count=2, ppo=config)
+            self.assertEqual(session.archived_slot_totals["steps"], 5)
+            self.assertEqual(len(session.records), 2)
+            self.assertEqual(session.checkpoints.metadata["slots"], 2)
+
     def test_isolated_launch_recovery_and_cleanup(self):
         with self.manager() as m:
             vec = m.vector_env
