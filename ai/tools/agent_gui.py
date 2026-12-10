@@ -89,6 +89,7 @@ def main():
     preview_enabled = tk.BooleanVar(value=True)
     settings_widgets = []
     hot_request = None
+    last_active_count = None
     hot_status = tk.StringVar(value="Настройки применяются при запуске")
     data = {}
 
@@ -290,7 +291,11 @@ def main():
     labels={"enabled":"Автоматическое восстановление", "retries":"Попыток до нового успешного PPO",
             "max_steps":"Лимит действий", "max_updates":"Лимит обновлений PPO",
             "max_hours":"Лимит часов работы", "min_disk_mib":"Минимум свободного диска, МиБ",
-            "min_ram_mib":"Минимум свободной RAM, МиБ", "max_vram_mib":"Максимум VRAM устройства, МиБ"}
+            "min_ram_mib":"Минимум свободной RAM, МиБ", "max_vram_mib":"Максимум VRAM устройства, МиБ",
+             "autoscale":"Автомасштабирование экземпляров", "scale_min":"Минимум игр",
+             "scale_max":"Максимум игр", "scale_every_updates":"Проверять через N обновлений PPO",
+             "scale_ram_margin_mib":"Дополнительный запас RAM, МиБ",
+             "scale_vram_margin_mib":"Запас VRAM, МиБ"}
     for i,(key,value) in enumerate(auto_defaults.items()):
         var=tk.BooleanVar(value=value) if type(value) is bool else tk.StringVar(value=str(value))
         auto_vars[key]=var
@@ -299,7 +304,7 @@ def main():
         w.grid(row=i,column=1,sticky="w")
         settings_widgets.append((w,"normal"))
     auto_status=tk.StringVar(value="0 — отключить соответствующий лимит. Только training.")
-    ttk.Label(auto_tab,textvariable=auto_status,wraplength=950,justify="left").grid(row=9,column=0,columnspan=2,sticky="w",pady=8)
+    ttk.Label(auto_tab,textvariable=auto_status,wraplength=950,justify="left").grid(row=len(auto_defaults)+1,column=0,columnspan=2,sticky="w",pady=8)
     replay_tab_page,replay_tab=scroll_form(tabs)
     tabs.add(replay_tab_page,text="Записи эпизодов")
     replay_defaults=dict(enabled=True,frames=32,keep=50,reward_threshold=25.0)
@@ -423,8 +428,9 @@ def main():
                     memory_dimension=int(model_vars["memory_dimension"].get()),memory_read_heads=int(model_vars["memory_read_heads"].get()))
 
     def start():
-        nonlocal hot_request
+        nonlocal hot_request, last_active_count
         hot_request = None
+        last_active_count = None
         hot_status.set("Настройки применяются при запуске")
         if controller.pending is not None or controller.active or controller.stopping or controller.closing:
             return
@@ -647,11 +653,16 @@ def main():
             hot_status.set(str(exc))
 
     def draw(s):
-        nonlocal photo, previous, rate, last_snapshot, last_sample, manual_wait_frame, preview_key
+        nonlocal photo, previous, rate, last_snapshot, last_sample, manual_wait_frame, preview_key, last_active_count
         old_rgb=None if last_snapshot is None else last_snapshot.get('rgb')
         manual_wait_frame=False
         last_snapshot = s
         last_sample = time.monotonic()
+        active_count = s.get("active_slots",len(s["rows"]))
+        if (last_active_count is not None and count.get() == str(last_active_count)
+                and hot_request is None and not s.get("settings_pending")):
+            count.set(str(active_count))
+        last_active_count = active_count
         if hot_request is None:
             hot_status.set(s.get("settings_status") or "Измените доступные поля и нажмите «Применить»")
         now = s["elapsed"]
@@ -688,7 +699,7 @@ def main():
             if tabs.select()==str(eval_tab_page):
                 update_rows(eval_table,[(str(i),(r['update'],fmt(r.get('mean_observed_survival_seconds')),fmt(r.get('max_observed_survival_seconds')),r.get('crashes','—'),fmt(r.get('total_reward')),r.get('error','Готово')),('fault',) if r.get('error') else ()) for i,r in enumerate(reversed(e.get('history',[])[-200:]))])
             a=tr.get("autonomy") or {}
-            auto_status.set(f"Автовосстановление: {a.get('enabled',False)} | использовано попыток: {a.get('failures',0)}/{a.get('retries',0)}")
+            auto_status.set(f"Автовосстановление: {a.get('enabled',False)} | использовано попыток: {a.get('failures',0)}/{a.get('retries',0)} | автомасштабирование: {'вкл.' if s.get('autoscale') else 'выкл.'} | игр: {active_count}")
             budget=s.get("memory_budget") or {}
             estimate=f" | прогноз RAM: {budget['typical_bytes']/1048576:.0f} МиБ" if budget else ""
             train_status.set(f"Rollout: {tr['collected']}/{tr['target']} | обновлений: {tr['updates']} | обучено переходов: {tr['trained_steps']} | RAM буфера: {tr['buffer_bytes']/1048576:.1f} МиБ{estimate} | VRAM буфера: {tr.get('buffer_device_bytes',0)/1048576:.1f} МиБ\n" + "\n".join(f"{k}: {tr[k]:.5g}" for k in ("actor_loss","value_loss","entropy","approx_kl","clip_fraction","update_seconds","bc_loss") if k in tr) + ("\nОшибка обновления; перезапустите сессию" if tr["failed"] else ""))
@@ -1058,7 +1069,7 @@ def main():
     live_cancel=ttk.Button(live_bar,text="Отменить отложенные",command=lambda:request_live(True),state="disabled")
     live_cancel.pack(side="left",padx=4)
     ttk.Label(launch_form,textvariable=hot_status,wraplength=900).pack(fill="x",padx=8)
-    ttk.Label(launch_form,text="Лимиты, replay и checkpoint — после текущей операции. Число игр, PPO и кэш — после завершения rollout. Отмена не откатывает уже применённые настройки.",wraplength=900).pack(fill="x",padx=8)
+    ttk.Label(launch_form,text="Лимиты, replay и checkpoint — после текущей операции. Число игр, PPO и кэш — после завершения rollout. Отмена не откатывает уже применённые настройки. Автомасштабирование настраивается на вкладке «Автономная работа».",wraplength=900).pack(fill="x",padx=8)
 
     def shutdown():
         controller.closing = True
