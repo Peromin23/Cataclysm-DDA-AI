@@ -21,7 +21,7 @@ def api(path):
 def main():
     deadline=time.monotonic()+340*60
     while time.monotonic()<deadline:
-        if api("branches/feature/ai-environment")["commit"]["sha"]!=HEAD:
+        if api("branches/main")["commit"]["sha"]!=HEAD:
             raise RuntimeError("Branch moved; refusing stale release")
         pending=[]
         for workflow, required in REQUIRED.items():
