@@ -20,16 +20,53 @@ class AutonomyConfig:
     min_disk_mib: int = 2048
     min_ram_mib: int = 512
     max_vram_mib: int = 0
+    autoscale: bool = False
+    scale_min: int = 1
+    scale_max: int = 4
+    scale_every_updates: int = 3
+    scale_ram_margin_mib: int = 1024
+    scale_vram_margin_mib: int = 512
 
     def __post_init__(self):
-        if type(self.enabled) is not bool:
+        if type(self.enabled) is not bool or type(self.autoscale) is not bool:
             raise ValueError("Invalid autonomy switch")
         for key in ("retries","max_steps","max_updates","min_disk_mib","min_ram_mib","max_vram_mib"):
             val = getattr(self,key)
             if type(val) is not int or val < 0:
                 raise ValueError(f"Invalid {key}")
+        for key in ("scale_min", "scale_max", "scale_every_updates",
+                    "scale_ram_margin_mib", "scale_vram_margin_mib"):
+            val = getattr(self,key)
+            if type(val) is not int or val < 1:
+                raise ValueError(f"Invalid autoscaling {key}")
+        if not 1 <= self.scale_min <= self.scale_max <= 128:
+            raise ValueError("Invalid autoscaling slot range")
         if type(self.max_hours) not in (int,float) or not math.isfinite(self.max_hours) or self.max_hours < 0:
             raise ValueError("Invalid max_hours")
+
+
+def scale_target(config, count, available_ram, current_buffer, next_buffer,
+                 peer_rss, gpu_headroom=None):
+    """One-slot recommendation, at an empty rollout, with hysteresis.
+
+    Inputs are bytes. Missing measurements prohibit growth. Existing hard
+    resource limits remain authoritative; these are conservative estimates.
+    """
+    mib = 1048576
+    if not config.autoscale or available_ram is None:
+        return count
+    reserve = config.min_ram_mib * mib
+    margin = config.scale_ram_margin_mib * mib
+    gpu_margin = config.scale_vram_margin_mib * mib
+    if count > config.scale_min and (count > config.scale_max
+            or available_ram < current_buffer + reserve + margin
+            or (gpu_headroom is not None and gpu_headroom < gpu_margin)):
+        return count - 1
+    if (count < config.scale_max and peer_rss is not None and peer_rss > 0
+            and available_ram >= next_buffer + reserve + 2 * margin + int(peer_rss * 1.25)
+            and (gpu_headroom is None or gpu_headroom >= 2 * gpu_margin)):
+        return count + 1
+    return count
 
 
 class Autonomy:
@@ -40,6 +77,7 @@ class Autonomy:
         self.failures = 0
         self.last_good_update = updates
         self.next_check = 0.0
+        self.last_scale_update = updates
 
     def note_update(self, updates):
         if updates > self.last_good_update:
