@@ -261,6 +261,7 @@ jobs:
           name: cdda-ai-game-smoke-${{ github.sha }}
           path: |
             build/ai-smoke-report/**/ci-summary.json
+            build/ai-smoke-report/highlights/highlight-summary.json
             build/ai-smoke-report/**/*.csv
             build/ai-smoke-report/**/summary.json
             build/ai-smoke-report/**/result.json
