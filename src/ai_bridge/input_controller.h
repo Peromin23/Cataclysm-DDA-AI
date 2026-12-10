@@ -115,6 +115,7 @@ class input_session
             }
             observation obs;
             obs.rgb = *pixels;
+            obs.highlight = b.latest_highlight();
             obs.capture_profile_id = std::string( profile );
             if( active_ ) {
                 obs.elapsed_seconds = std::max( 0.0, now - started_ );
@@ -157,6 +158,7 @@ class input_session
             if( active_ && pixels ) {
                 observation obs;
                 obs.rgb = *pixels;
+            obs.highlight = b.latest_highlight();
                 obs.capture_profile_id = std::string( profile );
                 obs.elapsed_seconds = std::max( 0.0, now - started_ );
                 obs.terminated = died;
@@ -170,6 +172,7 @@ class input_session
             } else if( pixels && b.managed_episodes() ) {
                 observation obs;
                 obs.rgb = *pixels;
+            obs.highlight = b.latest_highlight();
                 obs.capture_profile_id = std::string( profile );
                 obs.terminated = died;
                 obs.truncated = !died;
