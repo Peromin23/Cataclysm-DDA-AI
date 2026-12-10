@@ -194,6 +194,7 @@ class AgentSession:
                     self._event("RAM: короткие эпизоды могут превысить бюджет; снизьте horizon/число игр")
             if isinstance(manager, InstanceManager):
                 manager.lazy_history = True
+                manager.set_highlights(ppo_config is not None and (replay_options or {}).get("enabled", True))
             self._check_stop()
             manager.start()
             self._check_stop()
@@ -521,10 +522,7 @@ class AgentSession:
             candidate = ReplayRecorder(self.checkpoints.directory / "replays", **options)
             if enabled:
                 if recorder is not None:
-                    candidate.best_seconds = recorder.best_seconds
-                    candidate.last_path = recorder.last_path
-                    for i, ring in recorder.windows.items():
-                        candidate.windows[i] = deque(ring, maxlen=candidate.frames)
+                    candidate.transfer_from(recorder)
                 recorder = candidate
             else:
                 recorder = None
@@ -554,6 +552,7 @@ class AgentSession:
             self.autonomy.next_check = 0.0
         if training:
             self.recorder = recorder
+            self.manager.set_highlights(recorder is not None)
             if checkpoint_interval is not None:
                 self.checkpoint_interval = checkpoint_interval
             if checkpoint_keep is not None:
@@ -772,6 +771,8 @@ class AgentSession:
             self.close()
 
     def _initial(self, i, obs, info):
+        # Initial capture is not an accepted action and does not enter the clip.
+        info.pop("_highlight", None)
         self._finish_demo("new_episode")
         if self.policy=="manual":
             self.demo_episode_seed=info.get("seed")
@@ -798,6 +799,7 @@ class AgentSession:
 
     def _transition(self, i, row, action, value, log_prob):
         obs, reward, terminated, truncated, info = row
+        highlight = info.pop("_highlight", None)
         old, prev = self.observations[i], self.infos[i]
         if (obs.shape != SHAPE or obs.dtype != np.uint8
                 or not consecutive_history(old, obs)
@@ -832,12 +834,14 @@ class AgentSession:
         record["max_episode_seconds"] = max(record.get("max_episode_seconds",0.0),record["episode_game_seconds"])
         if self.recorder is not None:
             try:
-                saved = self.recorder.record(i, old, row, action, self.actions[int(action)]["name"], record["episode_game_seconds"])
+                saved = self.recorder.record(i, old, row, action, self.actions[int(action)]["name"], record["episode_game_seconds"], highlight=highlight)
                 if saved:
                     self._event("Replay: " + saved)
             except Exception as exc:
                 self._event("Запись replay отключена: " + str(exc))
                 self.recorder = None
+                if isinstance(self.manager, InstanceManager):
+                    self.manager.set_highlights(False)
         if terminated or truncated:
             record["episodes"] += 1
             self.episode_history.append(dict(slot=i+1, episode=info["episode_id"],
@@ -1063,6 +1067,8 @@ class AgentSession:
 
     def window(self, index, visible):
         self._active().call_at(index, "show_window" if visible else "hide_window")
+        if self.recorder is not None:
+            self.recorder.reset(index)
 
     def snapshot(self, index=0, history=9, include_frame=True, include_memory=True):
         self._active()
