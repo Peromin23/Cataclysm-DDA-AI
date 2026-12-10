@@ -88,6 +88,8 @@ def main():
     history = tk.IntVar(value=9)
     preview_enabled = tk.BooleanVar(value=True)
     settings_widgets = []
+    hot_request = None
+    hot_status = tk.StringVar(value="Настройки применяются при запуске")
     data = {}
 
     def read_config(path, initial=False):
@@ -215,7 +217,7 @@ def main():
         w=ttk.Combobox(model_tab,textvariable=model_vars[key],values=choices,state="disabled")
         w.grid(row=row,column=1,sticky="w")
         bank_widgets.append(w)
-    ttk.Label(model_tab,text="Изменение сетки, GRU или голов требует совместимых весов. Stateful GRU: память на весь эпизод. FIFO: 10 кадров для просмотра.\nНастройки применяются при запуске.").grid(row=7,column=0,columnspan=2,sticky="w",pady=10)
+    ttk.Label(model_tab,text="Изменение сетки, GRU или голов требует совместимых весов. Stateful GRU: память на весь эпизод. FIFO: 10 кадров для просмотра.\nКэш, дедупликацию и размер микробатча можно применить на вкладке «Запуск».").grid(row=7,column=0,columnspan=2,sticky="w",pady=10)
     train_tab_page,train_tab=scroll_form(tabs)
     tabs.add(train_tab_page,text="Обучение PPO")
     ppo_vars = {}
@@ -421,6 +423,9 @@ def main():
                     memory_dimension=int(model_vars["memory_dimension"].get()),memory_read_heads=int(model_vars["memory_read_heads"].get()))
 
     def start():
+        nonlocal hot_request
+        hot_request = None
+        hot_status.set("Настройки применяются при запуске")
         if controller.pending is not None or controller.active or controller.stopping or controller.closing:
             return
         try:
@@ -595,6 +600,8 @@ def main():
             status.set("Дождись завершения текущего батча")
 
     def stop():
+        nonlocal hot_request
+        hot_request = None
         if controller.pending is not None and controller.kind=="queue":
             queue_cancel.set()
             return
@@ -610,12 +617,43 @@ def main():
             controller.stop()
             status.set("Остановка после текущей операции…")
 
+    def request_live(cancel=False):
+        nonlocal hot_request
+        if not controller.active or controller.stopping or controller.closing or policy.get()=="manual":
+            return
+        try:
+            if cancel:
+                hot_request = ("cancel_settings", session.cancel_settings, {})
+            else:
+                training = policy.get()=="training"
+                opts = dict(count=int(count.get()))
+                if training:
+                    opts.update(ppo={k:type(v)(ppo_vars[k].get()) for k,v in defaults.items()},
+                                autonomy={k:type(v)(auto_vars[k].get()) for k,v in auto_defaults.items()},
+                                replay={k:type(v)(replay_vars[k].get()) for k,v in replay_defaults.items()},
+                                evaluation={k:int(eval_vars[k].get()) for k,v in eval_defaults},
+                                checkpoint_interval=int(checkpoint_interval.get()),
+                                checkpoint_keep=int(checkpoint_keep.get()))
+                    PPOConfig(**opts["ppo"])
+                    AutonomyConfig(**opts["autonomy"])
+                    EvaluationConfig(**opts["evaluation"])
+                if policy.get() in ("model","training"):
+                    opts["inference"] = dict(cache=model_vars["cache"].get(),
+                        deduplicate=model_vars["deduplicate"].get(),
+                        max_frames=int(model_vars["microbatch"].get()))
+                hot_request = ("live_settings", session.request_settings, opts)
+            hot_status.set("Запрос: после текущей операции")
+        except Exception as exc:
+            hot_status.set(str(exc))
+
     def draw(s):
         nonlocal photo, previous, rate, last_snapshot, last_sample, manual_wait_frame, preview_key
         old_rgb=None if last_snapshot is None else last_snapshot.get('rgb')
         manual_wait_frame=False
         last_snapshot = s
         last_sample = time.monotonic()
+        if hot_request is None:
+            hot_status.set(s.get("settings_status") or "Измените доступные поля и нажмите «Применить»")
         now = s["elapsed"]
         if previous is not None and now - previous[0] >= .25:
             rate = max(0, s["total_steps"]-previous[1])/max(.001, now-previous[0])
@@ -841,8 +879,21 @@ def main():
         perf.controls(idle,busy and controller.kind=='performance')
         demos.update_controls(controller.active and manual and ready and not busy and not controller.stopping and not manual_wait_frame,
                               recording,not controller.active and not busy and not controller.stopping and not controller.closing,busy and controller.kind=="bc")
+        hot = controller.active and not manual and not controller.stopping and not controller.closing
+        live_vars = {str(count)}
+        if policy.get() in ("model", "training"):
+            live_vars.update(str(model_vars[k]) for k in ("cache", "deduplicate", "microbatch"))
+        if policy.get() == "training":
+            live_vars.update(str(v) for k,v in ppo_vars.items() if k != "bc_coef")
+            live_vars.update(str(v) for group in (auto_vars,replay_vars,eval_vars) for v in group.values())
+            live_vars.update((str(checkpoint_interval),str(checkpoint_keep)))
         for w, normal in settings_widgets:
-            w.configure(state="disabled" if controller.active or busy or controller.stopping else normal)
+            variable = str(w.cget("textvariable")) if "textvariable" in w.keys() else (
+                str(w.cget("variable")) if "variable" in w.keys() else "")
+            w.configure(state=normal if hot and variable in live_vars else
+                        "disabled" if controller.active or busy or controller.stopping else normal)
+        live_apply.configure(state="normal" if hot else "disabled")
+        live_cancel.configure(state="normal" if hot else "disabled")
         for w in bank_widgets:
             w.configure(state="readonly" if model_vars["memory_enabled"].get() and not (controller.active or busy or controller.stopping) else "disabled")
         permissions=controller.permissions(ready,manual,fault)
@@ -915,6 +966,9 @@ def main():
                     status.set("Остановлено")
                     if library.auto.get() and not controller.closing:
                         library.clean(automatic=True)
+                elif controller.kind in ("live_settings", "cancel_settings"):
+                    hot_status.set(result or "Отложенные настройки отменены")
+                    last_sample = 0
                 elif controller.kind == "sample":
                     draw(result)
                     if not result["ready"] and not (controller.running and ((result.get("training") or {}).get("autonomy") or {}).get("enabled")):
@@ -939,6 +993,8 @@ def main():
                 controller.pause()
                 activity=None
                 report_error(controller.kind,exc)
+                if controller.kind in ("live_settings", "cancel_settings"):
+                    hot_status.set(str(exc))
                 if controller.kind=="bc":
                     demos.train_text.set(str(exc))
                 if controller.kind=='performance':
@@ -965,7 +1021,11 @@ def main():
                         root.destroy()
                         return False
             elif controller.active:
-                if last_snapshot is None or manual_wait_frame or time.monotonic()-last_sample >= .35:
+                if hot_request is not None:
+                    name, fn, kwargs = hot_request
+                    if submit(name, fn, **kwargs):
+                        hot_request = None
+                elif last_snapshot is None or manual_wait_frame or time.monotonic()-last_sample >= .35:
                     submit("sample", session.snapshot, selected(), 9 if policy.get()=="manual" else history.get(),
                            include_frame=(preview_enabled.get() and tabs.select()==str(instances)) or policy.get()=="manual",
                            include_memory=tabs.select()==str(panels.memory_tab))
@@ -991,6 +1051,14 @@ def main():
     button("show","Показать игру",lambda: operate("Показать",session.window,selected(),True))
     button("hide","Скрыть игру",lambda: operate("Скрыть",session.window,selected(),False))
     button("stop","Остановить всё",stop)
+    live_bar=ttk.Frame(launch_form,padding=6)
+    live_bar.pack(fill="x",padx=8)
+    live_apply=ttk.Button(live_bar,text="Применить изменения",command=request_live,state="disabled")
+    live_apply.pack(side="left",padx=4)
+    live_cancel=ttk.Button(live_bar,text="Отменить отложенные",command=lambda:request_live(True),state="disabled")
+    live_cancel.pack(side="left",padx=4)
+    ttk.Label(launch_form,textvariable=hot_status,wraplength=900).pack(fill="x",padx=8)
+    ttk.Label(launch_form,text="Лимиты, replay и checkpoint — после текущей операции. Число игр, PPO и кэш — после завершения rollout. Отмена не откатывает уже применённые настройки.",wraplength=900).pack(fill="x",padx=8)
 
     def shutdown():
         controller.closing = True
