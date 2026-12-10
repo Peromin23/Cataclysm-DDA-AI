@@ -63,6 +63,8 @@ class AgentSession:
         self.checkpoint_error = ""
         self.memory_budget = None
         self.checkpoint_interval = 1
+        self.pending_settings = None
+        self.settings_status = ""
         self.autonomy = None
         self.recorder = None
         self.evaluation = None
@@ -110,6 +112,8 @@ class AgentSession:
         self.progress, self.stop_event = progress, stop_event
         self._check_stop()
         self.history.reset()
+        self.pending_settings = None
+        self.settings_status = ""
         self.faults.clear()
         self.events.clear()
         self.action_counts.clear()
@@ -475,9 +479,168 @@ class AgentSession:
         self._notify('rollout')
         return {}
 
+    def request_settings(self, *, count, ppo=None, autonomy=None, replay=None,
+                         evaluation=None, checkpoint_interval=None, checkpoint_keep=None,
+                         inference=None):
+        """Called only by the session owner, between worker operations.
+
+        Validate the whole request first. Resource/recording settings take effect
+        now; topology and policy configuration wait for an empty rollout.
+        """
+        self._active()
+        if self.policy == "manual" or not isinstance(self.manager, InstanceManager):
+            raise RuntimeError("Live settings require a managed non-manual session")
+        from .instance_manager import load_config
+        load_config(dict(self.manager.config, instance_count=count))
+        training = self.trainer is not None
+        cfg = PPOConfig(**ppo) if training and ppo is not None else (self.trainer.config if training else None)
+        if training and cfg.bc_coef != self.trainer.config.bc_coef:
+            raise ValueError("Changing BC coefficient requires restarting with the demonstration dataset")
+        auto = AutonomyConfig(**autonomy) if training and autonomy is not None else None
+        ev = EvaluationConfig(**evaluation) if training and evaluation is not None else None
+        if ev is not None and (ev.slots > 128 or self.manager.config["base_port"] + count + ev.slots - 1 > 65535):
+            raise ValueError("Evaluation port range or instance count is invalid")
+        for value in (checkpoint_interval, checkpoint_keep):
+            if value is not None and (type(value) is not int or value < 1):
+                raise ValueError("Invalid checkpoint settings")
+        recorder = self.recorder
+        if training and replay is not None:
+            options = dict(replay)
+            enabled = options.pop("enabled", True)
+            if type(enabled) is not bool:
+                raise ValueError("Invalid replay switch")
+            candidate = ReplayRecorder(self.checkpoints.directory / "replays", **options)
+            if enabled:
+                if recorder is not None:
+                    candidate.best_seconds = recorder.best_seconds
+                    candidate.last_path = recorder.last_path
+                    for i, ring in recorder.windows.items():
+                        candidate.windows[i] = deque(ring, maxlen=candidate.frames)
+                recorder = candidate
+            else:
+                recorder = None
+        inf = None
+        if inference is not None and self.model is not None:
+            inf = dict(inference)
+            if set(inf) != {"cache", "deduplicate", "max_frames"} or any(
+                    type(inf[k]) is not bool for k in ("cache", "deduplicate")) or (
+                    type(inf["max_frames"]) is not int or inf["max_frames"] < 0):
+                raise ValueError("Invalid inference settings")
+            if not self.model.split and (inf["cache"] or inf["deduplicate"] or inf["max_frames"]):
+                raise ValueError("Model does not support split encoder")
+        if training:
+            frames = recorder.frames if recorder is not None else 0
+            reserve = auto.min_ram_mib if auto is not None else self.autonomy.config.min_ram_mib
+            # At the boundary the partial rollout is released; check there again.
+            if not self.trainer.buffer.rows:
+                check_memory(estimate_memory(count, cfg, self.model, frames), reserve)
+        if auto is not None:
+            self.autonomy.config = auto
+            self.autonomy.next_check = 0.0
+        if training:
+            self.recorder = recorder
+            if checkpoint_interval is not None:
+                self.checkpoint_interval = checkpoint_interval
+            if checkpoint_keep is not None:
+                self.checkpoints.keep = checkpoint_keep
+        self.pending_settings = dict(count=count, ppo=cfg, evaluation=ev, inference=inf)
+        self.settings_status = "Ожидает безопасной границы PPO / оценки"
+        self._history_call("event", self.total_steps, "live_settings_requested",
+                           dict(count=count, ppo=asdict(cfg) if cfg else None,
+                                autonomy=autonomy, replay=replay, evaluation=evaluation,
+                                inference=inf, checkpoint_interval=checkpoint_interval,
+                                checkpoint_keep=checkpoint_keep))
+        self._apply_pending_settings()
+        return self.settings_status
+
+    def _apply_pending_settings(self):
+        p = self.pending_settings
+        if p is None or not self.ready or self.evaluation is not None or self.checkpoint_error:
+            return
+        if self.trainer is not None and self.trainer.buffer.rows:
+            return
+        self.pending_settings = None
+        count, cfg = p["count"], p["ppo"]
+        old = len(self.records)
+        try:
+            if self.trainer is not None:
+                frames = self.recorder.frames if self.recorder is not None else 0
+                budget = check_memory(estimate_memory(count, cfg, self.model, frames),
+                                      self.autonomy.config.min_ram_mib)
+            profiles = set(self.model_card_metadata.get("capture_profiles", []))
+            def validate(i, obs, info):
+                if (obs.shape != SHAPE or obs.dtype != np.uint8 or info["step_id"] != 0
+                        or info["input_source"] != "initial" or not initial_history(obs)
+                        or info["capture_profile_id"] not in profiles):
+                    raise ValueError("Invalid new initial observation or capture profile")
+            if count != old:
+                self._notify("worlds")
+                rows = self.manager.resize(count, validate)
+                if count < old:
+                    for i, rec in enumerate(self.records[count:], count):
+                        self.archived_slot_totals.update({k:rec[k] for k in
+                            ("steps", "episodes", "crashes", "total_reward")})
+                        if self.recorder is not None:
+                            self.recorder.reset(i)
+                    del self.records[count:]
+                    del self.observations[count:]
+                    del self.infos[count:]
+                    self.last_transitions = {i:r for i,r in self.last_transitions.items() if i < count}
+                    self.last_attempt = [r for r in self.last_attempt if r["slot"] < count]
+                else:
+                    for i in range(old, count):
+                        self.records.append(dict(steps=0, episodes=0, crashes=0,
+                                                 total_reward=0.0, max_episode_seconds=0.0))
+                        self.observations.append(None)
+                        self.infos.append(None)
+                        self._initial(i, *rows[i])
+            if self.trainer is not None:
+                self.trainer.slots = count
+                self.trainer.config = cfg
+                for group in self.trainer.optimizer.param_groups:
+                    group["lr"] = cfg.learning_rate
+                self.checkpoints.metadata["slots"] = count
+                self.memory_budget = budget
+                if p["evaluation"] is not None:
+                    self.eval_config = p["evaluation"]
+            if p["inference"] is not None:
+                self.model.configure(precision=self.model.precision, **p["inference"])
+                self.eval_model_options.update(p["inference"])
+            if self.model is not None and getattr(self.model, "recurrent", False):
+                # Remove retired episodes only; survivor hidden states are untouched.
+                keys = {self.model._identity(info) for info in self.infos}
+                self.model._memory = {k:v for k,v in self.model._memory.items() if k in keys}
+                self.model._cpu_memory = {k:v for k,v in self.model._cpu_memory.items() if k in keys}
+                self.model.clear_cache()
+            self.settings_status = f"Применено: экземпляров {old} → {count}"
+            self._history_call("event", self.total_steps, "live_settings_applied",
+                               dict(old_slots=old, slots=count, ppo=asdict(cfg) if cfg else None))
+            self._event(self.settings_status)
+        except Exception as exc:
+            self.settings_status = "Отложенные настройки отклонены: " + str(exc)
+            self._event(self.settings_status)
+            self._history_call("event", self.total_steps, "live_settings_rejected",
+                               dict(error=str(exc)))
+            # Shrink may have stopped a child before an OS error. Do not step
+            # that slot on stale observations; ordinary recovery will replace it.
+            for i, row in enumerate(self.manager.snapshot()):
+                if row["state"] == "recovery_required" or row["generation_id"] != self.infos[i]["generation_id"]:
+                    self.faults[i] = row.get("failure") or "Resize requires recovery"
+            return
+        finally:
+            self._notify("rollout")
+        if self.trainer is not None:
+            self.save_checkpoint()
+
+    def cancel_settings(self):
+        self.pending_settings = None
+        self.settings_status = "Отложенные настройки отменены"
+        self._event(self.settings_status)
+
     def supervised_step(self):
         """One GUI batch, or bounded recovery; never retry an uncertain action."""
         self._check_stop()
+        self._apply_pending_settings()
         if self.autonomy is None:
             return self.step()
         a = self.autonomy
@@ -794,6 +957,7 @@ class AgentSession:
                 self._notify('checkpoint')
                 self.save_checkpoint()
                 self._notify('rollout')
+        self._apply_pending_settings()
         return self.last_transitions
 
     def reset(self, index):
@@ -876,6 +1040,7 @@ class AgentSession:
                     memory=mem,memory_enabled=getattr(self.model,"bank_enabled",False),
                     history_run=None if self.history_log is None else self.history_log.id,history_error=self.history_error,rows=rows, selected=index, history=history, rgb=rgb,
                     ready=self.ready, total_steps=self.total_steps, memory_budget=self.memory_budget,
+                    settings_status=self.settings_status, settings_pending=self.pending_settings is not None,
                     elapsed=time.monotonic()-self.started, policy=self.policy, device=self.device,
                     inference_ms=self.inference_ms, game_ms=self.game_ms,
                     events=list(self.events),
@@ -892,6 +1057,7 @@ class AgentSession:
                                     no_time_steps=self.no_time_steps, game_seconds=self.game_seconds), **resources)
 
     def close(self):
+        self.pending_settings = None
         self._finish_demo("stopped")
         self.demo_root=None
         self._history_sample(force=True)
