@@ -68,7 +68,7 @@ jobs:
         run: |
           [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
           $extra = @()
-          if ('${{ contains(github.event.head_commit.message, '[ai-release-after-tests]') }}' -eq 'true') { $extra += @('--game-commit', '8a071d6c52367528f8054ab769af3cc5a666331f', '--require-current-head') }
+          if ('${{ contains(github.event.head_commit.message, '[ai-release-after-tests]') }}' -eq 'true') { $extra += @('--game-commit', "$env:GITHUB_SHA", '--require-current-head') }
           if ('${{ contains(github.event.head_commit.message, '[ai-release-test]') }}' -eq 'true') { $extra += '--qualify-only' }
           python -u ai/installer/publish_distribution.py --head "$env:GITHUB_SHA" --installer build/installer/CDDA-AI-Setup.exe --output build/distribution @extra 2>&1 | Tee-Object build/release-install.log
           exit $LASTEXITCODE
