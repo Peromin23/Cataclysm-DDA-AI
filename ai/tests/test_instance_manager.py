@@ -103,6 +103,60 @@ class ManagerTests(unittest.TestCase):
         return InstanceManager({**self.config, **overrides}, root=self.root,
                                popen=self.popen, port_check=lambda port: None, env_factory=FakeEnv)
 
+    def test_resize_preserves_survivors_and_reaps_removed(self):
+        with self.manager() as m:
+            vec = m.vector_env
+            vec.reset_rows()
+            vec.step_rows([1, 2])
+            survivors = [s.process for s in m.slots]
+            owners = list(m._vector._envs)
+            rows = m.resize(4, lambda *args: None)
+            self.assertEqual(set(rows), {2, 3})
+            self.assertEqual(vec.num_envs, 4)
+            self.assertEqual(m._vector._envs[:2], owners)
+            self.assertEqual([s.process for s in m.slots[:2]], survivors)
+            rows = vec.step_rows([1, 2, 3, 4])
+            self.assertEqual([rows[i][-1]["step_id"] for i in range(4)], [2, 2, 1, 1])
+            removed = m.slots[2:]
+            m.resize(2, lambda *args: None)
+            self.assertEqual(vec.num_envs, 2)
+            self.assertTrue(all(s.process.poll() is not None for s in removed))
+            self.assertEqual(m.config["instance_count"], 2)
+            self.assertEqual(vec.step_rows([1, 2])[0][-1]["step_id"], 3)
+            m.resize(3, lambda *args: None)
+            self.assertNotEqual(m.slots[2].generation_id, removed[0].generation_id)
+        self.assertTrue(all(p.poll() is not None for p in self.processes))
+
+    def test_resize_rejects_bad_new_observation_without_resetting_survivors(self):
+        with self.manager() as m:
+            vec = m.vector_env
+            vec.reset_rows()
+            vec.step_rows([1, 2])
+            peers = list(m.slots)
+            def reject(*args):
+                raise ValueError("invalid new observation")
+            with self.assertRaisesRegex(ValueError, "invalid new observation"):
+                m.resize(4, reject)
+            self.assertEqual(m.slots, peers)
+            self.assertEqual(vec.num_envs, 2)
+            self.assertEqual(m.config["instance_count"], 2)
+            self.assertTrue(all(p.poll() is not None for p in self.processes[2:]))
+            self.assertEqual(vec.step_rows([1, 2])[1][-1]["step_id"], 2)
+
+    def test_resize_rejects_occupied_port_before_spawn(self):
+        with self.manager() as m:
+            vec = m.vector_env
+            vec.reset_rows()
+            before = len(self.processes)
+            def busy(port):
+                if port == m.config["base_port"] + 3:
+                    raise OSError("occupied")
+            m._port_check = busy
+            with self.assertRaisesRegex(OSError, "occupied"):
+                m.resize(4, lambda *args: None)
+            self.assertEqual(len(self.processes), before)
+            self.assertEqual(vec.num_envs, 2)
+
     def test_isolated_launch_recovery_and_cleanup(self):
         with self.manager() as m:
             vec = m.vector_env
