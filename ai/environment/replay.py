@@ -1,14 +1,23 @@
-"""Bounded event replay recorder; records accepted agent pixels, not human video."""
+"""Bounded, identity-aligned event highlights; legacy agent replays remain readable."""
 from collections import defaultdict, deque
 from pathlib import Path
 import json
 import os
 import tempfile
 import uuid
+import zipfile
+import zlib
 
 import numpy as np
-from .frame_archive import write_delta_npz,decode_delta_frames
+from .frame_archive import write_delta_npz, decode_delta_frames
 from .frame_buffer import retain_frame
+from .safe_io import require_plain, linked, load_npz
+
+MIB = 1024**2
+HIGHLIGHT_RING_BYTES = 64*MIB
+HIGHLIGHT_DECODE_BYTES = 128*MIB
+HIGHLIGHT_DISK_BYTES = 1024*MIB
+MAX_FRAME_BYTES = 1280*720*3
 
 
 class ReplayRecorder:
@@ -22,19 +31,37 @@ class ReplayRecorder:
         self.directory = Path(directory)
         self.frames, self.keep, self.reward_threshold = frames, keep, reward_threshold
         self.windows = defaultdict(lambda: deque(maxlen=frames))
+        self.highlight_windows = {}
+        self.highlight_bytes = 0
+        self.highlight_sequence = 0
         self.best_seconds = 0.0
         self.last_path = None
 
     def reset(self, slot):
         self.windows.pop(slot, None)
+        ring = self.highlight_windows.pop(slot, ())
+        self.highlight_bytes -= sum(len(entry[0][3]) for entry in ring)
 
-    def record(self, slot, before, row, action, name, seconds):
-        obs, reward, terminated, truncated, info = row
-        ring = self.windows[slot]
-        # Each stored frame is the observation used to choose the labelled action.
-        ring.append((retain_frame(before[-1]), dict(step=info["step_id"], action=int(action),
-            action_name=name, reward=float(reward), game_seconds=float(seconds),
-            synthetic_terminal=bool(info.get("synthetic_terminal",False)))))
+    def transfer_from(self, previous):
+        self.best_seconds = previous.best_seconds
+        self.last_path = previous.last_path
+        for i, ring in previous.windows.items():
+            self.windows[i] = deque(ring, maxlen=self.frames)
+        for i, ring in previous.highlight_windows.items():
+            self.highlight_windows[i] = deque(list(ring)[-self.frames:])
+        self.highlight_bytes = sum(len(e[0][3]) for ring in self.highlight_windows.values() for e in ring)
+        self.highlight_sequence = previous.highlight_sequence
+        self._trim_highlights()
+
+    def _trim_highlights(self):
+        while self.highlight_bytes > HIGHLIGHT_RING_BYTES:
+            candidates = [(ring[0][2], slot) for slot, ring in self.highlight_windows.items() if ring]
+            if not candidates:
+                break
+            _, slot = min(candidates)
+            self.highlight_bytes -= len(self.highlight_windows[slot].popleft()[0][3])
+
+    def _tags(self, reward, terminated, truncated, info, seconds):
         reason = info.get("reason") or ("terminated" if terminated else "truncated" if truncated else "")
         tags = []
         if terminated or truncated:
@@ -47,6 +74,87 @@ class ReplayRecorder:
             self.best_seconds = seconds
         if self.reward_threshold and reward >= self.reward_threshold:
             tags.append("high_reward")
+        return tags
+
+    def _save(self, write):
+        self.directory.mkdir(parents=True, exist_ok=True)
+        require_plain(self.directory)
+        path = self.directory / f"replay-{uuid.uuid4().hex}.npz"
+        fd, tmp = tempfile.mkstemp(prefix=".replay-", suffix=".tmp", dir=self.directory)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                write(stream)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(tmp, path)
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+        self.last_path = str(path)
+        # Only generated names, no linked files or unrelated user content.
+        files = []
+        for p in self.directory.glob("replay-*.npz"):
+            stem = p.stem.removeprefix("replay-")
+            if len(stem) == 32 and all(c in "0123456789abcdef" for c in stem) and not linked(p) and p.is_file():
+                stat = p.stat()
+                files.append((stat.st_mtime_ns, p.name, stat.st_size, p))
+        total = path.stat().st_size
+        retained = 1
+        for _, _, size, p in sorted(files, reverse=True):
+            if p == path:
+                continue
+            if retained < self.keep and total + size <= HIGHLIGHT_DISK_BYTES:
+                total += size
+                retained += 1
+            else:
+                p.unlink()
+        return str(path)
+
+    def _record_highlight(self, slot, row, action, name, seconds, highlight):
+        _, reward, terminated, truncated, info = row
+        ring = self.highlight_windows.setdefault(slot, deque())
+        synthetic = bool(info.get("synthetic_terminal"))
+        captured = False
+        if highlight is not None and not synthetic:
+            source, w, h, packed = highlight
+            if (source in ("ascii", "human") and type(w) is int and type(h) is int
+                    and 1 <= w <= 1280 and 1 <= h <= 720
+                    and (source != "ascii" or (w, h) == (640, 480))
+                    and isinstance(packed, bytes) and 0 < len(packed) <= MAX_FRAME_BYTES+65536):
+                if ring and ring[-1][0][:3] != (source,w,h):
+                    self.reset(slot)
+                    ring = self.highlight_windows.setdefault(slot, deque())
+                self.highlight_sequence += 1
+                event = dict(step=info["step_id"], action=int(action), action_name=name,
+                             reward=float(reward), game_seconds=float(seconds),
+                             observation_after_action=True)
+                ring.append((highlight, event, self.highlight_sequence))
+                self.highlight_bytes += len(packed)
+                cap = min(self.frames, HIGHLIGHT_DECODE_BYTES // (w*h*3))
+                while len(ring) > cap:
+                    self.highlight_bytes -= len(ring.popleft()[0][3])
+                self._trim_highlights()
+                captured = True
+        tags = self._tags(reward, terminated, truncated, info, seconds)
+        if not tags or not ring:
+            return None
+        source, w, h, _ = ring[-1][0]
+        meta = dict(format="cdda-replay-v3", slot=slot+1, episode=info["episode_id"],
+                    generation=info["generation_id"], capture_profile=info["capture_profile_id"],
+                    highlight_source=source, resolution=[w,h], tags=tags,
+                    trigger_step=info["step_id"], trigger_frame_missing=not captured,
+                    synthetic_terminal=synthetic, events=[e[1] for e in ring])
+        return self._save(lambda stream: write_highlight_npz(stream, [e[0][3] for e in ring], meta))
+
+    def record(self, slot, before, row, action, name, seconds, highlight=None):
+        if highlight is not None or slot in self.highlight_windows:
+            self.windows.pop(slot, None)
+            return self._record_highlight(slot, row, action, name, seconds, highlight)
+        obs, reward, terminated, truncated, info = row
+        ring = self.windows[slot]
+        ring.append((retain_frame(before[-1]), dict(step=info["step_id"], action=int(action),
+            action_name=name, reward=float(reward), game_seconds=float(seconds),
+            synthetic_terminal=bool(info.get("synthetic_terminal",False)))))
+        tags = self._tags(reward, terminated, truncated, info, seconds)
         if not tags:
             return None
         frames = [f for f,_ in ring]
@@ -56,30 +164,72 @@ class ReplayRecorder:
             events.append(dict(step=info["step_id"], observation_after_action=True))
         meta = dict(format="cdda-replay-v2",slot=slot+1, episode=info["episode_id"],
                     generation=info["generation_id"], capture_profile=info["capture_profile_id"],
-                    tags=tags, events=events)
-        self.directory.mkdir(parents=True,exist_ok=True)
-        path=self.directory / f"replay-{uuid.uuid4().hex}.npz"
-        fd,tmp=tempfile.mkstemp(prefix=".replay-",suffix=".tmp",dir=self.directory)
-        try:
-            with os.fdopen(fd,"wb") as stream:
-                write_delta_npz(stream, frames, metadata=np.asarray(json.dumps(meta,ensure_ascii=False)))
-            os.replace(tmp,path)
-        finally:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-        self.last_path=str(path)
-        files=sorted(self.directory.glob("replay-*.npz"),key=lambda x:(x.stat().st_mtime_ns,x.name),reverse=True)
-        for old in files[self.keep:]:
-            if old != path:
-                old.unlink()
-        return str(path)
+                    highlight_source="agent_legacy", tags=tags, events=events)
+        return self._save(lambda stream: write_delta_npz(stream, frames, metadata=np.asarray(json.dumps(meta,ensure_ascii=False))))
+
+
+def write_highlight_npz(stream, chunks, meta):
+    """Write already-compressed frames once. No extra full clip allocation."""
+    offsets = np.zeros(len(chunks)+1, dtype=np.int64)
+    for i, chunk in enumerate(chunks):
+        offsets[i+1] = offsets[i]+len(chunk)
+    with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_STORED) as archive:
+        with archive.open("packed.npy", "w", force_zip64=True) as out:
+            np.lib.format.write_array_header_1_0(out, dict(
+                descr=np.lib.format.dtype_to_descr(np.dtype(np.uint8)),
+                fortran_order=False, shape=(int(offsets[-1]),)))
+            for chunk in chunks:
+                out.write(chunk)
+        for key, array in (("offsets", offsets), ("metadata", np.asarray(json.dumps(meta,ensure_ascii=False,allow_nan=False)))):
+            with archive.open(key+".npy", "w", force_zip64=True) as out:
+                np.lib.format.write_array(out, array, allow_pickle=False)
+
+
+def _load_highlight(path):
+    data = load_npz(path, dict(
+        packed=lambda s,d: len(s)==1 and 0<s[0]<=HIGHLIGHT_RING_BYTES and d==np.dtype(np.uint8),
+        offsets=lambda s,d: len(s)==1 and 2<=s[0]<=257 and d==np.dtype(np.int64),
+        metadata=lambda s,d: s==() and d.kind=="U" and d.itemsize<=2*MIB),
+        HIGHLIGHT_RING_BYTES+3*MIB)
+    meta = json.loads(str(data["metadata"].item()))
+    offsets = data["offsets"]
+    if not isinstance(meta,dict) or meta.get("format") != "cdda-replay-v3":
+        raise ValueError("Invalid highlight metadata")
+    resolution = meta.get("resolution")
+    if not isinstance(resolution,list) or len(resolution)!=2:
+        raise ValueError("Invalid highlight resolution")
+    w,h = resolution
+    n = len(offsets)-1
+    if (type(w) is not int or type(h) is not int or not 1<=w<=1280 or not 1<=h<=720
+            or meta.get("highlight_source") not in ("ascii","human")
+            or (meta["highlight_source"]=="ascii" and (w,h)!=(640,480))
+            or not isinstance(meta.get("events"),list) or len(meta["events"])!=n
+            or not all(isinstance(e,dict) for e in meta["events"])
+            or n*w*h*3>HIGHLIGHT_DECODE_BYTES
+            or offsets[0]!=0 or offsets[-1]!=len(data["packed"])
+            or any(not 0<=int(a)<int(b)<=len(data["packed"]) or int(b)-int(a)>MAX_FRAME_BYTES+65536
+                   for a,b in zip(offsets[:-1],offsets[1:]))):
+        raise ValueError("Invalid highlight dimensions, offsets or metadata")
+    frames=np.empty((n,3,h,w),np.uint8)
+    size=w*h*3
+    for i,(a,b) in enumerate(zip(offsets[:-1],offsets[1:])):
+        codec=zlib.decompressobj()
+        raw=codec.decompress(memoryview(data["packed"])[int(a):int(b)],size+1)
+        if len(raw)!=size or not codec.eof or codec.unused_data or codec.unconsumed_tail:
+            raise ValueError("Invalid compressed highlight frame")
+        frames[i]=np.frombuffer(raw,np.uint8).reshape(h,w,3).transpose(2,0,1)
+    return frames,meta
 
 
 def load_replay(path):
-    from .safe_io import load_npz
+    path = require_plain(path)
+    with zipfile.ZipFile(path) as archive:
+        modern = "packed.npy" in archive.namelist()
+    if modern:
+        return _load_highlight(path)
     data=load_npz(path,dict(frames=lambda s,d:len(s)==4 and 1<=s[0]<=257 and s[1]==3 and 1<=s[2]<=480 and 1<=s[3]<=640 and d==np.dtype(np.uint8),
-                            metadata=lambda s,d:s==() and d.kind=="U" and d.itemsize<=2*1024**2),
-                  257*3*480*640+3*1024**2)
+                            metadata=lambda s,d:s==() and d.kind=="U" and d.itemsize<=2*MIB),
+                  257*3*480*640+3*MIB)
     metadata=json.loads(str(data["metadata"].item()))
     frames=data["frames"]
     if (metadata.get("format") not in ("cdda-replay-v1","cdda-replay-v2") or frames.dtype!=np.uint8
