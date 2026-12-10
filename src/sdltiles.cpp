@@ -7364,16 +7364,23 @@ static int input_wait_ms( const std::optional<uint32_t> &input_ms )
 static void capture_selected_ai_frame()
 {
     cdda_ai::scoped_step_timing timer( cdda_ai::scoped_step_timing::kind::capture );
-    if( cdda_ai::human_frame_enabled() ) {
+    auto *bridge = cdda_ai::current_game_bridge();
+    const bool highlights = bridge && bridge->highlights_enabled();
+    const bool visible = ::window &&
+                         !( SDL_GetWindowFlags( ::window.get() ) & ( SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED ) );
+    if( bridge ) {
+        bridge->publish_highlight( nullptr );
+    }
+    if( cdda_ai::human_frame_enabled() || ( highlights && visible ) ) {
         display_buffer_draw_scope capture_scope;
         if( capture_scope.should_draw() && unbind_sprite_shader() ) {
             int width = 0;
             int height = 0;
             get_display_buffer_dims( &width, &height );
-            cdda_ai::publish_human_frame( renderer.get(), width, height );
+            cdda_ai::publish_human_frame( renderer.get(), width, height, highlights && visible );
         }
     }
-    cdda_ai::ui_replay_dump_at_input();
+    cdda_ai::ui_replay_dump_at_input( highlights && !visible );
 }
 
 static std::string_view selected_ai_profile()
