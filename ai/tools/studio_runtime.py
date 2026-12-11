@@ -34,6 +34,24 @@ class Latest:
             return value
 
 
+def start_with_snapshot(session, config, start_options, snapshot_options):
+    """Start a session and return its first authoritative UI snapshot.
+
+    The first readiness check is part of startup, so the GUI never reports
+    success while its controls are still waiting for an initial sample.
+    """
+    session.start(config, **start_options)
+    try:
+        return session.snapshot(**snapshot_options)
+    except BaseException:
+        # A failed initial snapshot must not leave the just-started games alive.
+        try:
+            session.close()
+        except Exception:
+            pass
+        raise
+
+
 class Controller:
     """All state transitions are on the Tk thread. Worker owns the session."""
     def __init__(self):
