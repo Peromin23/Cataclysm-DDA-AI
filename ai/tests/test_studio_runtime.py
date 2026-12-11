@@ -21,23 +21,30 @@ class Var:
 
 class StudioTests(unittest.TestCase):
     def test_startup_returns_verified_snapshot_before_ready(self):
+        events=[]
         class FakeSession:
             def __init__(self):
                 self.calls=[]
                 self.closed=False
+                self.events_at_snapshot=None
             def start(self,config,**options):
                 self.calls.append(("start",config,options))
+                options["progress"]({"phase":"ready"})
             def snapshot(self,**options):
                 self.calls.append(("snapshot",options))
+                self.events_at_snapshot=list(events)
                 return {"ready":True,"rows":[]}
             def close(self):
                 self.closed=True
 
         session=FakeSession()
         result=start_with_snapshot(session,{"executable":"game.exe"},
-                                   {"policy":"model"},{"index":0,"history":9,"include_frame":False})
+                                   {"policy":"model","progress":events.append},
+                                   {"index":0,"history":9,"include_frame":False})
         self.assertTrue(result["ready"])
         self.assertEqual([call[0] for call in session.calls],["start","snapshot"])
+        self.assertEqual(session.events_at_snapshot,[])
+        self.assertEqual(events,[{"phase":"ready"}])
         self.assertFalse(session.closed)
 
     def test_failed_initial_snapshot_closes_started_session(self):
