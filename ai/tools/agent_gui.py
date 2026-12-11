@@ -15,7 +15,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from environment.agent_session import AgentSession
 from environment.safe_io import DataRootLease, read_json, atomic_json
-from studio_runtime import Controller, Latest, ReadTasks
+from studio_runtime import Controller, Latest, ReadTasks, start_with_snapshot
 from studio_widgets import GroupedNotebook, scroll_form, update_rows
 from studio_settings import load_settings, save_settings, forecast
 from studio_viewer import FrameViewer
@@ -463,16 +463,23 @@ def main():
             if policy.get() == "training":
                 train_opts = {k:type(v)(ppo_vars[k].get()) for k,v in defaults.items()}
                 PPOConfig(**train_opts)
-            submit("start", session.start, cfg, policy=policy.get(), device=device.get(),
-                   checkpoint=None if policy.get()=="manual" else checkpoint, seed=action_seed, inference_options=opts,
-                   training_options=train_opts, resume=(resume_path.get().strip() or None) if policy.get()=="training" else None,
-                   checkpoint_directory=checkpoint_dir.get().strip() or None,
-                   checkpoint_interval=int(checkpoint_interval.get()), checkpoint_keep=int(checkpoint_keep.get()),
-                   autonomy_options={k:type(v)(auto_vars[k].get()) for k,v in auto_defaults.items()},
-                   replay_options={k:type(v)(replay_vars[k].get()) for k,v in replay_defaults.items()},
-                   evaluation_options={k:int(eval_vars[k].get()) for k in eval_defaults},
-                   history_path=panels.history_path,demonstration_paths=list(demos.table.selection()),
-                   progress=controller.progress.put,stop_event=controller.stop_event)
+            start_options = dict(
+                policy=policy.get(), device=device.get(),
+                checkpoint=None if policy.get()=="manual" else checkpoint, seed=action_seed,
+                inference_options=opts, training_options=train_opts,
+                resume=(resume_path.get().strip() or None) if policy.get()=="training" else None,
+                checkpoint_directory=checkpoint_dir.get().strip() or None,
+                checkpoint_interval=int(checkpoint_interval.get()), checkpoint_keep=int(checkpoint_keep.get()),
+                autonomy_options={k:type(v)(auto_vars[k].get()) for k,v in auto_defaults.items()},
+                replay_options={k:type(v)(replay_vars[k].get()) for k,v in replay_defaults.items()},
+                evaluation_options={k:int(eval_vars[k].get()) for k in eval_defaults},
+                history_path=panels.history_path, demonstration_paths=list(demos.table.selection()),
+                progress=controller.progress.put, stop_event=controller.stop_event)
+            snapshot_options = dict(
+                index=selected(), history=9 if policy.get()=="manual" else history.get(),
+                include_frame=(preview_enabled.get() and tabs.select()==str(instances)) or policy.get()=="manual",
+                include_memory=tabs.select()==str(panels.memory_tab))
+            submit("start", start_with_snapshot, session, cfg, start_options, snapshot_options)
         except Exception as exc:
             status.set(str(exc))
 
@@ -926,7 +933,7 @@ def main():
             phase_text.set(f"Оценка PPO #{event['update']}: {event['steps']}/{event['target']}")
         else:
             phase_bar.configure(maximum=1,value=0)
-            phase_text.set({"model":"Загрузка модели","launch":"Запуск процессов","worlds":"Генерация миров","prepare":"Подготовка сессии","checkpoint":"Сохранение контрольной точки","closing":"Закрытие игр","ready":"Готов к работе","rollout":"Сбор переходов"}.get(phase,phase))
+            phase_text.set({"model":"Загрузка модели","launch":"Запуск процессов","worlds":"Генерация миров","prepare":"Подготовка сессии","checkpoint":"Сохранение контрольной точки","closing":"Закрытие игр","ready":"Готов к работе","fault":"Требуется восстановление","rollout":"Сбор переходов"}.get(phase,phase))
 
     def tick_once():
         nonlocal last_sample, manual_wait_frame, activity
@@ -949,7 +956,14 @@ def main():
                 if controller.kind == "start":
                     activity=None
                     controller.active = True
-                    if policy.get()=="manual":
+                    # Startup returns the first real snapshot, not None. Render it
+                    # before announcing readiness or enabling the agent controls.
+                    draw(result)
+                    if not result.get("ready"):
+                        issues = [f"#{row['index']+1}: {row['fault']}" for row in result.get("rows",[]) if row.get("fault")]
+                        detail_text = "; ".join(issues) or "проверьте состояние игровых экземпляров"
+                        status.set("Игры запущены, но агент не готов: " + detail_text)
+                    elif policy.get()=="manual":
                         tabs.select(demos.tab)
                         status.set("Ручная игра: щёлкни по кадру на вкладке «Демонстрации».")
                     else:

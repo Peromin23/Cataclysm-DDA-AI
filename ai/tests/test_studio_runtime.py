@@ -7,7 +7,7 @@ import unittest
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tools"))
-from studio_runtime import Controller, Latest, Phase, ReadTasks
+from studio_runtime import Controller, Latest, Phase, ReadTasks, start_with_snapshot
 from studio_settings import forecast,load_settings,save_settings
 from environment.ppo import PPOConfig
 from dataclasses import asdict
@@ -20,6 +20,63 @@ class Var:
 
 
 class StudioTests(unittest.TestCase):
+    def test_startup_returns_verified_snapshot_before_ready(self):
+        events=[]
+        class FakeSession:
+            def __init__(self):
+                self.calls=[]
+                self.closed=False
+                self.events_at_snapshot=None
+            def start(self,config,**options):
+                self.calls.append(("start",config,options))
+                options["progress"]({"phase":"ready"})
+            def snapshot(self,**options):
+                self.calls.append(("snapshot",options))
+                self.events_at_snapshot=list(events)
+                return {"ready":True,"rows":[]}
+            def close(self):
+                self.closed=True
+
+        session=FakeSession()
+        result=start_with_snapshot(session,{"executable":"game.exe"},
+                                   {"policy":"model","progress":events.append},
+                                   {"index":0,"history":9,"include_frame":False})
+        self.assertTrue(result["ready"])
+        self.assertEqual([call[0] for call in session.calls],["start","snapshot"])
+        self.assertEqual(session.events_at_snapshot,[])
+        self.assertEqual(events,[{"phase":"ready"}])
+        self.assertFalse(session.closed)
+
+    def test_unready_initial_snapshot_reports_recovery_phase(self):
+        events=[]
+        class UnreadySession:
+            def start(self,config,**options):
+                options["progress"]({"phase":"ready"})
+            def snapshot(self,**options):
+                return {"ready":False,"rows":[]}
+            def close(self):
+                raise AssertionError("A valid unready snapshot must remain recoverable")
+
+        result=start_with_snapshot(UnreadySession(),{}, {"progress":events.append}, {})
+        self.assertFalse(result["ready"])
+        self.assertEqual(events,[{"phase":"fault"}])
+
+    def test_failed_initial_snapshot_closes_started_session(self):
+        class BrokenSession:
+            def __init__(self):
+                self.closed=False
+            def start(self,config,**options):
+                pass
+            def snapshot(self,**options):
+                raise RuntimeError("initial status unavailable")
+            def close(self):
+                self.closed=True
+
+        session=BrokenSession()
+        with self.assertRaisesRegex(RuntimeError,"initial status unavailable"):
+            start_with_snapshot(session,{}, {}, {})
+        self.assertTrue(session.closed)
+
     def test_controller_permissions_and_cancellation(self):
         c=Controller()
         self.addCleanup(c.shutdown)
@@ -43,6 +100,8 @@ class StudioTests(unittest.TestCase):
         self.assertFalse(c.stop_event.is_set())
         c.active=True
         self.assertFalse(c.submit("resource_delete",lambda:None))
+        self.assertFalse(c.permissions(False,False)["run"])
+        self.assertTrue(c.permissions(True,False)["run"])
         self.assertTrue(c.permissions(True,False)["step"])
         c.resume()
         self.assertFalse(c.permissions(True,False)["reset"])
