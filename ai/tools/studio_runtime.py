@@ -40,9 +40,19 @@ def start_with_snapshot(session, config, start_options, snapshot_options):
     The first readiness check is part of startup, so the GUI never reports
     success while its controls are still waiting for an initial sample.
     """
-    session.start(config, **start_options)
+    options = dict(start_options)
+    progress = options.get("progress")
+    if progress is not None:
+        # AgentSession emits "ready" at the end of start(); hold that event
+        # until the first GUI snapshot has independently confirmed readiness.
+        def report_progress(event):
+            if event.get("phase") != "ready":
+                progress(event)
+        options["progress"] = report_progress
+
+    session.start(config, **options)
     try:
-        return session.snapshot(**snapshot_options)
+        snapshot = session.snapshot(**snapshot_options)
     except BaseException:
         # A failed initial snapshot must not leave the just-started games alive.
         try:
@@ -50,6 +60,10 @@ def start_with_snapshot(session, config, start_options, snapshot_options):
         except Exception:
             pass
         raise
+
+    if progress is not None:
+        progress({"phase": "ready" if snapshot.get("ready") else "fault"})
+    return snapshot
 
 
 class Controller:
