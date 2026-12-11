@@ -47,6 +47,20 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(events,[{"phase":"ready"}])
         self.assertFalse(session.closed)
 
+    def test_unready_initial_snapshot_reports_recovery_phase(self):
+        events=[]
+        class UnreadySession:
+            def start(self,config,**options):
+                options["progress"]({"phase":"ready"})
+            def snapshot(self,**options):
+                return {"ready":False,"rows":[]}
+            def close(self):
+                raise AssertionError("A valid unready snapshot must remain recoverable")
+
+        result=start_with_snapshot(UnreadySession(),{}, {"progress":events.append}, {})
+        self.assertFalse(result["ready"])
+        self.assertEqual(events,[{"phase":"fault"}])
+
     def test_failed_initial_snapshot_closes_started_session(self):
         class BrokenSession:
             def __init__(self):
