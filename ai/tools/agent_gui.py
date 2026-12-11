@@ -933,7 +933,7 @@ def main():
             phase_text.set(f"Оценка PPO #{event['update']}: {event['steps']}/{event['target']}")
         else:
             phase_bar.configure(maximum=1,value=0)
-            phase_text.set({"model":"Загрузка модели","launch":"Запуск процессов","worlds":"Генерация миров","prepare":"Подготовка сессии","checkpoint":"Сохранение контрольной точки","closing":"Закрытие игр","ready":"Готов к работе","rollout":"Сбор переходов"}.get(phase,phase))
+            phase_text.set({"model":"Загрузка модели","launch":"Запуск процессов","worlds":"Генерация миров","prepare":"Подготовка сессии","checkpoint":"Сохранение контрольной точки","closing":"Закрытие игр","ready":"Готов к работе","fault":"Требуется восстановление","rollout":"Сбор переходов"}.get(phase,phase))
 
     def tick_once():
         nonlocal last_sample, manual_wait_frame, activity
