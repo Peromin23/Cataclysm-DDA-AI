@@ -20,6 +20,24 @@ class Var:
 
 
 class StudioTests(unittest.TestCase):
+    def test_gui_tick_retains_pending_hot_settings_in_outer_scope(self):
+        # The real Tk loop reads and clears the pending request. If Python
+        # treats it as local, the first active tick raises before refreshing
+        # the preview or enabling the Run button.
+        import symtable
+        path = Path(__file__).resolve().parents[1] / "tools" / "agent_gui.py"
+        root = symtable.symtable(path.read_text(encoding="utf-8"), str(path), "exec")
+        def walk(scope):
+            yield scope
+            for child in scope.get_children():
+                yield from walk(child)
+        ticks = [scope for scope in walk(root) if scope.get_name() == "tick_once"]
+        self.assertEqual(len(ticks), 1)
+        request = ticks[0].lookup("hot_request")
+        self.assertTrue(request.is_free())
+        self.assertTrue(request.is_nonlocal())
+        self.assertTrue(request.is_assigned())
+
     def test_startup_returns_verified_snapshot_before_ready(self):
         events=[]
         class FakeSession:
