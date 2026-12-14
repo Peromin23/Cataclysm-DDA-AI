@@ -936,7 +936,7 @@ def main():
             phase_text.set({"model":"Загрузка модели","launch":"Запуск процессов","worlds":"Генерация миров","prepare":"Подготовка сессии","checkpoint":"Сохранение контрольной точки","closing":"Закрытие игр","ready":"Готов к работе","fault":"Требуется восстановление","rollout":"Сбор переходов"}.get(phase,phase))
 
     def tick_once():
-        nonlocal last_sample, manual_wait_frame, activity
+        nonlocal last_sample, manual_wait_frame, activity, hot_request
         readers.poll()
         refresh_budget()
         event=queue_progress.take()
