@@ -866,12 +866,20 @@ class AgentSession:
         self.action_counts[int(action)] += 1
         for key, amount in info.get("reward_breakdown", {}).items():
             self.reward_totals[key] += float(amount)
-        for key, amount in info.get("reward_details", {}).items():
-            if key.startswith("activity."):
-                self.activity_totals[key] += float(amount)
-        for event in info.get("reward_events", []):
-            if event["type"].startswith("activity."):
-                self.activity_events[event["type"]] += event["amount"]
+        # Reward details remain complete even when the per-step event log is capped.
+        if not info.get("synthetic_terminal"):
+            coefficients = self.demo_settings.get("rewards", {})
+            for key, amount in info.get("reward_details", {}).items():
+                if key.startswith("activity."):
+                    self.activity_totals[key] += float(amount)
+                    coefficient = coefficients.get(key.removeprefix("activity."), 0)
+                    if coefficient:
+                        self.activity_events[key] += round(float(amount) / coefficient)
+            # Older or external test bridges can omit reward config metadata.
+            for event in info.get("reward_events", []):
+                key = event["type"]
+                if key.startswith("activity.") and not coefficients.get(key.removeprefix("activity."), 0):
+                    self.activity_events[key] += event["amount"]
         elapsed = float(info.get("game_elapsed_seconds", 0.0))
         if not info.get("synthetic_terminal"):
             self.no_time_steps += int(elapsed == 0)
@@ -908,6 +916,7 @@ class AgentSession:
         info = dict(self.infos[i], step_id=self.infos[i]["step_id"] + 1,
                     input_source="ai", reason="crash", crash_exit_code=exc.exit_code,
                     game_elapsed_seconds=0.0, synthetic_terminal=True,
+                    reward_details={"event.crash": self.crash_penalty}, reward_events=[], omitted_reward_events=0,
                     reward_breakdown=dict(state=0.0, change=0.0, event=self.crash_penalty, survival=0.0))
         row = (obs, self.crash_penalty, True, False, info)
         self._transition(i, row, action, value, log_prob)
