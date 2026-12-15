@@ -173,8 +173,18 @@ class CheckpointManager:
             raise RuntimeError("Restore requires an empty rollout")
         torch = trainer.torch
         data = self.read(path, torch)
-        if compatibility(data["metadata"],portable) != compatibility(self.metadata,portable):
-            raise ValueError("Checkpoint metadata mismatch (model, manifest, capture, rewards or device)")
+        saved_meta = compatibility(data["metadata"], portable)
+        current_meta = compatibility(self.metadata, portable)
+        if saved_meta != current_meta:
+            changed = sorted(k for k in saved_meta.keys() | current_meta.keys()
+                             if k not in saved_meta or k not in current_meta or saved_meta[k] != current_meta[k])
+            message = "Checkpoint metadata mismatch: " + ", ".join(changed)
+            if "rewards" in changed:
+                message += (". Изменены награды. Для продолжения с новым набором наград "
+                            "выберите этот файл в «Запуск → Веса / checkpoint», "
+                            "очистите «Возобновить checkpoint» и запустите training. "
+                            "Веса сохранятся, оптимизатор и статистика начнутся заново.")
+            raise ValueError(message)
         if not portable and data["ppo_config"] != asdict(trainer.config):
             raise ValueError("Checkpoint PPO settings mismatch")
         if any(type(data[k]) is not int or data[k] < 0 for k in ("updates", "trained_steps")):
