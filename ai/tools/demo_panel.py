@@ -25,6 +25,8 @@ class DemoPanel:
         self.annotations={}
         self.preview_window=None
         self.last_render=None
+        self.fullscreen=None
+        self.fullscreen_screen=None
         self.preview_serial=0
         self.protected_demos=protected_demos or (lambda:[])
         self.manage_buttons=[]
@@ -51,7 +53,12 @@ class DemoPanel:
         library=ttk.Frame(panes)
         panes.add(play,weight=3)
         panes.add(library,weight=2)
-        ttk.Label(play,text="Ручная игра: обычный тайлсет. Щёлкните по кадру для ввода; не сворачивайте окно игры.").pack(anchor="w")
+        play_bar=ttk.Frame(play)
+        play_bar.pack(fill="x")
+        ttk.Label(play_bar,text="Ручная игра: щёлкните по кадру для ввода.").pack(side="left")
+        self.fullscreen_button=ttk.Button(play_bar,text="На весь экран (Ctrl+F11)",
+                                          command=self.toggle_fullscreen,state="disabled")
+        self.fullscreen_button.pack(side="right",padx=4)
         self.screen=tk.Canvas(play,background="#222222",takefocus=True,highlightthickness=2,
                               highlightcolor="#32976d",highlightbackground="#999999")
         self.screen.pack(fill="both",expand=True)
@@ -114,6 +121,10 @@ class DemoPanel:
             self.draw_screen()
 
     def key(self,event):
+        # Escape and unmodified F11 are real CDDA actions; reserve Ctrl+F11 only.
+        if event.keysym=="F11" and event.state & 0x4:
+            self.toggle_fullscreen()
+            return "break"
         action=action_from_key(event.keysym,event.char,event.state,self.actions)
         if action is not None:
             if self.manual_ready:
@@ -121,6 +132,44 @@ class DemoPanel:
             elif self.rgb is not None:
                 self.record_text.set("Клавиша не принята: ожидание подтверждённого кадра")
         return "break"
+
+    def toggle_fullscreen(self):
+        if self.fullscreen is not None:
+            self.close_fullscreen()
+            return
+        if not self.manual_active:
+            return
+        win=tk.Toplevel(self.tab)
+        self.fullscreen=win
+        win.title("CDDA AI — ручная игра")
+        win.protocol("WM_DELETE_WINDOW",self.close_fullscreen)
+        bar=ttk.Frame(win,padding=4)
+        bar.pack(fill="x")
+        ttk.Label(bar,textvariable=self.record_text).pack(side="left",padx=6)
+        ttk.Button(bar,text="Выйти из полноэкранного режима (Ctrl+F11)",
+                   command=self.close_fullscreen).pack(side="right")
+        self.fullscreen_screen=tk.Canvas(win,background="#181818",highlightthickness=0,takefocus=True)
+        self.fullscreen_screen.pack(fill="both",expand=True)
+        self.fullscreen_screen.bind("<Button-1>",lambda _:self.fullscreen_screen.focus_set())
+        self.fullscreen_screen.bind("<KeyPress>",self.key)
+        self.fullscreen_screen.bind("<Configure>",lambda _:self.draw_screen())
+        win.attributes("-fullscreen",True)
+        self.screen.delete("all")
+        self.photo=None
+        self.last_render=None
+        self.fullscreen_screen.focus_set()
+        self.draw_screen()
+
+    def close_fullscreen(self,restore=True):
+        win,self.fullscreen=self.fullscreen,None
+        self.fullscreen_screen=None
+        if win is not None:
+            win.destroy()
+            self.photo=None
+            self.last_render=None
+            if restore:
+                self.draw_screen()
+                self.screen.focus_set()
 
     def update_controls(self,manual_ready,recording,can_train,training):
         self.manual_ready=manual_ready
@@ -136,8 +185,9 @@ class DemoPanel:
             if not self.manual_active:
                 self.last_render=None
             self.manual_active=True
+            self.fullscreen_button.configure(state="normal")
             self.rgb=s.get("manual_rgb")
-            if self.tabs.select()==str(self.tab):
+            if self.fullscreen is not None or self.tabs.select()==str(self.tab):
                 self.draw_screen()
             self.record_text.set(("Запись: " if d.get("recording") else "Не записывается: ")+
                                  str(d.get("steps",0))+" действий"+(" | "+d["error"] if d.get("error") else ""))
@@ -145,16 +195,18 @@ class DemoPanel:
             self.clear()
 
     def draw_screen(self):
-        w,h=max(1,self.screen.winfo_width()-6),max(1,self.screen.winfo_height()-6)
+        screen=self.fullscreen_screen if self.fullscreen_screen is not None else self.screen
+        margin=0 if self.fullscreen_screen is not None else 6
+        w,h=max(1,screen.winfo_width()-margin),max(1,screen.winfo_height()-margin)
         old=self.last_render
         if old is not None and old[0:2]==(w,h) and ((self.rgb is None and old[2] is None) or
                 (self.rgb is not None and old[2] is not None and np.array_equal(self.rgb,old[2]))):
             return
         self.last_render=(w,h,self.rgb)
-        self.screen.delete("all")
+        screen.delete("all")
         if self.rgb is None:
             self.photo=None
-            self.screen.create_text(max(1,self.screen.winfo_width())/2,max(1,self.screen.winfo_height())/2,
+            screen.create_text(max(1,screen.winfo_width())/2,max(1,screen.winfo_height())/2,
                                     text=("Графический кадр недоступен.\nРазверните окно игры; для старой версии игры выберите human."
                                           if self.manual_active else "Ручной режим не запущен"),fill="white")
             return
@@ -162,9 +214,11 @@ class DemoPanel:
         ratio=min(w/im.width,h/im.height)
         im=im.resize((max(1,int(im.width*ratio)),max(1,int(im.height*ratio))),Image.Resampling.NEAREST)
         self.photo=ImageTk.PhotoImage(im)
-        self.screen.create_image((w+6)/2,(h+6)/2,image=self.photo)
+        screen.create_image((w+margin)/2,(h+margin)/2,image=self.photo)
 
     def clear(self):
+        self.close_fullscreen(restore=False)
+        self.fullscreen_button.configure(state="disabled")
         self.rgb=None
         self.manual_active=False
         self.last_render=None

@@ -1180,6 +1180,27 @@ def main():
             readers.poll();root.update();time.sleep(.01)
         if viewer.loaded is None:raise RuntimeError('GUI frame viewer smoke failed')
         viewer.compare.set(True);viewer.render();viewer.close()
+        # Manual fullscreen must use the same session and leave game keys intact.
+        tabs.select(demos.tab)
+        demos.snapshot(dict(policy="manual",manual_rgb=np.zeros((48,64,3),np.uint8),demonstration={}))
+        demos.toggle_fullscreen();root.update()
+        if demos.fullscreen is None or demos.fullscreen_screen is None or demos.photo is None:
+            raise RuntimeError("Manual fullscreen smoke failed")
+        from types import SimpleNamespace
+        accepted=[]
+        original_action=demos.on_action
+        demos.on_action=accepted.append
+        demos.manual_ready=True
+        demos.key(SimpleNamespace(keysym="Escape",char="\\x1b",state=0))
+        demos.key(SimpleNamespace(keysym="F11",char="",state=0))
+        if len(accepted)!=2 or demos.fullscreen is None:
+            raise RuntimeError("Fullscreen consumed a game key")
+        demos.key(SimpleNamespace(keysym="F11",char="",state=4))
+        if demos.fullscreen is not None:raise RuntimeError("Fullscreen shortcut failed")
+        demos.on_action=original_action
+        demos.toggle_fullscreen();root.update();demos.clear()
+        if demos.fullscreen is not None or demos.rgb is not None:
+            raise RuntimeError("Manual fullscreen cleanup failed")
         apply_profile('cpu')
         if count.get()!='1' or policy.get()!='training':raise RuntimeError('CPU preset failed')
         if errors:raise RuntimeError("GUI smoke: "+"; ".join(errors))
