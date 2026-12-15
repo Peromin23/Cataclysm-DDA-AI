@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import os
 import time
+import zlib
 
 import numpy as np
 
@@ -85,6 +86,7 @@ class AgentSession:
         self.demo_last_path=None
         self.demo_settings={}
         self.demo_episode_seed=None
+        self.manual_rgb=None
         self.progress = None
         self.stop_event = None
 
@@ -136,6 +138,7 @@ class AgentSession:
         self.demo_last_path=None
         self.demo_settings={}
         self.demo_episode_seed=None
+        self.manual_rgb=None
         self.trainer = None
         self.checkpoints = None
         self.autonomy = None
@@ -194,7 +197,7 @@ class AgentSession:
                     self._event("RAM: короткие эпизоды могут превысить бюджет; снизьте horizon/число игр")
             if isinstance(manager, InstanceManager):
                 manager.lazy_history = True
-                manager.set_highlights(ppo_config is not None and (replay_options or {}).get("enabled", True))
+                manager.set_highlights(policy=="manual" or (ppo_config is not None and (replay_options or {}).get("enabled", True)))
             self._check_stop()
             manager.start()
             self._check_stop()
@@ -777,9 +780,28 @@ class AgentSession:
             self._notify('closing')
             self.close()
 
+    def _manual_preview(self, obs, info, highlight):
+        """Keep operator pixels separate from observations and recorded demonstrations."""
+        if self.policy != "manual":
+            return
+        self.manual_rgb = None
+        if highlight is not None:
+            source, w, h, pixels = highlight
+            if source == "human" and pixels is not None and 1 <= w <= 1280 and 1 <= h <= 720:
+                try:
+                    decoder = zlib.decompressobj()
+                    raw = decoder.decompress(pixels, w*h*3+1)
+                    if len(raw) == w*h*3 and decoder.eof and not decoder.unused_data:
+                        self.manual_rgb = np.frombuffer(raw, dtype=np.uint8).reshape(h,w,3)
+                        return
+                except (ValueError, zlib.error):
+                    pass
+        if str(info.get("capture_profile_id", "")).startswith("human-"):
+            self.manual_rgb = obs[-1].transpose(1,2,0).copy()
+
     def _initial(self, i, obs, info):
         # Initial capture is not an accepted action and does not enter the clip.
-        info.pop("_highlight", None)
+        highlight = info.pop("_highlight", None)
         self._finish_demo("new_episode")
         if self.policy=="manual":
             self.demo_episode_seed=info.get("seed")
@@ -789,6 +811,7 @@ class AgentSession:
                 or info["input_source"] != "initial"
                 or not initial_history(obs)):
             raise ValueError("Invalid initial observation/FIFO")
+        self._manual_preview(obs, info, highlight)
         self.observations[i], self.infos[i] = obs, dict(info,previous_action=-1)
         self.records[i].update(episode_reward=0.0, reward=None, action=None,
                                value=None, probability=None, episode_steps=0, episode_game_seconds=0.0)
@@ -820,6 +843,8 @@ class AgentSession:
             self._record_demo(old[-1],prev,action,row)
         if self.trainer is not None:
             self.trainer.record(i, old, prev, row, action, value, log_prob)
+        if not info.get("synthetic_terminal"):
+            self._manual_preview(obs, info, highlight)
         self.observations[i], self.infos[i] = obs, dict(info,previous_action=int(action))
         record = self.records[i]
         record["steps"] += 1
@@ -1125,6 +1150,7 @@ class AgentSession:
         return dict(demonstration=dict(recording=self.demo_root is not None,steps=self.demo_count,path=self.demo_last_path,error=self.demo_error),
                     memory=mem,memory_enabled=getattr(self.model,"bank_enabled",False),
                     history_run=None if self.history_log is None else self.history_log.id,history_error=self.history_error,rows=rows, selected=index, history=history, rgb=rgb,
+                    manual_rgb=self.manual_rgb if self.policy=="manual" and include_frame else None,
                     ready=self.ready, total_steps=self.total_steps, memory_budget=self.memory_budget,
                     settings_status=self.settings_status, settings_pending=self.pending_settings is not None,
                     active_slots=len(self.records), autoscale=bool(self.autonomy and self.autonomy.config.autoscale),
@@ -1162,6 +1188,7 @@ class AgentSession:
             self.autonomy = None
             self.recorder = None
             self.model = None
+            self.manual_rgb = None
             self.observations.clear()
             self.infos.clear()
             self.records.clear()

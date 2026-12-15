@@ -198,6 +198,35 @@ class SessionTests(unittest.TestCase):
             self.assertEqual(self.s.demo_count,3)
             self.s.stop()
 
+    def test_manual_human_preview_keeps_ascii_observation(self):
+        import zlib
+        class One(FakeManager):
+            def __init__(self,config):
+                super().__init__(config)
+                self.num_envs=1
+            def info(self,i):
+                info=super().info(i)
+                info["capture_profile_id"]="ascii-rgb640x480-experimental"
+                if self.steps[i]<2:
+                    raw=bytes([90+self.steps[i]])*(8*6*3)
+                    info["_highlight"]=("human",8,6,zlib.compress(raw))
+                return info
+        self.s.close()
+        self.s.manager_factory=One
+        self.s.start({},policy="manual")
+        snap=self.s.snapshot()
+        self.assertEqual(snap["manual_rgb"].shape,(6,8,3))
+        self.assertTrue(np.all(snap["manual_rgb"]==90))
+        self.assertTrue(np.all(snap["rgb"]==10))
+        self.s.manual_step(3)
+        snap=self.s.snapshot()
+        self.assertTrue(np.all(snap["manual_rgb"]==91))
+        self.assertTrue(np.all(snap["rgb"]==1))
+        self.assertNotIn("_highlight",self.s.infos[0])
+        self.s.manual_step(3)
+        self.assertIsNone(self.s.snapshot()["manual_rgb"])
+        self.assertTrue(np.all(self.s.snapshot()["rgb"]==2))
+
     def test_batch_and_preview(self):
         self.s.step()
         snap = self.s.snapshot(1,9)

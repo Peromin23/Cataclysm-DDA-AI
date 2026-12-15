@@ -51,7 +51,7 @@ class DemoPanel:
         library=ttk.Frame(panes)
         panes.add(play,weight=3)
         panes.add(library,weight=2)
-        ttk.Label(play,text="Ручная игра: щёлкните по кадру, затем нажимайте игровые клавиши.").pack(anchor="w")
+        ttk.Label(play,text="Ручная игра: обычный тайлсет. Щёлкните по кадру для ввода; не сворачивайте окно игры.").pack(anchor="w")
         self.screen=tk.Canvas(play,background="#222222",takefocus=True,highlightthickness=2,
                               highlightcolor="#32976d",highlightbackground="#999999")
         self.screen.pack(fill="both",expand=True)
@@ -59,6 +59,7 @@ class DemoPanel:
         self.screen.bind("<KeyPress>",self.key)
         self.screen.bind("<Configure>",lambda _:self.draw_screen())
         self.rgb=None
+        self.manual_active=False
         self.manual_ready=False
         ttk.Label(play,text="Одна клавиша на подтверждённый кадр; ввод во время обработки не ставится в очередь.").pack(anchor="w")
         ttk.Label(library,text=str(self.root_dir),wraplength=480).pack(fill="x")
@@ -132,13 +133,15 @@ class DemoPanel:
     def snapshot(self,s):
         d=s.get("demonstration",{})
         if s["policy"]=="manual":
-            if s["rgb"] is not None:
-                self.rgb=s["rgb"]
-                if self.tabs.select()==str(self.tab):
-                    self.draw_screen()
+            if not self.manual_active:
+                self.last_render=None
+            self.manual_active=True
+            self.rgb=s.get("manual_rgb")
+            if self.tabs.select()==str(self.tab):
+                self.draw_screen()
             self.record_text.set(("Запись: " if d.get("recording") else "Не записывается: ")+
                                  str(d.get("steps",0))+" действий"+(" | "+d["error"] if d.get("error") else ""))
-        elif self.rgb is not None:
+        elif self.manual_active:
             self.clear()
 
     def draw_screen(self):
@@ -152,7 +155,8 @@ class DemoPanel:
         if self.rgb is None:
             self.photo=None
             self.screen.create_text(max(1,self.screen.winfo_width())/2,max(1,self.screen.winfo_height())/2,
-                                    text="Ручной режим не запущен",fill="white")
+                                    text=("Графический кадр недоступен.\nРазверните окно игры; для старой версии игры выберите human."
+                                          if self.manual_active else "Ручной режим не запущен"),fill="white")
             return
         im=Image.fromarray(self.rgb)
         ratio=min(w/im.width,h/im.height)
@@ -162,6 +166,8 @@ class DemoPanel:
 
     def clear(self):
         self.rgb=None
+        self.manual_active=False
+        self.last_render=None
         self.manual_ready=False
         self.draw_screen()
         self.record_text.set("Выберите manual и запустите игру")

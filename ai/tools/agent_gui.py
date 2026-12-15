@@ -155,7 +155,7 @@ def main():
         w = ttk.Checkbutton(settings, text=text, variable=var)
         w.grid(row=6, column=col, columnspan=3, sticky="w", padx=4)
         settings_widgets.append((w, "normal"))
-    ttk.Label(settings, text="model — инференс; training — PPO; manual — ручная игра; random — случайные действия.",wraplength=650).grid(row=7, column=0, columnspan=6, sticky="w",pady=6)
+    ttk.Label(settings, text="model — инференс; training — PPO; manual — ручная игра (окно игры видимо, источник кадров задаёт формат записи); random — случайные действия.",wraplength=650).grid(row=7, column=0, columnspan=6, sticky="w",pady=6)
     budget_text=tk.StringVar(value='Прогноз RAM будет рассчитан по конфигурации')
     ttk.Label(launch_form,textvariable=budget_text,wraplength=820,justify='left').pack(fill='x',padx=8,pady=8)
     profile_bar=ttk.Frame(launch_form)
@@ -454,7 +454,9 @@ def main():
             cfg.update(executable=exe.get(), instance_count=int(count.get()), base_port=int(port.get()),
                        frame_source=source.get(), offscreen=hidden.get(), keep_worlds=keep.get())
             if policy.get()=="manual":
-                cfg.update(instance_count=1,fixed_layout=True)
+                # A visible game provides human highlight frames while the selected
+                # observation source remains unchanged for demonstration recording.
+                cfg.update(instance_count=1,fixed_layout=True,offscreen=False)
                 history.set(9)
             if hidden.get():
                 cfg["fixed_layout"] = True
@@ -863,7 +865,7 @@ def main():
             ppo_vars["horizon"].set("128");ppo_vars["microbatch"].set("4")
             eval_vars["interval"].set("0")
         else:
-            policy.set("manual");count.set("1");preview_enabled.set(True)
+            policy.set("manual");count.set("1");preview_enabled.set(True);hidden.set(False)
         status.set("Профиль применён. Проверьте конфигурацию перед запуском.")
         refresh_budget(force=True)
 
@@ -953,7 +955,7 @@ def main():
             w.configure(state="readonly" if model_vars["memory_enabled"].get() and not (controller.active or busy or controller.stopping) else "disabled")
         permissions=controller.permissions(ready,manual,fault)
         for key,b in buttons.items():
-            b.configure(state="normal" if permissions.get(key,False) else "disabled")
+            b.configure(state="normal" if permissions.get(key,False) and not (manual and key=="hide") else "disabled")
         buttons["run"].configure(text="Пауза" if controller.running else "Запустить агента")
         save_button.configure(state="normal" if controller.active and not busy and not controller.stopping and policy.get()=="training" and not ((last_snapshot or {}).get("training") or {}).get("failed") else "disabled")
         rollback_button.configure(state="normal" if controller.active and not busy and not controller.stopping and policy.get()=="training" else "disabled")
