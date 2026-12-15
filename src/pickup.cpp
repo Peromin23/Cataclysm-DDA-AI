@@ -1,4 +1,7 @@
 #include "pickup.h"
+#if defined(CDDA_AI_BRIDGE)
+#include "ai_bridge/reward_system.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -367,6 +370,14 @@ static bool pick_one_up( item_location &loc, int quantity, bool &got_water, bool
     }
 
     if( picked_up ) {
+#if defined(CDDA_AI_BRIDGE)
+        if( player_character.is_avatar() && cdda_ai::game_rewards.active() &&
+            cdda_ai::game_rewards.config().acquire_useful_item != 0 &&
+            ( newit.is_food() || newit.is_medication() || newit.is_tool() ||
+              newit.is_armor() || newit.is_gun() || newit.is_ammo() || newit.is_melee() ) ) {
+            cdda_ai::game_rewards.acquire( newit.typeId().str(), to_turn<double>( calendar::turn ) );
+        }
+#endif
         info.set_src( loc );
         info.total_bulk_volume += loc->volume( false, false, quantity );
         int distance = square_dist( player_character.pos_bub(), loc.pos_bub( here ) );

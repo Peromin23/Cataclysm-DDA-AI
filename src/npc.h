@@ -1903,6 +1903,9 @@ class npc : public Character
         int cbm_weapon_index = -1;
 
         bool dead = false;  // If true, we need to be cleaned up
+#if defined(CDDA_AI_BRIDGE)
+        std::optional<Attitude> ai_first_attack_attitude;
+#endif
         // Temporary variable for preventing from death (used by EoC event)
         bool prevent_death_reminder = false; // NOLINT(cata-serialize)
 

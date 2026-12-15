@@ -38,6 +38,16 @@ inline reward_config read_reward_config( const std::filesystem::path &path ) {
             c.idle_grace_steps = v.get<std::uint64_t>();
         }
         c.idle_penalty = j.value( "idle_penalty", c.idle_penalty );
+        c.kill_hostile = j.value( "kill_hostile", c.kill_hostile );
+        c.kill_neutral = j.value( "kill_neutral", c.kill_neutral );
+        c.kill_friendly = j.value( "kill_friendly", c.kill_friendly );
+        c.visit_new_tile = j.value( "visit_new_tile", c.visit_new_tile );
+        c.discover_new_tile = j.value( "discover_new_tile", c.discover_new_tile );
+        c.discover_overmap_tile = j.value( "discover_overmap_tile", c.discover_overmap_tile );
+        c.discover_location = j.value( "discover_location", c.discover_location );
+        c.craft_new_recipe = j.value( "craft_new_recipe", c.craft_new_recipe );
+        c.acquire_useful_item = j.value( "acquire_useful_item", c.acquire_useful_item );
+        c.complete_mission = j.value( "complete_mission", c.complete_mission );
     }
     c.validate();
     return c;

@@ -28,6 +28,10 @@ inline reward_snapshot read_character_state() {
     }
     const double overall = maximum > 0 ? hp / maximum : 0;
     const auto &c = game_rewards.config();
+    if( c.visit_new_tile != 0 ) {
+        const auto p = u.pos_abs();
+        s.position = reward_tile{ p.x(), p.y(), p.z() };
+    }
     s.needs = { 50 * ( overall + ( has_vital ? vital : overall ) ),
                 curve_value( c.hydration, u.get_thirst() ),
                 curve_value( c.nutrition, 100.0 * u.get_kcal_percent() ),

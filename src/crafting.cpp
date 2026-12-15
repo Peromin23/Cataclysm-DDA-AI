@@ -1,4 +1,7 @@
 #include "crafting.h"
+#if defined(CDDA_AI_BRIDGE)
+#include "ai_bridge/reward_system.h"
+#endif
 
 #include <algorithm>
 #include <climits>
@@ -3791,6 +3794,13 @@ void Character::complete_craft( item &craft, const std::optional<tripoint_bub_ms
 
     recoil = MAX_RECOIL;
 
+#if defined(CDDA_AI_BRIDGE)
+    if( is_avatar() && cdda_ai::game_rewards.active() &&
+        cdda_ai::game_rewards.config().craft_new_recipe != 0 &&
+        !making.is_practice() && !making.result().is_null() ) {
+        cdda_ai::game_rewards.craft( making.ident().str(), to_turn<double>( calendar::turn ) );
+    }
+#endif
     // Positive morale bonuses only happen on completion, to avoid the player repeatedly re-crafting to spam morale
     making.apply_positive_morale_mods( *this );
 

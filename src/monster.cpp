@@ -1,4 +1,7 @@
 #include "monster.h"
+#if defined(CDDA_AI_BRIDGE)
+#include "ai_bridge/reward_system.h"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -2564,6 +2567,12 @@ void monster::apply_damage( Creature *source, bodypart_id /*bp*/, int dam,
     if( is_dead_state() || has_flag( json_flag_CANNOT_TAKE_DAMAGE ) ) {
         return;
     }
+#if defined(CDDA_AI_BRIDGE)
+    if( cdda_ai::game_rewards.active() && cdda_ai::game_rewards.config().kill_enabled() &&
+        dam > 0 && source && source->is_avatar() && !ai_first_attack_attitude ) {
+        ai_first_attack_attitude = get_avatar().attitude_to( *this );
+    }
+#endif
     // Ensure we can try to get at what hit us.
     reset_pathfinding_cd();
     hp -= dam;
@@ -3171,6 +3180,14 @@ void monster::die( map *here, Creature *nkiller )
     if( has_effect( effect_ridden ) && mounted_player ) {
         mounted_player->forced_dismount();
     }
+#if defined(CDDA_AI_BRIDGE)
+    if( cdda_ai::game_rewards.active() && cdda_ai::game_rewards.config().kill_enabled() &&
+        nkiller && nkiller->is_avatar() && !is_hallucination() && !is_fake() &&
+        !lifespan_end && !summoner && !has_effect( effect_revived_marker ) ) {
+        const auto attitude = ai_first_attack_attitude.value_or( get_avatar().attitude_to( *this ) );
+        cdda_ai::game_rewards.kill( static_cast<int>( attitude ), to_turn<double>( calendar::turn ) );
+    }
+#endif
     g->set_critter_died();
     dead = true;
     set_killer( nkiller );

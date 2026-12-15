@@ -1,4 +1,7 @@
 #include "overmapbuffer.h"
+#if defined(CDDA_AI_BRIDGE)
+#include "ai_bridge/reward_system.h"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -898,6 +901,26 @@ om_vision_level overmapbuffer::seen( const tripoint_abs_omt &p )
 void overmapbuffer::set_seen( const tripoint_abs_omt &p, om_vision_level seen )
 {
     const overmap_with_local_coords om_loc = get_om_global( p );
+#if defined(CDDA_AI_BRIDGE)
+    const auto &reward_cfg = cdda_ai::game_rewards.config();
+    if( reward_cfg.discover_overmap_tile != 0 || reward_cfg.discover_location != 0 ) {
+        const auto previous = om_loc.om->seen( om_loc.local );
+        om_loc.om->set_seen( om_loc.local, seen );
+        const auto current = om_loc.om->seen( om_loc.local );
+        const double now = to_turn<double>( calendar::turn );
+        if( previous == om_vision_level::unseen && current > previous ) {
+            cdda_ai::game_rewards.discover_overmap( { p.x(), p.y(), p.z() }, now );
+        }
+        // One bonus per type of special, once detailed enough to identify it.
+        if( reward_cfg.discover_location != 0 && previous < om_vision_level::details &&
+            current >= om_vision_level::details ) {
+            if( const auto special = om_loc.om->overmap_special_at( om_loc.local ) ) {
+                cdda_ai::game_rewards.location( special->str(), now );
+            }
+        }
+        return;
+    }
+#endif
     om_loc.om->set_seen( om_loc.local, seen );
 }
 

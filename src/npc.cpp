@@ -1,4 +1,7 @@
 #include "npc.h"
+#if defined(CDDA_AI_BRIDGE)
+#include "ai_bridge/reward_system.h"
+#endif
 
 #include <algorithm>
 #include <climits>
@@ -2005,6 +2008,12 @@ void npc::on_attacked( const Creature &attacker )
 
     hallucination_die( &here, nullptr );
 
+#if defined(CDDA_AI_BRIDGE)
+    if( cdda_ai::game_rewards.active() && cdda_ai::game_rewards.config().kill_enabled() &&
+        attacker.is_avatar() && !is_dead() && !ai_first_attack_attitude ) {
+        ai_first_attack_attitude = get_avatar().attitude_to( *this );
+    }
+#endif
     if( attacker.is_avatar() && !is_enemy() && !is_dead() && !guaranteed_hostile() ) {
         make_angry();
         hit_by_player = true;
@@ -3351,6 +3360,14 @@ void npc::die( map *here, Creature *nkiller )
         critter->mounted_player = nullptr;
         critter->mounted_player_id = character_id();
     }
+#if defined(CDDA_AI_BRIDGE)
+    if( cdda_ai::game_rewards.active() && cdda_ai::game_rewards.config().kill_enabled() &&
+        nkiller && nkiller->is_avatar() && !is_hallucination() && !is_fake() &&
+        !lifespan_end && !summoner ) {
+        const auto attitude = ai_first_attack_attitude.value_or( get_avatar().attitude_to( *this ) );
+        cdda_ai::game_rewards.kill( static_cast<int>( attitude ), to_turn<double>( calendar::turn ) );
+    }
+#endif
     // if this NPC was the only member of a micro-faction, clean it up.
     if( my_fac ) {
         if( !is_fake() && !is_hallucination() ) {

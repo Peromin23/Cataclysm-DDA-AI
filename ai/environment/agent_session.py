@@ -56,6 +56,8 @@ class AgentSession:
         self.last_transitions = {}
         self.action_counts = Counter()
         self.reward_totals = Counter()
+        self.activity_totals = Counter()
+        self.activity_events = Counter()
         self.episode_history = deque(maxlen=2000)
         self.no_time_steps = 0
         self.game_seconds = 0.0
@@ -120,6 +122,8 @@ class AgentSession:
         self.events.clear()
         self.action_counts.clear()
         self.reward_totals.clear()
+        self.activity_totals.clear()
+        self.activity_events.clear()
         self.episode_history.clear()
         self.no_time_steps = 0
         self.game_seconds = 0.0
@@ -331,7 +335,8 @@ class AgentSession:
                 for k in ("episodes","crashes","total_reward")}
         return dict(elapsed=now-self.started,game_seconds=self.game_seconds,no_time_steps=self.no_time_steps,
                     actions=dict((self.actions[i]["name"],n) for i,n in self.action_counts.items()),
-                    rewards=dict(self.reward_totals),totals=totals,resources=resources,game_ram_mib=ram,
+                    rewards=dict(self.reward_totals),activity_rewards=dict(self.activity_totals),
+                    activity_events=dict(self.activity_events),totals=totals,resources=resources,game_ram_mib=ram,
                     inference_ms=self.inference_ms,game_ms=self.game_ms,steps_per_second=rate,
                     training=None if self.trainer is None else self.trainer.status(),
                     memory=memory,
@@ -345,7 +350,8 @@ class AgentSession:
     def _checkpoint_statistics(self):
         return dict(total_steps=self.total_steps, no_time_steps=self.no_time_steps,
                     game_seconds=self.game_seconds, action_counts=dict(self.action_counts),
-                    reward_totals=dict(self.reward_totals), episode_history=list(self.episode_history),
+                    reward_totals=dict(self.reward_totals), activity_totals=dict(self.activity_totals),
+                    activity_events=dict(self.activity_events), episode_history=list(self.episode_history),
                     eval_history=list(self.eval_history), best_eval=self.best_eval, last_evaluated=self.last_evaluated,
                     archived_slot_totals=dict(self.archived_slot_totals),
                     records=[{k:r[k] for k in ("steps","episodes","crashes","total_reward")}
@@ -358,6 +364,8 @@ class AgentSession:
         self.game_seconds = float(statistics["game_seconds"])
         self.action_counts.update({int(k):v for k,v in statistics["action_counts"].items()})
         self.reward_totals.update(statistics["reward_totals"])
+        self.activity_totals.update(statistics.get("activity_totals",{}))
+        self.activity_events.update(statistics.get("activity_events",{}))
         self.episode_history.extend(statistics["episode_history"])
         self.eval_history.extend(statistics.get("eval_history",[]))
         self.best_eval = statistics.get("best_eval")
@@ -858,6 +866,12 @@ class AgentSession:
         self.action_counts[int(action)] += 1
         for key, amount in info.get("reward_breakdown", {}).items():
             self.reward_totals[key] += float(amount)
+        for key, amount in info.get("reward_details", {}).items():
+            if key.startswith("activity."):
+                self.activity_totals[key] += float(amount)
+        for event in info.get("reward_events", []):
+            if event["type"].startswith("activity."):
+                self.activity_events[event["type"]] += event["amount"]
         elapsed = float(info.get("game_elapsed_seconds", 0.0))
         if not info.get("synthetic_terminal"):
             self.no_time_steps += int(elapsed == 0)
@@ -1166,7 +1180,8 @@ class AgentSession:
                             failures=self.autonomy.failures, retries=self.autonomy.config.retries)),
                     statistics=dict(archived_slot_totals=dict(self.archived_slot_totals),
                                     actions=[(self.actions[i]["name"], n) for i,n in self.action_counts.most_common()],
-                                    rewards=dict(self.reward_totals), episodes=list(self.episode_history),
+                                    rewards=dict(self.reward_totals),activity_rewards=dict(self.activity_totals),
+                                    activity_events=dict(self.activity_events), episodes=list(self.episode_history),
                                     no_time_steps=self.no_time_steps, game_seconds=self.game_seconds), **resources)
 
     def close(self):

@@ -1,4 +1,7 @@
 #include "avatar.h"
+#if defined(CDDA_AI_BRIDGE)
+#include "ai_bridge/reward_system.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -284,6 +287,14 @@ bool avatar::has_memory_at( const tripoint_abs_ms &p ) const
 void avatar::memorize_terrain( const tripoint_abs_ms &p, std::string_view id,
                                int subtile, int rotation )
 {
+#if defined(CDDA_AI_BRIDGE)
+    // The game's own map-memory discovery, independent of screen zoom. Do not
+    // reward redraws or terrain changes in an already memorized cell.
+    if( cdda_ai::game_rewards.config().discover_new_tile != 0 &&
+        !id.empty() && player_map_memory->get_tile( p ).get_ter_id().empty() ) {
+        cdda_ai::game_rewards.discover( { p.x(), p.y(), p.z() }, to_turn<double>( calendar::turn ) );
+    }
+#endif
     player_map_memory->set_tile_terrain( p, id, subtile, rotation );
 }
 

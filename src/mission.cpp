@@ -1,4 +1,7 @@
 #include "mission.h"
+#if defined(CDDA_AI_BRIDGE)
+#include "ai_bridge/reward_system.h"
+#endif
 
 #include <algorithm>
 #include <cstdlib>
@@ -480,6 +483,12 @@ void mission::wrap_up()
                   player_id.get_value(), player_character.getID().get_value() );
     }
 
+#if defined(CDDA_AI_BRIDGE)
+    if( status != mission_status::success && player_character.getID() == player_id &&
+        cdda_ai::game_rewards.active() && cdda_ai::game_rewards.config().complete_mission != 0 ) {
+        cdda_ai::game_rewards.mission( uid, to_turn<double>( calendar::turn ) );
+    }
+#endif
     status = mission_status::success;
     player_character.on_mission_finished( *this );
     std::vector<item_comp> comps;

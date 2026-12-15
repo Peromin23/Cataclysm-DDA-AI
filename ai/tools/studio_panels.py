@@ -47,6 +47,20 @@ class StudioPanels:
                   "death":"Смерть", "crash":"Вылет", "practical":"Практический навык",
                   "theoretical":"Теоретический навык", "blocked":"Запрещённое действие",
                   "idle_grace_steps":"Порог бездействия", "idle_penalty":"Штраф бездействия"}
+        self.activity_defaults = {"kill_hostile":2,"kill_neutral":0.1,"kill_friendly":-10,"visit_new_tile":0.005,"discover_new_tile":0.001,"discover_overmap_tile":0.1,"discover_location":0.5,"craft_new_recipe":0.3,"acquire_useful_item":0.05,"complete_mission":5}
+        activity_labels = {
+            "kill_hostile": "Убийство враждебного существа",
+            "kill_neutral": "Убийство нейтрального существа",
+            "kill_friendly": "Убийство дружественного существа",
+            "visit_new_tile": "Первое посещение клетки",
+            "discover_new_tile": "Открытие новой клетки",
+            "discover_overmap_tile": "Открытие клетки глобальной карты",
+            "discover_location": "Новый тип локации",
+            "craft_new_recipe": "Новый рецепт (крафт)",
+            "acquire_useful_item": "Новый тип полезного предмета",
+            "complete_mission": "Выполненное задание"
+        }
+        labels.update(activity_labels)
         for i, (key, label) in enumerate(labels.items()):
             row, col = divmod(i, 2)
             ttk.Label(form, text=label).grid(row=row, column=col*2, sticky="w", padx=8, pady=4)
@@ -61,7 +75,11 @@ class StudioPanels:
             widget = ttk.Button(bar, text=label, command=fn)
             widget.pack(side="left", padx=4)
             settings_widgets.append((widget, "normal"))
-        ttk.Label(rewards, text="Настройки применяются при следующем запуске. Кривые и веса потребностей не меняются.").pack(anchor="w", pady=10)
+        for title, dynamic in (("Выживание", False), ("Динамичный геймплей", True)):
+            widget = ttk.Button(bar, text=title, command=lambda d=dynamic: self.activity_profile(d))
+            widget.pack(side="left", padx=4)
+            settings_widgets.append((widget, "normal"))
+        ttk.Label(rewards, text="Профили меняют только новые коэффициенты. Сохраните изменения перед запуском. Кривые и веса потребностей не меняются.").pack(anchor="w", pady=10)
         self.stats_text = tk.StringVar(value="Нет данных")
         ttk.Label(stats, textvariable=self.stats_text, justify="left", wraplength=1100).pack(fill="x")
         panes = ttk.Panedwindow(stats, orient="horizontal")
@@ -138,12 +156,17 @@ class StudioPanels:
         path = Path(cfg.get("reward_config", "ai/config/rewards.json")).expanduser()
         return (self.root_path / path).resolve() if not path.is_absolute() else path.resolve()
 
+    def activity_profile(self, dynamic):
+        for key, value in self.activity_defaults.items():
+            self.reward_fields[key].set(str(value if dynamic else 0))
+
     def reload_rewards(self):
         self.reward_path = None
         try:
             path = self.resolve_reward_path()
             data = read_json(path)
             defaults = {"crash":-100, "idle_grace_steps":100, "idle_penalty":-.001}
+            defaults.update(dict.fromkeys(self.activity_defaults, 0))
             for key, var in self.reward_fields.items():
                 var.set(str(data.get(key, defaults.get(key, ""))))
             self.reward_path = path
@@ -159,7 +182,7 @@ class StudioPanels:
             for key, var in self.reward_fields.items():
                 value = int(var.get()) if key == "idle_grace_steps" else float(var.get())
                 negative = key in ("damage", "death", "crash", "blocked", "idle_penalty")
-                if not math.isfinite(value) or (value > 0 if negative else value < 0):
+                if not math.isfinite(value) or (abs(value) > 10000 if key in self.activity_defaults else (value > 0 if negative else value < 0)):
                     raise ValueError(f"Недопустимый коэффициент: {key}")
                 if key == "idle_grace_steps" and value > 2**64-1:
                     raise ValueError("Слишком большой порог")
@@ -210,7 +233,8 @@ class StudioPanels:
         summary = (f"Действий: {total} | Завершено эпизодов: {finished} | Вылетов: {crashes} | "
                    f"Без продвижения времени: {100*st['no_time_steps']/max(1,total-crashes):.1f}% | "
                    f"Игровое время: {st['game_seconds']/3600:.2f} ч")
-        self.stats_text.set(summary + "\n" + " | ".join(f"{k}: {v:+.3f}" for k,v in st["rewards"].items()))
+        activity = " | ".join(f"{k.removeprefix('activity.')}: {v:+.3f}" for k,v in st.get("activity_rewards",{}).items())
+        self.stats_text.set(summary + "\n" + " | ".join(f"{k}: {v:+.3f}" for k,v in st["rewards"].items()) + ("\nАктивность: "+activity if activity else ""))
         self.monitor_text.set(summary + f"\nRAM игр: {ram:.0f} МиБ; агент: {snapshot['agent_rss_mib']} МиБ")
         self.points.append((rate, sum(r["total_reward"] for r in snapshot["rows"]), ram,
                             snapshot["agent_rss_mib"] or 0))

@@ -638,6 +638,10 @@ class monster : public Creature
         std::map<std::string, mon_special_attack, std::less<>> special_attacks;
         std::optional<tripoint_abs_ms> goal;
         bool dead = false;
+#if defined(CDDA_AI_BRIDGE)
+        // Attitude before the avatar's first damaging attack (transient).
+        std::optional<Attitude> ai_first_attack_attitude;
+#endif
         /** Normal upgrades **/
         int next_upgrade_time();
         bool upgrades = false;

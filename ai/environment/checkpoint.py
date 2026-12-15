@@ -34,6 +34,11 @@ def architecture(factory, options):
 
 def compatibility(metadata, portable=False):
     result = canonical(metadata)
+    # Missing optional activity coefficients and explicit zero have identical semantics.
+    if isinstance(result.get("rewards"), dict):
+        for key in ["kill_hostile","kill_neutral","kill_friendly","visit_new_tile","discover_new_tile","discover_overmap_tile","discover_location","craft_new_recipe","acquire_useful_item","complete_mission"]:
+            if key in result["rewards"] and type(result["rewards"][key]) in (int,float) and result["rewards"][key] == 0:
+                result["rewards"].pop(key)
     if "factory" in result:
         result["architecture"] = architecture(result["factory"], result.get("architecture"))
     if portable:

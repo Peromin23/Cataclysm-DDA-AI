@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstdint>
 #include <map>
+#include <optional>
+#include <set>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -29,6 +31,10 @@ struct reward_config {
     double damage = -.5, healing = .1, death = -100, practical = 2, theoretical = 1, blocked = -.1;
     std::uint64_t idle_grace_steps = 100;
     double idle_penalty = -.001;
+    double kill_hostile = 0, kill_neutral = 0, kill_friendly = 0;
+    double visit_new_tile = 0, discover_new_tile = 0, discover_overmap_tile = 0;
+    double discover_location = 0, craft_new_recipe = 0, acquire_useful_item = 0, complete_mission = 0;
+    bool kill_enabled() const { return kill_hostile != 0 || kill_neutral != 0 || kill_friendly != 0; }
     void validate() const {
         double sum = 0;
         for( std::size_t i = 0; i < 4; ++i ) {
@@ -52,6 +58,13 @@ struct reward_config {
                     p.second < 0 || p.second > 100 || ( i && p.first <= ( *curve )[i-1].first ) ) {
                     throw std::invalid_argument( "invalid reward curve" );
                 }
+            }
+        }
+        for( double x : { kill_hostile, kill_neutral, kill_friendly, visit_new_tile,
+                         discover_new_tile, discover_overmap_tile, discover_location,
+                         craft_new_recipe, acquire_useful_item, complete_mission } ) {
+            if( !std::isfinite( x ) || std::abs( x ) > 10000 ) {
+                throw std::invalid_argument( "invalid activity reward coefficient" );
             }
         }
         if( healing > -damage ) {
@@ -91,9 +104,11 @@ struct reward_result {
     double total = 0;
     std::uint64_t omitted_events = 0;
 };
+using reward_tile = std::array<int, 3>;
 struct reward_snapshot {
     need_values needs = { 100, 100, 100, 100 };
     std::map<std::string, std::pair<int, int>> skills;
+    std::optional<reward_tile> position;
 };
 class reward_system
 {
@@ -111,6 +126,13 @@ class reward_system
             totals_.clear();
             detail_totals_.clear();
             peaks_.clear();
+            visited_.clear();
+            discovered_.clear();
+            overmap_.clear();
+            locations_.clear();
+            recipes_.clear();
+            items_.clear();
+            missions_.clear();
         }
         void begin( double now, const reward_snapshot &s ) {
             active_ = false;
@@ -121,6 +143,9 @@ class reward_system
             idle_steps_ = 0;
             previous_ = s.needs;
             peaks_ = s.skills;
+            if( config_.visit_new_tile != 0 && s.position ) {
+                remember( visited_, *s.position );
+            }
         }
         void start( double now, const reward_snapshot &s ) {
             if( !initialized_ ) {
@@ -129,6 +154,7 @@ class reward_system
             step_ = reward_result{};
             blocked_step_ = false;
             step_advanced_ = false;
+            local_discoveries_ = overmap_discoveries_ = location_discoveries_ = 0;
             if( now > last_ ) {
                 idle_steps_ = 0;
             }
@@ -137,6 +163,9 @@ class reward_system
             }
             last_ = now;
             previous_ = s.needs;
+            if( config_.visit_new_tile != 0 && s.position ) {
+                remember( visited_, *s.position );
+            }
             // Do not reward changes made outside an AI action.
             for( const auto &p : s.skills ) {
                 auto &peak = peaks_[p.first];
@@ -155,6 +184,9 @@ class reward_system
             }
             const double dt = now - last_;
             step_advanced_ = step_advanced_ || dt > 0;
+            if( config_.visit_new_tile != 0 && s.position && remember( visited_, *s.position ) ) {
+                event( "event", "activity.visit_new_tile", 1, config_.visit_new_tile, now );
+            }
             const double old_age = age_;
             age_ += dt;
             for( std::size_t i = 0; i < 4; ++i ) {
@@ -199,6 +231,46 @@ class reward_system
                 event( "event", "event.healing", after - before, config_.healing, now );
             }
         }
+        // Each call is from a real game event, never an inferred image label.
+        void kill( int attitude, double now ) {
+            if( !active_ || !config_.kill_enabled() ) { return; }
+            if( attitude == 0 && config_.kill_hostile != 0 ) {
+                event( "event", "activity.kill_hostile", 1, config_.kill_hostile, now );
+            } else if( attitude == 1 && config_.kill_neutral != 0 ) {
+                event( "event", "activity.kill_neutral", 1, config_.kill_neutral, now );
+            } else if( attitude == 2 && config_.kill_friendly != 0 ) {
+                event( "event", "activity.kill_friendly", 1, config_.kill_friendly, now );
+            }
+        }
+        void discover( const reward_tile &tile, double now ) {
+            if( config_.discover_new_tile != 0 && remember( discovered_, tile ) && active_ && local_discoveries_ < 128 ) {
+                ++local_discoveries_;
+                event( "event", "activity.discover_new_tile", 1, config_.discover_new_tile, now );
+            }
+        }
+        void discover_overmap( const reward_tile &tile, double now ) {
+            if( config_.discover_overmap_tile != 0 && remember( overmap_, tile ) && active_ && overmap_discoveries_ < 32 ) {
+                ++overmap_discoveries_;
+                event( "event", "activity.discover_overmap_tile", 1, config_.discover_overmap_tile, now );
+            }
+        }
+        void location( const std::string &id, double now ) {
+            if( config_.discover_location != 0 && remember( locations_, id ) && active_ && location_discoveries_ < 4 ) {
+                ++location_discoveries_;
+                event( "event", "activity.discover_location", 1, config_.discover_location, now );
+            }
+        }
+        void craft( const std::string &id, double now ) {
+            unique_activity( recipes_, id, "activity.craft_new_recipe", config_.craft_new_recipe, now );
+        }
+        void acquire( const std::string &id, double now ) {
+            unique_activity( items_, id, "activity.acquire_useful_item", config_.acquire_useful_item, now );
+        }
+        void mission( int id, double now ) {
+            if( active_ && config_.complete_mission != 0 && remember( missions_, id ) ) {
+                event( "event", "activity.complete_mission", 1, config_.complete_mission, now );
+            }
+        }
         void blocked() {
             if( active_ && !blocked_step_ ) {
                 blocked_step_ = true;
@@ -239,6 +311,17 @@ class reward_system
         const std::map<std::string, double> &totals() const { return totals_; }
         const std::map<std::string, double> &detail_totals() const { return detail_totals_; }
     private:
+        // Stop granting novelty once a bounded set is full; never evict and re-reward.
+        template<class T>
+        static bool remember( std::set<T> &seen, const T &id ) {
+            return seen.size() < 262144 && seen.insert( id ).second;
+        }
+        void unique_activity( std::set<std::string> &seen, const std::string &id,
+                              const char *key, double coefficient, double now ) {
+            if( active_ && coefficient != 0 && remember( seen, id ) ) {
+                event( "event", key, 1, coefficient, now );
+            }
+        }
         void add( const std::string &category, const std::string &key, double value ) {
             step_.breakdown[category] += value;
             step_.details[key] += value;
@@ -253,6 +336,10 @@ class reward_system
                 ++step_.omitted_events;
             }
         }
+        std::set<reward_tile> visited_, discovered_, overmap_;
+        std::set<std::string> locations_, recipes_, items_;
+        std::set<int> missions_;
+        unsigned local_discoveries_ = 0, overmap_discoveries_ = 0, location_discoveries_ = 0;
         reward_config config_;
         reward_result step_;
         std::map<std::string, double> totals_, detail_totals_;
