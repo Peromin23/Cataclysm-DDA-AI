@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS episodes(
  steps INTEGER NOT NULL, slot INTEGER NOT NULL, generation TEXT NOT NULL,
  episode TEXT NOT NULL, length_steps INTEGER NOT NULL, seconds REAL NOT NULL,
  reward REAL NOT NULL, reason TEXT NOT NULL, terminated INTEGER NOT NULL,
- truncated INTEGER NOT NULL);
+ truncated INTEGER NOT NULL, diagnostic TEXT NOT NULL DEFAULT '{}');
 CREATE INDEX IF NOT EXISTS episodes_run ON episodes(run_id,id);
 CREATE TABLE IF NOT EXISTS events(
  id INTEGER PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id),
@@ -42,6 +42,9 @@ class RunHistory:
             self.db.execute("PRAGMA foreign_keys=ON")
             self.db.executescript(SCHEMA)
             with self.db:
+                # Additive migration preserves existing training history.
+                if "diagnostic" not in {row[1] for row in self.db.execute("PRAGMA table_info(episodes)")}:
+                    self.db.execute("ALTER TABLE episodes ADD COLUMN diagnostic TEXT NOT NULL DEFAULT '{}'")
                 self.db.execute("INSERT INTO runs VALUES(?,?,NULL,?,?,?,?)",
                                 (self.id,time.time(),policy,encode(metadata),"running",base_steps))
         except BaseException:
@@ -56,9 +59,11 @@ class RunHistory:
     def episode(self,steps,e,terminated,truncated):
         with self.db:
             self.db.execute("""INSERT INTO episodes(run_id,steps,slot,generation,episode,length_steps,
-                 seconds,reward,reason,terminated,truncated) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                 seconds,reward,reason,terminated,truncated,diagnostic) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                  (self.id,steps,e["slot"],str(e["generation"]),str(e["episode"]),e["steps"],
-                  e["seconds"],e["reward"],str(e["reason"]),int(terminated),int(truncated)))
+                  e["seconds"],e["reward"],str(e["reason"]),int(terminated),int(truncated),
+                  encode(dict(e.get("diagnostic", {}), cause=e.get("cause", e.get("diagnostic", {}).get("cause", "unknown") if e["reason"] in ("death","crash") else e["reason"]),
+                              last_action=e.get("last_action")))))
 
     def event(self,steps,kind,data):
         with self.db:
@@ -183,6 +188,11 @@ def read_run(path,run_id,limit=500):
                 for x in rows:
                     x["data"]=json.loads(x["data"])
             return rows
+        episodes = tail("episodes")
+        for episode in episodes:
+            episode["diagnostic"] = json.loads(episode.get("diagnostic") or "{}")
+            episode["cause"] = episode["diagnostic"].get("cause", "unknown" if episode["reason"] in ("death","crash") else episode["reason"])
+            episode["last_action"] = episode["diagnostic"].get("last_action")
         # Rolling average of the last 20 observed terminal non-crash lives.
         curve=[dict(x) for x in db.execute("""SELECT steps,mean_seconds FROM (
               SELECT id,steps,AVG(seconds) OVER (ORDER BY id ROWS BETWEEN 19 PRECEDING AND CURRENT ROW) mean_seconds
@@ -192,4 +202,4 @@ def read_run(path,run_id,limit=500):
         reasons=[dict(x) for x in db.execute("SELECT reason,COUNT(*) count FROM episodes WHERE run_id=? GROUP BY reason",(run_id,))]
         first=db.execute("SELECT data FROM samples WHERE run_id=? ORDER BY id LIMIT 1",(run_id,)).fetchone()
         return dict(run=dict(dict(r),metadata=json.loads(r["metadata"])),baseline=json.loads(first[0]) if first else {},samples=tail("samples",True),
-                    episodes=tail("episodes"),events=tail("events",True),survival=curve,reasons=reasons)
+                    episodes=episodes,events=tail("events",True),survival=curve,reasons=reasons)

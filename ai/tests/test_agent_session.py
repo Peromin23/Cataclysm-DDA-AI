@@ -277,6 +277,9 @@ class SessionTests(unittest.TestCase):
         stats = self.s.snapshot()["statistics"]
         self.assertEqual(sum(n for _, n in stats["actions"]), 4)
         self.assertEqual(stats["episodes"][0]["reason"], "crash")
+        self.assertEqual(stats["episodes"][0]["diagnostic"]["exit_code"], 1)
+        self.assertEqual(stats["episodes"][0]["diagnostic"]["exit_hex"], "0x00000001")
+        self.assertTrue(stats["episodes"][0]["last_action"])
         self.assertEqual(stats["episodes"][0]["reward"], -100)
         self.assertEqual(stats["no_time_steps"], 3)
 
@@ -319,6 +322,23 @@ class SessionTests(unittest.TestCase):
                 self.assertEqual(self.s.records[0]["total_reward"], penalty)
                 self.assertEqual(self.s.records[0]["crashes"], 1)
                 self.assertTrue(self.s.ready)
+
+    def test_death_diagnostic_is_preserved(self):
+        from unittest.mock import patch
+        original_info = self.s.manager.info
+        def info(i):
+            data = original_info(i)
+            if i == 0 and data["step_id"]:
+                data.update(reason="death",death_cause="fatal_attack",death_detail="head: zombie")
+            return data
+        self.s.manager.terminal = 0
+        with patch.object(self.s.manager,"info",side_effect=info):
+            self.s.step()
+        episode = self.s.snapshot()["statistics"]["episodes"][0]
+        self.assertEqual(episode["reason"],"death")
+        self.assertEqual(episode["cause"],"fatal_attack")
+        self.assertEqual(episode["diagnostic"]["message"],"head: zombie")
+        self.assertTrue(episode["last_action"])
 
     def test_terminal_and_explicit_reset(self):
         self.s.manager.terminal=0

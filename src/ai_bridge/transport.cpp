@@ -86,6 +86,10 @@ json describe( const result &r ) {
         { "info", { { "game_elapsed_seconds", r.data.elapsed_seconds },
                     { "reward_breakdown", r.data.breakdown }, { "reason", r.data.reason },
                     { "input_source", r.request.step == 0 ? ( r.data.terminated || r.data.truncated ? "none" : "initial" ) : "ai" } } } };
+    if( !r.data.death_cause.empty() ) {
+        header["info"]["death_cause"] = r.data.death_cause;
+        header["info"]["death_detail"] = r.data.death_detail;
+    }
     if( !r.data.timing.empty() ) {
         header["info"]["timing"] = r.data.timing;
     }

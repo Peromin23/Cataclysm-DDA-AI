@@ -119,8 +119,18 @@ class reward_system
         }
         const reward_config &config() const { return config_; }
         bool active() const { return active_; }
+        const std::string &death_cause() const { return death_cause_; }
+        const std::string &death_detail() const { return death_detail_; }
+        void clear_death_cause() { death_cause_.clear(); death_detail_.clear(); }
+        void note_death( const char *cause, std::string detail = {} ) {
+            if( initialized_ && death_cause_.empty() ) {
+                death_cause_ = cause;
+                death_detail_ = std::move( detail );
+            }
+        }
         void new_world() {
             active_ = initialized_ = dead_ = false;
+            clear_death_cause();
             age_ = 0;
             idle_steps_ = 0;
             totals_.clear();
@@ -138,6 +148,7 @@ class reward_system
             active_ = false;
             initialized_ = true;
             dead_ = false;
+            clear_death_cause();
             last_ = now;
             age_ = 0;
             idle_steps_ = 0;
@@ -346,6 +357,7 @@ class reward_system
         std::set<std::string> locations_, recipes_, items_;
         std::set<int> missions_;
         unsigned local_discoveries_ = 0, overmap_discoveries_ = 0, location_discoveries_ = 0;
+        std::string death_cause_, death_detail_;
         reward_config config_;
         reward_result step_;
         std::map<std::string, double> totals_, detail_totals_;

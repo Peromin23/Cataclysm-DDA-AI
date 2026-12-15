@@ -192,6 +192,16 @@ int main() {
     pulp.start( 0, pos );
     pulp.pulp( true, false, 0 );
     eq( pulp.finish( 0, pos, false ).total, 0 );
+    reward_system death_diagnostic;
+    death_diagnostic.begin( 0, pos );
+    death_diagnostic.note_death( "dehydration" );
+    death_diagnostic.note_death( "fatal_damage", "torso" );
+    assert( death_diagnostic.death_cause() == "dehydration" );
+    death_diagnostic.clear_death_cause();
+    death_diagnostic.note_death( "fatal_attack", "head: zombie" );
+    assert( death_diagnostic.death_detail() == "head: zombie" );
+    death_diagnostic.new_world();
+    assert( death_diagnostic.death_cause().empty() );
     reward_config invalid;
     invalid.healing = 1;
     bool rejected = false;

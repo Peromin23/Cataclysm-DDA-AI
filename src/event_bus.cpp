@@ -1,4 +1,10 @@
 #include "event_bus.h"
+#if defined(CDDA_AI_BRIDGE)
+#include "ai_bridge/reward_system.h"
+#include "avatar.h"
+#include "character_id.h"
+#include "game.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -84,6 +90,27 @@ void event_bus::send( const cata::event &e ) const
         debugmsg( "Null event sent to bus.  REJECTED!" );
         return;
     }
+#if defined(CDDA_AI_BRIDGE)
+    // The game emits explicit fatal physiological events before zeroing HP.
+    // Preserve the actual event, rather than guessing from needs percentages.
+    if( cdda_ai::game_rewards.active() ) {
+        const char *cause = nullptr;
+        switch( e.type() ) {
+            case event_type::dies_from_asthma_attack: cause = "asthma"; break;
+            case event_type::dies_from_drug_overdose: cause = "overdose"; break;
+            case event_type::dies_from_bleeding: cause = "bleeding"; break;
+            case event_type::dies_from_hypovolemia: cause = "hypovolemia"; break;
+            case event_type::dies_from_redcells_loss: cause = "redcells_loss"; break;
+            case event_type::dies_of_infection: cause = "infection"; break;
+            case event_type::dies_of_starvation: cause = "starvation"; break;
+            case event_type::dies_of_thirst: cause = "dehydration"; break;
+            default: break;
+        }
+        if( cause && e.get<character_id>( "character" ) == get_avatar().getID() ) {
+            cdda_ai::game_rewards.note_death( cause );
+        }
+    }
+#endif
     for( event_subscriber *s : subscribers ) {
         s->notify( e );
     }

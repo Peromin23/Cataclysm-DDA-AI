@@ -22,10 +22,34 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class InstanceLost(RuntimeError):
-    def __init__(self, index, generation_id, reason, exit_code=None):
+    def __init__(self, index, generation_id, reason, exit_code=None, directory=None):
         super().__init__(f"Instance {index} generation {generation_id}: {reason}")
         self.index, self.generation_id, self.reason = index, generation_id, reason
         self.exit_code = exit_code
+        self.directory = Path(directory) if directory is not None else None
+
+    def diagnostic(self):
+        code = self.exit_code
+        cause = "process_exit" if code is not None else "instance_unavailable"
+        detail = dict(cause=cause, message=self.reason, generation=self.generation_id)
+        if code is not None:
+            detail.update(exit_code=code, exit_hex=f"0x{code & 0xffffffff:08X}")
+            if os.name == "nt":
+                detail["cause"] = {0xC0000005:"access_violation", 0xC00000FD:"stack_overflow",
+                    0xC0000017:"no_memory", 0xC0000409:"fail_fast", 0xC000001D:"illegal_instruction",
+                    0xC0000094:"integer_divide_by_zero", 0xC0000374:"heap_corruption"}.get(code & 0xffffffff, cause)
+            elif code < 0:
+                import signal
+                try:
+                    detail["signal"] = signal.Signals(-code).name
+                    detail["cause"] = "process_signal"
+                except ValueError:
+                    pass
+        if self.directory is not None:
+            # Keep original generation paths even after automatic restart.
+            detail["logs"] = {name: str(self.directory / path) for name, path in
+                (("process", "logs/process.log"), ("debug", "config/debug.log"), ("crash", "config/crash.log"))}
+        return detail
 
 
 def load_config(config, root=ROOT):
@@ -108,6 +132,8 @@ class Slot:
     failure: str = ""
     crash_exit_code: object = None
     crash_generation: str = ""
+    crash_directory: object = None
+    crash_reason: str = ""
     heartbeat_errors: int = 0
     telemetry: dict = field(default_factory=dict)
 
@@ -116,6 +142,7 @@ class ManagedEnv(CDDAEnv):
     def __init__(self, slot, config):
         self.slot_index, self.generation_id = slot.index, slot.generation_id
         self.process = slot.process
+        self.directory = slot.directory
         self.startup_timeout = config["startup_timeout_sec"]
         super().__init__(slot.port, slot.token, timeout_ms=config["socket_timeout_ms"],
                          step_timeout=config["step_timeout_sec"], reset_timeout=self.startup_timeout)
@@ -129,7 +156,7 @@ class ManagedEnv(CDDAEnv):
         code = self.process.poll()
         if code is not None:
             raise InstanceLost(self.slot_index, self.generation_id,
-                               f"process exited: {code} (0x{code & 0xffffffff:08x})", exit_code=code)
+                               f"process exited: {code} (0x{code & 0xffffffff:08x})", exit_code=code, directory=self.directory)
 
     def _drain_heartbeat(self):
         if self._client.outstanding and self._client._request_fields["command"] == "heartbeat":
@@ -482,7 +509,8 @@ class InstanceManager:
 
     def _lost(self, slot):
         return InstanceLost(slot.index, slot.crash_generation or slot.generation_id,
-                            slot.failure or "new initial observation required", slot.crash_exit_code)
+                            slot.crash_reason or slot.failure or "new initial observation required", slot.crash_exit_code,
+                            slot.crash_directory or slot.directory)
 
     def _kill(self, slot):
         p = slot.process
@@ -529,6 +557,8 @@ class InstanceManager:
                     if not slot.recovery_required:
                         slot.crash_exit_code = slot.process.returncode
                         slot.crash_generation = slot.generation_id
+                        slot.crash_directory = slot.directory
+                        slot.crash_reason = f"process exited ({slot.process.returncode})"
                     self._quarantine(slot, f"process exited ({slot.process.returncode})")
             if sample or not slot.telemetry or (slot.process is not None and slot.process.poll() is not None):
                 slot.telemetry = self._monitor.sample(slot)
@@ -614,6 +644,8 @@ class InstanceManager:
             s.recovery_required = False
             s.crash_exit_code = None
             s.crash_generation = ""
+            s.crash_directory = None
+            s.crash_reason = ""
             s.failure = ""
             s.attempts = 0
             return result

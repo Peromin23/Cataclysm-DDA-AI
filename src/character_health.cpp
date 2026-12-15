@@ -527,6 +527,11 @@ void Character::prevent_death()
         }
     }
     cached_dead_state.reset();
+#if defined(CDDA_AI_BRIDGE)
+    if( is_avatar() && !is_dead_state() ) {
+        cdda_ai::game_rewards.clear_death_cause();
+    }
+#endif
 }
 
 int Character::focus_equilibrium_sleepiness_cap( int equilibrium ) const
@@ -2749,6 +2754,12 @@ void Character::apply_damage( Creature *source, bodypart_id hurt, int dam,
         mod_part_hp_cur( part_to_damage, - dam_to_bodypart );
     }
 
+#if defined(CDDA_AI_BRIDGE)
+    if( is_avatar() && cdda_ai::game_rewards.active() && is_dead_state() ) {
+        cdda_ai::game_rewards.note_death( source && source != this ? "fatal_attack" : "fatal_damage",
+            part_to_damage.id().str() + ( source && source != this ? ": " + source->disp_name() : "" ) );
+    }
+#endif
     if( source ) {
         cata::event e = cata::event::make<event_type::character_takes_damage>( getID(), dam_to_bodypart,
                         part_to_damage.id(), pain );

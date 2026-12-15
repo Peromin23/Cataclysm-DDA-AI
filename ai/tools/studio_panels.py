@@ -91,8 +91,10 @@ class StudioPanels:
         self.action_table = self.table(action_panel, "Частота действий",
                                       ("Действие","Количество","Доля %"), (120,90,75))
         self.episode_table = self.table(episode_panel, "Последние завершённые эпизоды",
-                                       ("Игра","Эпизод","Шаги","Секунды","Награда","Причина"),
-                                       (45,60,65,85,85,120))
+                                       ("Игра","Эпизод","Шаги","Секунды","Награда","Итог","Причина"),
+                                       (40,55,60,65,70,75,180))
+        self.episode_table.bind("<Double-1>", self.show_episode_diagnostic)
+        ttk.Label(stats, text="Двойной щелчок по эпизоду — подробности завершения и пути к логам.").pack(anchor="w")
         ttk.Button(stats, text="Экспорт статистики (JSON)", command=self.export).pack(anchor="w")
         self.memory_tab=ttk.Frame(tabs,padding=10)
         tabs.add(self.memory_tab,text="Память")
@@ -427,13 +429,41 @@ class StudioPanels:
                                     ((2,"#365eab"),(3,"#b57624")))):
             self.draw_chart(self.charts[i], [([p[k] for p in self.points], color) for k,color in series])
 
+    @staticmethod
+    def episode_cause(e):
+        reason = e.get("reason", "")
+        d = e.get("diagnostic", {})
+        cause = e.get("cause") or d.get("cause") or ("unknown" if reason in ("death","crash") else reason)
+        names = {"unknown":"Не установлена", "asthma":"Астма", "overdose":"Передозировка",
+                 "bleeding":"Кровотечение", "hypovolemia":"Гиповолемия", "redcells_loss":"Потеря эритроцитов",
+                 "infection":"Инфекция", "starvation":"Голод", "dehydration":"Обезвоживание",
+                 "fatal_attack":"Смертельная атака", "fatal_damage":"Смертельный урон",
+                 "process_exit":"Завершение процесса", "process_signal":"Сигнал ОС",
+                 "access_violation":"Нарушение доступа к памяти", "stack_overflow":"Переполнение стека",
+                 "no_memory":"Недостаточно памяти", "fail_fast":"Аварийное завершение",
+                 "illegal_instruction":"Недопустимая инструкция", "integer_divide_by_zero":"Деление на ноль",
+                 "heap_corruption":"Повреждение кучи", "reset":"Сброс", "manual_override":"Ручное вмешательство"}
+        label = names.get(cause, cause)
+        extra = d.get("exit_hex") or d.get("signal") or d.get("message") or ""
+        return label + (" — " + str(extra)[:150] if extra else "")
+
+    def show_episode_diagnostic(self, event):
+        iid = self.episode_table.identify_row(event.y)
+        if not iid or self.latest is None:
+            return
+        for episode in reversed(self.latest.get("episodes", [])):
+            if iid == f"{episode['slot']}:{episode['generation']}:{episode['episode']}":
+                messagebox.showinfo("Причина завершения эпизода", self.episode_cause(episode) + "\\n\\n" +
+                    json.dumps(episode, ensure_ascii=False, indent=2), parent=self.episode_table)
+                break
+
     def render_tables(self):
         if self.latest is None:
             return
         st = self.latest
         update_rows(self.action_table,[(name,(name,n,f"{100*n/max(1,st['total_steps']):.1f}"),()) for name,n in st["actions"]])
         update_rows(self.episode_table,[(f"{e['slot']}:{e['generation']}:{e['episode']}",(e["slot"],e["episode"],e["steps"],
-                                      f"{e['seconds']:.1f}",f"{e['reward']:+.3f}",e["reason"]),()) for e in reversed(st["episodes"][-200:])])
+                                      f"{e['seconds']:.1f}",f"{e['reward']:+.3f}",e["reason"],self.episode_cause(e)),()) for e in reversed(st["episodes"][-200:])])
 
     def on_tab(self, _event):
         if self.tabs.select()==str(self.monitor_tab):

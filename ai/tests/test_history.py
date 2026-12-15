@@ -54,7 +54,8 @@ class HistoryTests(unittest.TestCase):
             key=h.id
             h.sample(100,{"training":{"updates":5}})
             for i,(seconds,reason,term,trunc) in enumerate(((12,"death",True,False),(24,"death",True,False),(100,"crash",True,False),(500,"manual_override",False,True)),1):
-                h.episode(100+i,dict(slot=1,generation="g",episode=i,steps=1,seconds=seconds,reward=-1,reason=reason),term,trunc)
+                h.episode(100+i,dict(slot=1,generation="g",episode=i,steps=1,seconds=seconds,reward=-1,reason=reason,
+                    cause="dehydration" if reason=="death" else reason, diagnostic={"message":"test"}, last_action="."),term,trunc)
             h.event(104,"ppo",{"updates":6})
             h.event(104,"rollback",{"update":5})
             h.sample(104,{"training":{"updates":5}})
@@ -76,6 +77,9 @@ class HistoryTests(unittest.TestCase):
             self.assertEqual([x["kind"] for x in result["events"]],["ppo","rollback"])
             self.assertEqual(result["samples"][-1]["steps"],104)
             self.assertEqual(len(read_run(p,key,limit=1)["episodes"]),1)
+            self.assertEqual(result["episodes"][0]["cause"],"dehydration")
+            self.assertEqual(result["episodes"][0]["diagnostic"]["message"],"test")
+            self.assertEqual(result["episodes"][0]["last_action"],".")
 
 if __name__=="__main__":
     unittest.main()

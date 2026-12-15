@@ -50,6 +50,7 @@ struct observation {
     bool terminated = false;
     bool truncated = false;
     std::string reason;
+    std::string death_cause, death_detail;
     std::string capture_profile_id;
     std::optional<std::uint32_t> seed;
     std::shared_ptr<const highlight_frame> highlight;

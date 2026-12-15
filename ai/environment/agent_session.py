@@ -898,12 +898,18 @@ class AgentSession:
                     self.manager.set_highlights(False)
         if terminated or truncated:
             record["episodes"] += 1
+            reason = info.get("reason") or ("terminated" if terminated else "truncated")
+            diagnostic = dict(info.get("crash_diagnostic", {})) if reason == "crash" else {}
+            if reason == "death":
+                diagnostic = dict(cause=info.get("death_cause") or "unknown",
+                                  message=info.get("death_detail") or "")
             self.episode_history.append(dict(slot=i+1, episode=info["episode_id"],
                 generation=info["generation_id"], steps=record["episode_steps"],
                 seconds=record["episode_game_seconds"], reward=record["episode_reward"],
-                reason=info.get("reason") or ("terminated" if terminated else "truncated")))
+                reason=reason, cause=diagnostic.get("cause") or reason, diagnostic=diagnostic,
+                last_action=self.actions[int(action)]["name"]))
             self._history_call("episode",self.total_steps,self.episode_history[-1],bool(terminated),bool(truncated))
-            self._event(f"#{i+1}: эпизод завершён ({info.get('reason') or 'terminal'}), "
+            self._event(f"#{i+1}: эпизод завершён ({reason}: {diagnostic.get('cause', reason)}), "
                         f"награда {record['episode_reward']:+.3f}")
             return True
         return False
@@ -915,6 +921,7 @@ class AgentSession:
         obs = np.concatenate((old[1:], old[-1:]), axis=0)
         info = dict(self.infos[i], step_id=self.infos[i]["step_id"] + 1,
                     input_source="ai", reason="crash", crash_exit_code=exc.exit_code,
+                    crash_diagnostic=exc.diagnostic(),
                     game_elapsed_seconds=0.0, synthetic_terminal=True,
                     reward_details={"event.crash": self.crash_penalty}, reward_events=[], omitted_reward_events=0,
                     reward_breakdown=dict(state=0.0, change=0.0, event=self.crash_penalty, survival=0.0))
@@ -1077,6 +1084,10 @@ class AgentSession:
                 self.trainer.discard()
             for i, exc in failures.items():
                 self.faults[i] = str(exc)
+                diagnostic = exc.diagnostic() if isinstance(exc, InstanceLost) else dict(
+                    cause="timeout" if isinstance(exc, TimeoutError) else "environment_error",
+                    message=str(exc)[:1000], error_type=type(exc).__name__)
+                self._history_call("event", self.total_steps, "instance_fault", dict(slot=i+1, **diagnostic))
                 self._event(f"#{i+1}: {type(exc).__name__}: {exc}")
             raise VectorError(self.last_transitions, failures)
         if self.trainer is not None and self.trainer.due:

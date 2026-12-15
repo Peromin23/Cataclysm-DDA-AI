@@ -164,6 +164,7 @@ class input_session
                 obs.terminated = died;
                 obs.truncated = !died;
                 obs.reason = died ? "death" : "world_exit";
+                if( died ) { assign_death( obs ); }
                 if( state ) {
                     assign_reward( obs, game_rewards.finish( now, *state, died ) );
                 }
@@ -177,6 +178,7 @@ class input_session
                 obs.terminated = died;
                 obs.truncated = !died;
                 obs.reason = died ? "death" : b.reset_requested() ? "reset" : "world_exit";
+                if( died ) { assign_death( obs ); }
                 if( state ) {
                     assign_initial( obs, *state );
                 }
@@ -185,6 +187,10 @@ class input_session
             end_world( b );
         }
     private:
+        static void assign_death( observation &obs ) {
+            obs.death_cause = game_rewards.death_cause().empty() ? "unknown" : game_rewards.death_cause();
+            obs.death_detail = game_rewards.death_detail();
+        }
         void assign_timing( observation &obs ) const {
             if( timing_ ) {
                 obs.timing["engine_ms"] = std::chrono::duration<double, std::milli>(
