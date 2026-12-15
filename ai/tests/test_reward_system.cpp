@@ -173,6 +173,25 @@ int main() {
     dynamic.start( 0, pos );
     dynamic.discover( { 199, 0, 0 }, 0 );
     eq( dynamic.finish( 0, pos, false ).total, 0 );
+    // Only completed pulping of a previously revivable corpse counts.
+    reward_system pulp;
+    reward_config pulp_config;
+    pulp_config.pulp_corpse = .5;
+    pulp.configure( pulp_config );
+    pulp.begin( 0, pos );
+    pulp.pulp( true, false, 0 ); // outside an agent action
+    pulp.start( 0, pos );
+    pulp.pulp( true, true, 0 ); // incomplete
+    pulp.pulp( false, false, 0 ); // already inert
+    pulp.pulp( true, false, 0 ); // completed
+    a = pulp.finish( 0, pos, false );
+    eq( a.total, .5 );
+    eq( a.details.at( "activity.pulp_corpse" ), .5 );
+    assert( a.events.size() == 1 );
+    pulp.configure( reward_config{} );
+    pulp.start( 0, pos );
+    pulp.pulp( true, false, 0 );
+    eq( pulp.finish( 0, pos, false ).total, 0 );
     reward_config invalid;
     invalid.healing = 1;
     bool rejected = false;

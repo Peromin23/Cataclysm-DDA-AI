@@ -31,7 +31,7 @@ struct reward_config {
     double damage = -.5, healing = .1, death = -100, practical = 2, theoretical = 1, blocked = -.1;
     std::uint64_t idle_grace_steps = 100;
     double idle_penalty = -.001;
-    double kill_hostile = 0, kill_neutral = 0, kill_friendly = 0;
+    double kill_hostile = 0, kill_neutral = 0, kill_friendly = 0, pulp_corpse = 0;
     double visit_new_tile = 0, discover_new_tile = 0, discover_overmap_tile = 0;
     double discover_location = 0, craft_new_recipe = 0, acquire_useful_item = 0, complete_mission = 0;
     bool kill_enabled() const { return kill_hostile != 0 || kill_neutral != 0 || kill_friendly != 0; }
@@ -60,7 +60,7 @@ struct reward_config {
                 }
             }
         }
-        for( double x : { kill_hostile, kill_neutral, kill_friendly, visit_new_tile,
+        for( double x : { kill_hostile, kill_neutral, kill_friendly, pulp_corpse, visit_new_tile,
                          discover_new_tile, discover_overmap_tile, discover_location,
                          craft_new_recipe, acquire_useful_item, complete_mission } ) {
             if( !std::isfinite( x ) || std::abs( x ) > 10000 ) {
@@ -240,6 +240,12 @@ class reward_system
                 event( "event", "activity.kill_neutral", 1, config_.kill_neutral, now );
             } else if( attitude == 2 && config_.kill_friendly != 0 ) {
                 event( "event", "activity.kill_friendly", 1, config_.kill_friendly, now );
+            }
+        }
+        // Reward only a transition from revivable to permanently pulped.
+        void pulp( bool was_revivable, bool is_revivable, double now ) {
+            if( active_ && config_.pulp_corpse != 0 && was_revivable && !is_revivable ) {
+                event( "event", "activity.pulp_corpse", 1, config_.pulp_corpse, now );
             }
         }
         void discover( const reward_tile &tile, double now ) {

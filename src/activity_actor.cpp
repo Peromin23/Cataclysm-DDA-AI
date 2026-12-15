@@ -1,4 +1,7 @@
 #include "activity_actor.h"
+#if defined(CDDA_AI_BRIDGE)
+#include "ai_bridge/reward_system.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -13734,11 +13737,20 @@ bool pulp_activity_actor::punch_corpse_once( item &corpse, Character &you,
     const float corpse_damage = 4000.0 / pd.time_to_pulp + float_corpse_damage_accum;
     float_corpse_damage_accum = corpse_damage - static_cast<int>( corpse_damage ) ;
 
+#if defined(CDDA_AI_BRIDGE)
+    const bool reward_pulp = you.is_avatar() && cdda_ai::game_rewards.active() &&
+                             cdda_ai::game_rewards.config().pulp_corpse != 0 && corpse.can_revive();
+#endif
     // Increase damage as we keep smashing ensuring we eventually smash the target.
     corpse.mod_damage( static_cast<int>( corpse_damage ) );
     if( corpse.damage() == corpse.max_damage() ) {
         ++num_corpses;
         corpse.set_flag( flag_PULPED );
+#if defined(CDDA_AI_BRIDGE)
+        if( reward_pulp ) {
+            cdda_ai::game_rewards.pulp( true, corpse.can_revive(), to_turn<double>( calendar::turn ) );
+        }
+#endif
     }
 
     // Magic number to adjust splatter density to subjective balance.

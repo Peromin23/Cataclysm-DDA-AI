@@ -41,6 +41,7 @@ inline reward_config read_reward_config( const std::filesystem::path &path ) {
         c.kill_hostile = j.value( "kill_hostile", c.kill_hostile );
         c.kill_neutral = j.value( "kill_neutral", c.kill_neutral );
         c.kill_friendly = j.value( "kill_friendly", c.kill_friendly );
+        c.pulp_corpse = j.value( "pulp_corpse", c.pulp_corpse );
         c.visit_new_tile = j.value( "visit_new_tile", c.visit_new_tile );
         c.discover_new_tile = j.value( "discover_new_tile", c.discover_new_tile );
         c.discover_overmap_tile = j.value( "discover_overmap_tile", c.discover_overmap_tile );

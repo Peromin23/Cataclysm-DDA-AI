@@ -99,6 +99,7 @@
     "kill_hostile": 0,
     "kill_neutral": 0,
     "kill_friendly": 0,
+    "pulp_corpse": 0,
     "visit_new_tile": 0,
     "discover_new_tile": 0,
     "discover_overmap_tile": 0,

@@ -47,11 +47,12 @@ class StudioPanels:
                   "death":"Смерть", "crash":"Вылет", "practical":"Практический навык",
                   "theoretical":"Теоретический навык", "blocked":"Запрещённое действие",
                   "idle_grace_steps":"Порог бездействия", "idle_penalty":"Штраф бездействия"}
-        self.activity_defaults = {"kill_hostile":2,"kill_neutral":0.1,"kill_friendly":-10,"visit_new_tile":0.005,"discover_new_tile":0.001,"discover_overmap_tile":0.1,"discover_location":0.5,"craft_new_recipe":0.3,"acquire_useful_item":0.05,"complete_mission":5}
+        self.activity_defaults = {"kill_hostile":2,"kill_neutral":0.1,"kill_friendly":-10,"pulp_corpse":0.5,"visit_new_tile":0.005,"discover_new_tile":0.001,"discover_overmap_tile":0.1,"discover_location":0.5,"craft_new_recipe":0.3,"acquire_useful_item":0.05,"complete_mission":5}
         activity_labels = {
             "kill_hostile": "Убийство враждебного существа",
             "kill_neutral": "Убийство нейтрального существа",
             "kill_friendly": "Убийство дружественного существа",
+            "pulp_corpse": "Обезвреживание оживающего трупа",
             "visit_new_tile": "Первое посещение клетки",
             "discover_new_tile": "Открытие новой клетки",
             "discover_overmap_tile": "Открытие клетки глобальной карты",

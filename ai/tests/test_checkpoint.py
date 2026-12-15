@@ -16,7 +16,7 @@ from environment.ppo import PPOConfig, PPOTrainer
 class RewardCompatibilityTests(unittest.TestCase):
     def test_zero_activity_rewards_preserve_old_checkpoint_compatibility(self):
         old = {"rewards": {"death": -100, "idle_penalty": -.001}}
-        zero = {"rewards": dict(old["rewards"], kill_hostile=0, discover_new_tile=0.0)}
+        zero = {"rewards": dict(old["rewards"], kill_hostile=0, discover_new_tile=0.0, pulp_corpse=0)}
         active = {"rewards": dict(zero["rewards"], kill_hostile=2)}
         self.assertEqual(compatibility(old), compatibility(zero))
         self.assertNotEqual(compatibility(old), compatibility(active))
