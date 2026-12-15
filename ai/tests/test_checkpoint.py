@@ -9,8 +9,18 @@ import unittest
 
 import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from environment.checkpoint import CheckpointManager, architecture, atomic_torch_save
+from environment.checkpoint import CheckpointManager, architecture, atomic_torch_save, compatibility
 from environment.ppo import PPOConfig, PPOTrainer
+
+
+class RewardCompatibilityTests(unittest.TestCase):
+    def test_zero_activity_rewards_preserve_old_checkpoint_compatibility(self):
+        old = {"rewards": {"death": -100, "idle_penalty": -.001}}
+        zero = {"rewards": dict(old["rewards"], kill_hostile=0, discover_new_tile=0.0)}
+        active = {"rewards": dict(zero["rewards"], kill_hostile=2)}
+        self.assertEqual(compatibility(old), compatibility(zero))
+        self.assertNotEqual(compatibility(old), compatibility(active))
+        self.assertIn("kill_hostile", zero["rewards"])
 
 
 @unittest.skipUnless(importlib.util.find_spec("torch"),"optional torch")
