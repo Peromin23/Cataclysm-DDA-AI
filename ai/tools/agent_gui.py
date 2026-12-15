@@ -241,6 +241,7 @@ def main():
     train_progress = ttk.Progressbar(train_tab,mode="determinate",length=500)
     train_progress.grid(row=9,column=0,columnspan=4,sticky="ew",pady=8)
     resume_path = tk.StringVar()
+    allow_reward_mismatch = tk.BooleanVar(value=False)
     checkpoint_dir = tk.StringVar(value=str(Path(os.environ.get("CDDA_AI_DATA_DIR", str(ROOT))) / "checkpoints"))
     checkpoint_interval = tk.StringVar(value="1")
     checkpoint_keep = tk.StringVar(value="5")
@@ -290,6 +291,14 @@ def main():
     export_button.grid(row=16,column=0,columnspan=2,sticky="w")
     ttk.Label(train_tab,text="Resume: Adam и счётчики сохраняются. Поле весов: новая сессия. bc_coef > 0: выберите демонстрации на вкладке «Демонстрации».",
               wraplength=950).grid(row=17,column=0,columnspan=4,sticky="w",pady=4)
+    reward_override_widget = ttk.Checkbutton(train_tab,
+        text="Разрешить изменённые награды при Resume (на свой риск)",
+        variable=allow_reward_mismatch)
+    reward_override_widget.grid(row=18,column=0,columnspan=4,sticky="w",padx=8,pady=6)
+    settings_widgets.append((reward_override_widget,"normal"))
+    ttk.Label(train_tab,text="Сохраняет Adam и счётчики; прежние награды несопоставимы. "
+              "Архитектура, действия и формат checkpoint проверяются всегда.",wraplength=950).grid(
+                  row=19,column=0,columnspan=4,sticky="w",padx=8)
     auto_tab_page,auto_tab=scroll_form(tabs)
     tabs.add(auto_tab_page,text="Автономная работа")
     auto_defaults=asdict(AutonomyConfig())
@@ -480,11 +489,20 @@ def main():
             if policy.get() == "training":
                 train_opts = {k:type(v)(ppo_vars[k].get()) for k,v in defaults.items()}
                 PPOConfig(**train_opts)
+            reward_override = bool(resume and allow_reward_mismatch.get())
+            if reward_override and not messagebox.askyesno("Resume на свой риск",
+                    "Разрешить продолжение обучения при изменении наград?\n\n"
+                    "Веса, Adam и счётчики будут сохранены. Критик и оптимизатор могут "
+                    "потребовать адаптации; старые и новые награды несопоставимы. "
+                    "Проверки архитектуры, формата и целостности останутся включены.",
+                    parent=root, default="no"):
+                status.set("Запуск отменён")
+                return
             start_options = dict(
                 policy=policy.get(), device=device.get(),
                 checkpoint=None if policy.get()=="manual" else checkpoint, seed=action_seed,
                 inference_options=opts, training_options=train_opts,
-                resume=resume or None,
+                resume=resume or None, allow_reward_mismatch=reward_override,
                 checkpoint_directory=checkpoint_dir.get().strip() or None,
                 checkpoint_interval=int(checkpoint_interval.get()), checkpoint_keep=int(checkpoint_keep.get()),
                 autonomy_options={k:type(v)(auto_vars[k].get()) for k,v in auto_defaults.items()},
@@ -496,7 +514,8 @@ def main():
                 index=selected(), history=9 if policy.get()=="manual" else history.get(),
                 include_frame=(preview_enabled.get() and tabs.select()==str(instances)) or policy.get()=="manual",
                 include_memory=tabs.select()==str(panels.memory_tab))
-            submit("start", start_with_snapshot, session, cfg, start_options, snapshot_options)
+            if submit("start", start_with_snapshot, session, cfg, start_options, snapshot_options):
+                allow_reward_mismatch.set(False)  # Consent is never persisted or reused.
         except Exception as exc:
             report_error("Запуск", exc, modal=True)
 

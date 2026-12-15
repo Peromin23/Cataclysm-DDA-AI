@@ -104,7 +104,7 @@ class AgentSession:
               resume=None, checkpoint_directory=None, checkpoint_interval=1, checkpoint_keep=5,
               autonomy_options=None, replay_options=None, evaluation_options=None,
               deterministic_actions=False, history_path=None, demonstration_paths=None,
-              progress=None, stop_event=None):
+              progress=None, stop_event=None, allow_reward_mismatch=False):
         if self.manager is not None:
             raise RuntimeError("Session already started")
         if policy not in ("model", "random", "training", "manual"):
@@ -254,8 +254,14 @@ class AgentSession:
                 self.checkpoints = CheckpointManager(run_dir, metadata, checkpoint_keep)
                 self.checkpoints.initialized_from=self.initialized_from
                 if resume:
-                    statistics = self.checkpoints.restore(resume, self.trainer, self.rng, portable=True)
+                    statistics = self.checkpoints.restore(resume, self.trainer, self.rng, portable=True,
+                                                          allow_reward_mismatch=allow_reward_mismatch)
                     self._restore_statistics(statistics)
+                    if self.checkpoints.resume_rewards_changed:
+                        # Old best rewards cannot rank policies under the new objective.
+                        self.best_eval = None
+                        self._event("ВНИМАНИЕ: Resume с изменёнными наградами; Adam и счётчики сохранены. "
+                                    "Исторические награды несопоставимы; лучший evaluation сброшен.")
                     self._event("Resume: устройство/точность/слоты и PPO могут отличаться; новый rollout")
                     self._event(f"Checkpoint восстановлен: PPO #{self.trainer.updates}")
             if self.trainer is not None:
@@ -285,6 +291,7 @@ class AgentSession:
                                   capture_profiles=sorted(set(x["capture_profile_id"] for x in self.infos)),
                                   environment={k:cfg.get(k) for k in ("frame_source","seed_mode","seed","offscreen","fixed_layout","character_config","keep_worlds")},
                                   resume=str(resume) if resume else None,weights=str(checkpoint) if checkpoint else None,
+                                  resume_rewards_changed=bool(self.checkpoints and self.checkpoints.resume_rewards_changed),
                                   action_input=self.model_card_metadata["action_input"],
                                   expert_dataset=self.checkpoints.metadata.get("expert_dataset",[]) if self.checkpoints else [])
                     self.history.open(history_path,policy,metadata,self.total_steps)

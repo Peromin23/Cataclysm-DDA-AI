@@ -127,6 +127,7 @@ class CheckpointManager:
         self.keep = keep
         self.last_path = None
         self.initialized_from=None
+        self.resume_rewards_changed = False
 
     @staticmethod
     def read(path, torch):
@@ -168,22 +169,25 @@ class CheckpointManager:
                     stale.unlink()
         return str(path)
 
-    def restore(self, path, trainer, session_rng, *, portable=False):
+    def restore(self, path, trainer, session_rng, *, portable=False, allow_reward_mismatch=False):
         if trainer.buffer.rows:
             raise RuntimeError("Restore requires an empty rollout")
         torch = trainer.torch
         data = self.read(path, torch)
         saved_meta = compatibility(data["metadata"], portable)
         current_meta = compatibility(self.metadata, portable)
-        if saved_meta != current_meta:
-            changed = sorted(k for k in saved_meta.keys() | current_meta.keys()
-                             if k not in saved_meta or k not in current_meta or saved_meta[k] != current_meta[k])
+        changed = sorted(k for k in saved_meta.keys() | current_meta.keys()
+                         if k not in saved_meta or k not in current_meta or saved_meta[k] != current_meta[k])
+        # Only the reward configuration is overridable, and only on explicit resume.
+        reward_override = (allow_reward_mismatch is True and changed == ["rewards"]
+                           and "rewards" in saved_meta and "rewards" in current_meta)
+        if changed and not reward_override:
             message = "Checkpoint metadata mismatch: " + ", ".join(changed)
-            if "rewards" in changed:
-                message += (". Изменены награды. Для продолжения с новым набором наград "
-                            "выберите этот файл в «Запуск → Веса / checkpoint», "
-                            "очистите «Возобновить checkpoint» и запустите training. "
-                            "Веса сохранятся, оптимизатор и статистика начнутся заново.")
+            if changed == ["rewards"]:
+                message += (". Изменены награды. Для сохранения Adam и счётчиков включите "
+                            "«Разрешить изменённые награды при Resume (на свой риск)» "
+                            "на вкладке «Обучение PPO». Для нового оптимизатора используйте "
+                            "«Запуск → Веса / checkpoint».")
             raise ValueError(message)
         if not portable and data["ppo_config"] != asdict(trainer.config):
             raise ValueError("Checkpoint PPO settings mismatch")
@@ -220,4 +224,5 @@ class CheckpointManager:
             # There is no CUDA RNG history in a CPU checkpoint; seed a new stream.
             torch.cuda.manual_seed_all(torch.initial_seed())
         self.last_path = str(Path(path).resolve())
+        self.resume_rewards_changed = reward_override
         return data["statistics"]

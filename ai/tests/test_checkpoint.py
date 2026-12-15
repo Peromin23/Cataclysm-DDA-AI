@@ -55,6 +55,42 @@ class CheckpointTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 CheckpointManager(tmp,{"manifest":"different"}).restore(saved,b,other)
 
+    def test_resume_changed_rewards_requires_explicit_consent(self):
+        import torch
+        def trainer():
+            model=torch.nn.Linear(2,1)
+            adapter=SimpleNamespace(torch=torch,model=model,device=torch.device("cpu"),
+                                    precision="fp32",clear_cache=lambda:None)
+            return PPOTrainer(adapter,PPOConfig(),1)
+        with tempfile.TemporaryDirectory() as tmp:
+            old=trainer()
+            old.model(torch.ones(1,2)).sum().backward()
+            old.optimizer.step()
+            old.updates=3
+            old.trained_steps=768
+            rng=np.random.default_rng(42)
+            meta=dict(manifest_hash="test",rewards={"death":-100,"idle_penalty":-.001})
+            path=CheckpointManager(tmp,meta).save(old,rng,{"total_steps":800})
+            target=dict(meta,rewards={"death":-100,"idle_penalty":-.01})
+            cm=CheckpointManager(Path(tmp)/"new",target)
+            new=trainer()
+            with self.assertRaisesRegex(ValueError,"rewards"):
+                cm.restore(path,new,rng,portable=True)
+            stats=cm.restore(path,new,rng,portable=True,allow_reward_mismatch=True)
+            self.assertTrue(cm.resume_rewards_changed)
+            self.assertEqual(stats,{"total_steps":800})
+            self.assertEqual((new.updates,new.trained_steps),(3,768))
+            for x,y in zip(old.model.parameters(),new.model.parameters()):
+                torch.testing.assert_close(x,y)
+                torch.testing.assert_close(old.optimizer.state[x]["exp_avg"],new.optimizer.state[y]["exp_avg"])
+            with self.assertRaisesRegex(ValueError,"manifest_hash"):
+                CheckpointManager(tmp,dict(target,manifest_hash="changed")).restore(
+                    path,new,rng,portable=True,allow_reward_mismatch=True)
+            next_path=cm.save(new,rng,stats)
+            cm.restore(next_path,trainer(),rng,portable=True)
+            self.assertFalse(cm.resume_rewards_changed)
+            self.assertEqual(cm.read(next_path,torch)["metadata"]["rewards"],target["rewards"])
+
     def test_portable_and_export(self):
         import torch
         def trainer(config,slots):
