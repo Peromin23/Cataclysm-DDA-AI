@@ -105,17 +105,21 @@ def main():
         hidden.set(data.get("offscreen", True))
         keep.set(data.get("keep_worlds", True))
 
-    def browse(var, types, on_select=None):
-        value = filedialog.askopenfilename(filetypes=types)
+    def browse(var, types, on_select=None, initialdir=None):
+        options = dict(parent=root, filetypes=types)
+        if initialdir and Path(initialdir).is_dir():
+            options["initialdir"] = str(Path(initialdir))
+        value = filedialog.askopenfilename(**options)
         if value:
             try:
+                value = str(Path(value))  # Tk returns forward slashes even on Windows.
                 if on_select:
                     on_select(value)
                 var.set(value)
                 if var is config:
                     panels.reload_rewards()
             except Exception as exc:
-                messagebox.showerror("Конфигурация", str(exc))
+                report_error("Выбор файла", exc, modal=True)
 
     tabs=GroupedNotebook(root)
     instances=ttk.Frame(tabs)
@@ -249,14 +253,16 @@ def main():
         w.grid(row=row,column=1,columnspan=2,sticky="w")
         settings_widgets.append((w,"normal"))
     def choose_resume():
-        browse(resume_path,[("Checkpoint","*.pt *.pth"),("Все файлы","*")])
+        current = resume_path.get().strip()
+        directory = Path(current).parent if current else Path(checkpoint_dir.get().strip())
+        browse(resume_path,[("Checkpoint","*.pt *.pth"),("Все файлы","*")],initialdir=directory)
     w=ttk.Button(train_tab,text="…",command=choose_resume)
     w.grid(row=10,column=3,sticky="w")
     settings_widgets.append((w,"normal"))
     def choose_checkpoint_dir():
-        path=filedialog.askdirectory()
+        path=filedialog.askdirectory(parent=root)
         if path:
-            checkpoint_dir.set(path)
+            checkpoint_dir.set(str(Path(path)))
     w=ttk.Button(train_tab,text="…",command=choose_checkpoint_dir)
     w.grid(row=11,column=3,sticky="w")
     settings_widgets.append((w,"normal"))
@@ -448,12 +454,23 @@ def main():
             cfg=load_config(cfg)
             if policy.get()=="training" and resume_path.get().strip() and weights.get().strip():
                 raise ValueError("Выберите либо начальные веса, либо PPO checkpoint в разделе «Обучение».")
-            if policy.get()=="training" and resume_path.get().strip():
-                Path(resume_path.get()).expanduser().resolve(strict=True)
-            persist_settings()
+            def checked_file(value, label):
+                try:
+                    p = Path(value).expanduser().resolve(strict=True)
+                    if not p.is_file():
+                        raise ValueError("Указан не файл")
+                    return str(p)
+                except (OSError, ValueError, RuntimeError) as exc:
+                    raise ValueError(f"{label}: {value}\n{exc}") from exc
+            resume = resume_path.get().strip() if policy.get()=="training" else ""
+            if resume:
+                resume = checked_file(resume, "Возобновить checkpoint")
+                resume_path.set(resume)
             checkpoint = None if policy.get()=="manual" else weights.get().strip() or None
             if checkpoint:
-                checkpoint = str(Path(checkpoint).resolve(strict=True))
+                checkpoint = checked_file(checkpoint, "Веса / checkpoint")
+                weights.set(checkpoint)
+            persist_settings()
             action_seed = int(seed.get())
             status.set("Загрузка модели, запуск процессов, генерация миров…")
             opts = dict(cache=model_vars["cache"].get(),deduplicate=model_vars["deduplicate"].get(),
@@ -467,7 +484,7 @@ def main():
                 policy=policy.get(), device=device.get(),
                 checkpoint=None if policy.get()=="manual" else checkpoint, seed=action_seed,
                 inference_options=opts, training_options=train_opts,
-                resume=(resume_path.get().strip() or None) if policy.get()=="training" else None,
+                resume=resume or None,
                 checkpoint_directory=checkpoint_dir.get().strip() or None,
                 checkpoint_interval=int(checkpoint_interval.get()), checkpoint_keep=int(checkpoint_keep.get()),
                 autonomy_options={k:type(v)(auto_vars[k].get()) for k,v in auto_defaults.items()},
@@ -481,7 +498,7 @@ def main():
                 include_memory=tabs.select()==str(panels.memory_tab))
             submit("start", start_with_snapshot, session, cfg, start_options, snapshot_options)
         except Exception as exc:
-            status.set(str(exc))
+            report_error("Запуск", exc, modal=True)
 
     def manual_action(action):
         nonlocal manual_wait_frame
@@ -1018,7 +1035,7 @@ def main():
             except Exception as exc:
                 controller.pause()
                 activity=None
-                report_error(controller.kind,exc)
+                report_error("Запуск" if controller.kind=="start" else controller.kind, exc, modal=controller.kind=="start" and not controller.closing)
                 if controller.kind in ("live_settings", "cancel_settings"):
                     hot_status.set(str(exc))
                 if controller.kind=="bc":
@@ -1092,7 +1109,7 @@ def main():
         refresh_buttons()
 
     root.protocol("WM_DELETE_WINDOW",shutdown)
-    def report_error(where,exc):
+    def report_error(where,exc, *, modal=False):
         # Persistent short error summary, bounded; never collect protocol tokens or environment dumps.
         text=f'{where}: {type(exc).__name__}: {exc}'
         status.set(text)
@@ -1105,6 +1122,8 @@ def main():
                 stream.write(time.strftime('%Y-%m-%d %H:%M:%S')+' '+text[:4000]+'\n')
         except OSError:
             pass
+        if modal and not controller.closing:
+            messagebox.showerror("CDDA AI Studio — ошибка", text[:4000], parent=root)
     root.report_callback_exception=lambda t,v,tb:report_error('GUI',v)
     tabs.initialize(nav)
     try:
