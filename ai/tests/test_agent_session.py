@@ -280,6 +280,31 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(stats["episodes"][0]["reward"], -100)
         self.assertEqual(stats["no_time_steps"], 3)
 
+    def test_activity_statistics_ignore_synthetic_crash_and_count_capped_events(self):
+        from unittest.mock import patch
+        original_info = self.s.manager.info
+        key = "activity.discover_new_tile"
+        self.s.demo_settings["rewards"] = {"discover_new_tile": .001}
+
+        def activity_info(i):
+            info = original_info(i)
+            if info["step_id"]:
+                info["reward_details"] = {key: .3}
+                info["reward_events"] = [{"type": key, "amount": 1, "reward": .001}]
+                info["omitted_reward_events"] = 299
+            return info
+
+        with patch.object(self.s.manager, "info", side_effect=activity_info):
+            self.s.step()
+            self.assertEqual(self.s.activity_events[key], 600)
+            self.s.manager.fail = 0
+            self.s.manager.crash = True
+            rows = self.s.step()
+        self.assertEqual(self.s.activity_events[key], 900)
+        self.assertAlmostEqual(self.s.activity_totals[key], .9)
+        self.assertEqual(rows[0][4]["reward_details"], {"event.crash": -100})
+        self.assertEqual(rows[0][4]["reward_events"], [])
+
     def test_crash_penalty_independent_of_death(self):
         for penalty in (0, -1000):
             with self.subTest(penalty=penalty), tempfile.TemporaryDirectory() as d:
