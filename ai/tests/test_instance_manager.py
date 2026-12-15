@@ -103,6 +103,16 @@ class ManagerTests(unittest.TestCase):
         return InstanceManager({**self.config, **overrides}, root=self.root,
                                popen=self.popen, port_check=lambda port: None, env_factory=FakeEnv)
 
+    def test_manual_preview_resolution_is_isolated(self):
+        with self.manager(instance_count=1,offscreen=False,manual_preview_height=1080):
+            self.assertEqual(self.calls[-1][1]["env"]["CDDA_AI_MANUAL_PREVIEW_HEIGHT"],"1080")
+        with self.manager():
+            self.assertNotIn("CDDA_AI_MANUAL_PREVIEW_HEIGHT",self.calls[-1][1]["env"])
+        with self.assertRaisesRegex(ValueError,"Manual preview resolution"):
+            self.manager(manual_preview_height=1440)
+        with self.assertRaisesRegex(ValueError,"Invalid manual preview height"):
+            self.manager(manual_preview_height=9000)
+
     def test_resize_preserves_survivors_and_reaps_removed(self):
         with self.manager() as m:
             vec = m.vector_env

@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <string_view>
 #include <vector>
 
@@ -22,10 +23,18 @@ struct capture_profile {
     // Reserved for the complete native ASCII scene, not synthetic tests.
     static constexpr std::string_view id = "cdda-ascii-rgb640x480-v1";
 };
+// Only managed manual sessions set this environment variable. Keep the
+// default training/highlight cost unchanged and bound all optional captures.
+inline int operator_capture_height() noexcept
+{
+    const char *value = std::getenv( "CDDA_AI_MANUAL_PREVIEW_HEIGHT" );
+    const std::string_view mode = value ? value : "";
+    return mode == "1440" ? 1440 : mode == "1080" ? 1080 : 720;
+}
 // Separate optional operator capture. An empty ASCII payload reuses obs.rgb.
 struct highlight_frame {
-    static constexpr int max_width = 1280;
-    static constexpr int max_height = 720;
+    static constexpr int max_width = 2560;
+    static constexpr int max_height = 1440;
     int width = 640;
     int height = 480;
     bool human = false;

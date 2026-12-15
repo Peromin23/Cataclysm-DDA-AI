@@ -75,6 +75,7 @@ def main():
     count = tk.StringVar(value="4")
     port = tk.StringVar(value="15001")
     source = tk.StringVar(value="ascii")
+    manual_resolution = tk.StringVar(value="1080p")
     hidden = tk.BooleanVar(value=True)
     keep = tk.BooleanVar(value=True)
     policy = tk.StringVar(value="model")
@@ -151,6 +152,8 @@ def main():
     entry("Агент", policy, 0, 3, choices=("model", "random", "training", "manual"))
     entry("Устройство", device, 1, 3, choices=("auto", "cpu", "cuda", "cuda:0"))
     entry("Seed агента", seed, 2, 3)
+    entry("Графика ручной игры", manual_resolution, 3, 3, choices=("720p", "1080p", "1440p"))
+    ttk.Label(settings,text="Высота кадра, пропорции 4:3. Только manual.",wraplength=310).grid(row=4,column=3,columnspan=3,sticky="w",padx=4)
     for col, text, var in [(0, "Скрытые окна игры", hidden), (3, "Сохранять игровые миры", keep)]:
         w = ttk.Checkbutton(settings, text=text, variable=var)
         w.grid(row=6, column=col, columnspan=3, sticky="w", padx=4)
@@ -453,10 +456,12 @@ def main():
             cfg = read_json(config.get())
             cfg.update(executable=exe.get(), instance_count=int(count.get()), base_port=int(port.get()),
                        frame_source=source.get(), offscreen=hidden.get(), keep_worlds=keep.get())
+            cfg["manual_preview_height"] = 0
             if policy.get()=="manual":
                 # A visible game provides human highlight frames while the selected
                 # observation source remains unchanged for demonstration recording.
-                cfg.update(instance_count=1,fixed_layout=True,offscreen=False)
+                cfg.update(instance_count=1,fixed_layout=True,offscreen=False,
+                           manual_preview_height={"720p":720,"1080p":1080,"1440p":1440}[manual_resolution.get()])
                 history.set(9)
             if hidden.get():
                 cfg["fixed_layout"] = True
@@ -834,7 +839,7 @@ def main():
     # Only UI choices are persisted; the launcher's managed EXE/config remain
     # authoritative after an application update.
     settings_path=Path(os.environ.get("CDDA_AI_DATA_DIR",str(ROOT)))/"studio-settings.json"
-    setting_vars=dict(count=count,port=port,source=source,hidden=hidden,keep=keep,policy=policy,device=device,
+    setting_vars=dict(count=count,port=port,source=source,manual_resolution=manual_resolution,hidden=hidden,keep=keep,policy=policy,device=device,
                       weights=weights,seed=seed,preview=preview_enabled,resume=resume_path,checkpoint_dir=checkpoint_dir,
                       checkpoint_interval=checkpoint_interval,checkpoint_keep=checkpoint_keep,
                       bc_resume=demos.resume_path,cleanup_keep=library.keep,cleanup_days=library.days,

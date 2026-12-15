@@ -55,6 +55,10 @@ def load_config(config, root=ROOT):
         raise ValueError("InstanceManager requires managed episodes")
     if c["frame_source"] not in ("ascii", "human"):
         raise ValueError("Invalid frame source")
+    if type(c["manual_preview_height"]) is not int or c["manual_preview_height"] not in (0,720,1080,1440):
+        raise ValueError("Invalid manual preview height")
+    if c["manual_preview_height"] and (c["offscreen"] or not c["fixed_layout"] or c["instance_count"] != 1):
+        raise ValueError("Manual preview resolution requires one visible fixed-layout game")
     if c["seed_mode"] not in ("random", "fixed", "sequence"):
         raise ValueError("Invalid seed mode")
     if c["seed_mode"] != "random":
@@ -390,6 +394,9 @@ class InstanceManager:
         if slot.seed is not None:
             args += ["--ai-episode-seed", str(slot.seed)]
         child_env = dict(os.environ, CDDA_AI_TOKEN=token, CDDA_AI_REWARDS=str(c["reward_config"]))
+        child_env.pop("CDDA_AI_MANUAL_PREVIEW_HEIGHT", None)
+        if c["manual_preview_height"]:
+            child_env["CDDA_AI_MANUAL_PREVIEW_HEIGHT"] = str(c["manual_preview_height"])
         with (directory / "logs" / "process.log").open("ab") as log:
             process = self._popen(args, cwd=c["executable"].parent, env=child_env,
                                   stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,

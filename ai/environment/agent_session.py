@@ -787,7 +787,7 @@ class AgentSession:
         self.manual_rgb = None
         if highlight is not None:
             source, w, h, pixels = highlight
-            if source == "human" and pixels is not None and 1 <= w <= 1280 and 1 <= h <= 720:
+            if source == "human" and pixels is not None and 1 <= w <= 2560 and 1 <= h <= 1440:
                 try:
                     decoder = zlib.decompressobj()
                     raw = decoder.decompress(pixels, w*h*3+1)

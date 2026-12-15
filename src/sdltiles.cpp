@@ -7128,9 +7128,13 @@ void catacurses::init_interface()
     if( cdda_ai::fixed_ui_layout_enabled() ) {
         // Fixed logical UI source at 1280x960; the agent re-rasterizes at
         // 640x480. Human terrain still uses its chosen graphical tileset.
-        fl.fontwidth = cdda_ai::fixed_source_cell_width;
-        fl.fontheight = cdda_ai::fixed_source_cell_height;
-        fl.fontsize = cdda_ai::fixed_source_cell_height;
+        // Preserve the logical 80x40 grid and 2:3 cell aspect ratio.
+        // Manual high-resolution rendering increases actual source pixels;
+        // the ASCII observation remains 640x480.
+        const int manual_height = cdda_ai::operator_capture_height();
+        fl.fontwidth = manual_height == 1440 ? 24 : manual_height == 1080 ? 18 : cdda_ai::fixed_source_cell_width;
+        fl.fontheight = manual_height == 1440 ? 36 : manual_height == 1080 ? 27 : cdda_ai::fixed_source_cell_height;
+        fl.fontsize = fl.fontheight;
         fl.typeface = { font_config( PATH_INFO::fontdir() + "unifont.ttf" ) };
         fl.gui_typeface = fl.typeface;
     }

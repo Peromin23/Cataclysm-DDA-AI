@@ -15,7 +15,7 @@ class BridgeClient:
         self.context = zmq.Context()
         self.socket = self.context.socket(zmq.DEALER)
         self.socket.setsockopt(zmq.LINGER, 0)
-        self.socket.setsockopt(zmq.MAXMSGSIZE, 3*1024**2)
+        self.socket.setsockopt(zmq.MAXMSGSIZE, 12*1024**2)  # bounded 2560x1440 RGB24
         self.socket.setsockopt(zmq.RCVHWM, 8)
         self.socket.setsockopt(zmq.SNDHWM, 8)
         self.socket.setsockopt(zmq.IDENTITY, secrets.token_bytes(16))
@@ -77,7 +77,7 @@ class BridgeClient:
             w, h = header.get("highlight_width"), header.get("highlight_height")
             reuse = header.get("highlight_reuses_agent")
             valid = (source in ("ascii", "human") and type(w) is int and type(h) is int
-                     and 1 <= w <= 1280 and 1 <= h <= 720
+                     and 1 <= w <= 2560 and 1 <= h <= 1440
                      and (source != "ascii" or (w, h) == (640, 480)))
             if valid and reuse is True and source == "ascii" and len(parts) == 2 and str(
                     header.get("capture_profile_id", "")).startswith("ascii-"):
