@@ -3,6 +3,12 @@
 Dates UTC. Experimental releases; game, agent and installer versions are independent.
 
 ## Unreleased
+- Prepare v0.2.7 candidate: rebuild the game and qualify the exact revision before publishing.
+- Studio: normalized checkpoint paths, startup error dialogs, and explicit opt-in resume with changed reward coefficients.
+- Manual play: separate tiled preview, fullscreen toggle (Ctrl+F11), and selectable 720/1080/1440-line native rendering, preserving the observation shape.
+- Optional activity rewards for combat, corpse pulping, exploration, crafting, useful pickups and missions; survival and dynamic gameplay presets. Defaults remain zero for legacy checkpoints.
+- Episode death causes, fatal damage source, process exit diagnostics, last action and original-generation log paths in statistics and persistent history.
+- Qualification requested: Windows build, real-game and GUI smoke, native highlight capture, performance comparison, four PPO updates, recovery and security audit, followed by candidate installation and release publication.
 - Prepare v0.2.4 prerelease with exact-revision Windows build, SDL capture, visible/hidden highlight recording, real-game integration, CPU PPO, recovery and security qualification.
 - Hot changes to instance count and PPO/runtime settings at safe rollout boundaries; optional RAM/VRAM-aware autoscaling.
 - Optional event highlights use native tiled RGB when the game window is visible and the compact ASCII scene when hidden; compressed, bounded, and linked to accepted action IDs.
