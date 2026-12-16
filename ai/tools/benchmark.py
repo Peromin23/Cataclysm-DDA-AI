@@ -156,6 +156,10 @@ def trial(args, cfg, directory, label, reference=None, stop=None):
     errors = directory / "errors.jsonl"
     samples = directory / "resources.jsonl"
     start = None
+    def save_preview(frame, index):
+        if getattr(args, "preview_frames", False):
+            from PIL import Image
+            Image.fromarray(np.ascontiguousarray(frame.transpose(1,2,0))).save(directory / f"preview-{index:03d}.png")
     try:
         t = time.perf_counter()
         with InstanceManager(cfg) as manager:
@@ -171,6 +175,7 @@ def trial(args, cfg, directory, label, reference=None, stop=None):
                 if args.profile == "deterministic":
                     fingerprints.append(("initial", i, digest(o[-1]), info.get("seed")))
             summary["checks"]["initial_fifo_isolation"] = "passed"
+            save_preview(batch[0,-1],0)
             model = None
             if args.model:
                 from environment.model_adapter import ModelAdapter
@@ -279,6 +284,8 @@ def trial(args, cfg, directory, label, reference=None, stop=None):
                 new, reward, terminated, truncated, nxt = env.step(actions)
                 batch_ms = (time.perf_counter()-t)*1000
                 timings.append(batch_ms)
+                if iteration in (2,4):
+                    save_preview(new[0,-1],iteration+1)
                 for i in range(n):
                     transition_check(batch[i], new[i], infos[i], nxt[i], reward[i])
                     require(not (terminated[i] and truncated[i]), "Conflicting terminal flags")
@@ -447,6 +454,7 @@ def main(argv=None):
                    help="Separate short game-profile root, useful on Windows")
     p.add_argument("--stop-file", type=Path)
     p.add_argument("--no-timing", action="store_true")
+    p.add_argument("--preview-frames", action="store_true", help="Save only slot 0 initial, third and fifth raw RGB observations as PNG (requires Pillow)")
     args = p.parse_args(argv)
     if args.action_seed < 0:
         p.error("--action-seed must be nonnegative")

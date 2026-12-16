@@ -91,8 +91,8 @@ jobs:
           exit $LASTEXITCODE
       - name: Build
         run: cmake --build --preset windows-tiles-sounds-x64-msvc --config Release --target cataclysm-tiles --parallel 2
-      - name: Verify direct SDL capture against reference readback
-        if: contains(github.event.head_commit.message, '[ai-performance]')
+      - name: Verify direct SDL capture and bundled font rendering
+        if: contains(github.event.head_commit.message, '[ai-performance]') || contains(github.event.head_commit.message, '[ai-release-after-tests]')
         shell: pwsh
         run: |
           $cache = Get-Content out/build/windows-tiles-sounds-x64-msvc/CMakeCache.txt
@@ -421,14 +421,16 @@ jobs:
           $cfg.executable = $exe[0].FullName
           $cfg.keep_worlds = $false
           $cfg | ConvertTo-Json -Depth 10 | Set-Content build/release-smoke-config.json -Encoding utf8
-          python -u ai/tools/benchmark.py --config build/release-smoke-config.json --profile performance --instances 1 --steps 5 --frame-source ascii --observation-height 480 --visible --scripted --output build/release-smoke/ascii
+          python -u ai/tools/benchmark.py --config build/release-smoke-config.json --profile performance --instances 1 --steps 5 --frame-source ascii --observation-height 480 --visible --scripted --preview-frames --output build/release-smoke/ascii
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -u ai/tools/benchmark.py --config build/release-smoke-config.json --profile performance --instances 1 --steps 5 --frame-source human --observation-height 1080 --offscreen --scripted --output build/release-smoke/full-hd
+          python -u ai/tools/benchmark.py --config build/release-smoke-config.json --profile performance --instances 1 --steps 5 --frame-source human --observation-height 1080 --offscreen --scripted --preview-frames --output build/release-smoke/full-hd
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: cdda-ai-release-smoke-${{ github.sha }}
-          path: build/release-smoke/**/summary.json
+          path: |
+            build/release-smoke/**/summary.json
+            build/release-smoke/**/preview-*.png
           if-no-files-found: warn
           retention-days: 7

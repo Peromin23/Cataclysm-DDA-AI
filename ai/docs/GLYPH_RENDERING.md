@@ -1,2 +1,4 @@
 # Glyph rendering
 Managed UI text uses bundled Terminus plus Unifont fallback, antialiasing and area-weighted alpha fitting. The experimental ASCII replay uses integer cell edges, cached CPU alpha masks (8 MiB / 2048 entries), supersampled text and exact joining box strokes. No renderer resources are cached across renderer lifetimes. The ordinary unmanaged CDDA font path remains unchanged. Quick CI tests all 40 one-pixel stroke phases; Windows capture fixture additionally rasterizes bundled Terminus via SDL_ttf and saves a BMP preview. Existing pixels cannot reconstruct information already lost by old builds. A new game binary is required.
+
+Routine native release builds now run the SDL glyph fixture without enabling the long performance benchmark. The existing five-step release smoke records unscaled agent PNGs at the initial observation, step 3 (inventory) and step 5 for ASCII and Full HD; reports include these exact capture files.
