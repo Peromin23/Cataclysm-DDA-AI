@@ -23,8 +23,22 @@ if(FRAME_CAPTURE_TEST)
     target_link_libraries(test_frame_capture PRIVATE cdda_ai_capture)
     add_test(NAME frame_capture_sdl COMMAND test_frame_capture
              "${CMAKE_CURRENT_BINARY_DIR}/capture-fixture.bmp")
+    find_package(SDL3_ttf CONFIG REQUIRED)
+    add_executable(test_glyph_sdl test_glyph_sdl.cpp)
+    target_link_libraries(test_glyph_sdl PRIVATE cdda_ai_capture)
+    if(TARGET SDL3_ttf::SDL3_ttf-static)
+        target_link_libraries(test_glyph_sdl PRIVATE SDL3_ttf::SDL3_ttf-static)
+    else()
+        target_link_libraries(test_glyph_sdl PRIVATE SDL3_ttf::SDL3_ttf)
+    endif()
+    add_test(NAME glyph_sdl COMMAND test_glyph_sdl
+             "${CMAKE_CURRENT_SOURCE_DIR}/../../data/font/Terminus.ttf"
+             "${CMAKE_CURRENT_BINARY_DIR}/glyph-fixture.bmp")
 endif()
 
+add_executable(test_glyph_fit test_glyph_fit.cpp)
+target_compile_features(test_glyph_fit PRIVATE cxx_std_17)
+add_test(NAME glyph_fit COMMAND test_glyph_fit)
 add_executable(test_ascii_scene test_ascii_scene.cpp)
 target_compile_features(test_ascii_scene PRIVATE cxx_std_17)
 add_test(NAME ascii_scene COMMAND test_ascii_scene)
@@ -61,7 +75,7 @@ target_compile_features(test_reward_system PRIVATE cxx_std_17)
 add_test(NAME reward_system COMMAND test_reward_system)
 
 # Assertions are the test oracle even for Release builds.
-foreach(t test_bridge test_frame_pixels test_ascii_scene test_ui_replay test_input_controller test_episode_manager test_episode_storage test_window_control test_reward_system test_frame_capture)
+foreach(t test_glyph_fit test_bridge test_frame_pixels test_ascii_scene test_ui_replay test_input_controller test_episode_manager test_episode_storage test_window_control test_reward_system test_frame_capture)
     if(TARGET ${t})
         if(MSVC)
             target_compile_options(${t} PRIVATE /UNDEBUG)

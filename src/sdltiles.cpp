@@ -7156,8 +7156,12 @@ void catacurses::init_interface()
             fl.fontwidth = 16;
             fl.fontheight = 24;
         }
-        fl.fontsize = fl.fontheight;
-        fl.typeface = { font_config( PATH_INFO::fontdir() + "unifont.ttf" ) };
+        // Bundled monospace font with Unicode fallback, vertical headroom,
+        // and antialiasing. Oversized glyphs are fitted, not clipped.
+        fl.fontsize = std::max( 8, fl.fontheight - 2 );
+        fl.fontblending = true;
+        fl.typeface = { font_config( PATH_INFO::fontdir() + "Terminus.ttf" ),
+                        font_config( PATH_INFO::fontdir() + "unifont.ttf" ) };
         fl.gui_typeface = fl.typeface;
     }
 #endif

@@ -9,6 +9,10 @@
 #include "sdl_quad_batch.h"
 #include "sdl_utils.h"
 #include "ui_manager.h"
+#if defined(CDDA_AI_BRIDGE)
+#include "ai_bridge/glyph_surface.h"
+#include "ai_bridge/ui_replay.h"
+#endif
 
 #if defined(_WIN32)
 #   if 1 // HACK: Hack to prevent reordering of #include "platform_win.h" by IWYU
@@ -325,6 +329,13 @@ SDL_Surface_Ptr CachedTTFFont::render_glyph_cell( const std::string &ch, int &ce
     if( cell_width <= 0 ) {
         return nullptr;
     }
+#if defined(CDDA_AI_BRIDGE)
+    if( cdda_ai::fixed_ui_layout_enabled() ) {
+        auto alpha = cdda_ai::glyph_surface_alpha( *sglyph, cell_width, height );
+        auto fitted = cdda_ai::color_glyph_surface( alpha, cell_width, height, color );
+        return SDL_Surface_Ptr( fitted.release() );
+    }
+#endif
     SDL_Surface_Ptr surface = create_surface_32( cell_width, height );
     SDL_Rect src_rect = { 0, 0, sglyph->w, sglyph->h };
     SDL_Rect dst_rect = { 0, 0, cell_width, height };
