@@ -146,6 +146,7 @@ def main():
             b = ttk.Button(settings, text="…", width=3, command=lambda: browse(var, browse_types, callback))
             b.grid(row=row, column=col+2, padx=2)
             settings_widgets.append((b, "normal"))
+        return w
 
     entry("Конфигурация", config, 0, 0, 45, browse_types=[("JSON", "*.json")], callback=read_config)
     entry("EXE игры", exe, 1, 0, 45, browse_types=[("Исполняемый файл", "*.exe"), ("Все файлы", "*")])
@@ -153,12 +154,12 @@ def main():
     entry("Экземпляров", count, 3, 0)
     entry("Первый порт", port, 4, 0)
     entry("Источник кадров", source, 5, 0, choices=("ascii", "human"))
-    entry("Разрешение агента", observation_resolution, 5, 3, choices=("480p","720p","1080p"))
+    resolution_widget=entry("Разрешение агента", observation_resolution, 5, 3, choices=("480p","720p","1080p"))
     entry("Агент", policy, 0, 3, choices=("model", "random", "training", "manual"))
     entry("Устройство", device, 1, 3, choices=("auto", "cpu", "cuda", "cuda:0"))
     entry("Seed агента", seed, 2, 3)
     entry("Графика ручной игры", manual_resolution, 3, 3, choices=("720p", "1080p", "1440p"))
-    ttk.Label(settings,text="Высота кадра, пропорции 4:3. Только manual.",wraplength=310).grid(row=4,column=3,columnspan=3,sticky="w",padx=4)
+    ttk.Label(settings,text="Отдельное окно ручной игры (manual).",wraplength=310).grid(row=4,column=3,columnspan=3,sticky="w",padx=4)
     for col, text, var in [(0, "Скрытые окна игры", hidden), (3, "Сохранять игровые миры", keep)]:
         w = ttk.Checkbutton(settings, text=text, variable=var)
         w.grid(row=6, column=col, columnspan=3, sticky="w", padx=4)
@@ -199,7 +200,7 @@ def main():
     for i, (key, label, default, choices) in enumerate((
         ("pool", "Пространственная сетка (H×W)", "4x4", ("4x4","6x8","8x8","12x16")),
         ("hidden", "GRU hidden size", "256", ("128","256","512","1024")),
-        ("precision", "Точность (AMP только CUDA)", "fp32", ("fp32","fp16","bf16")),
+        ("precision", "Точность (AMP только CUDA)", "fp32", ("auto","fp32","fp16","bf16")),
         ("microbatch", "Кадров в микробатче (0 — без ограничения)", "4", None))):
         ttk.Label(model_tab, text=label).grid(row=i,column=0,sticky="w",padx=5,pady=5)
         var = tk.StringVar(value=default)
@@ -235,7 +236,7 @@ def main():
     tabs.add(train_tab_page,text="Обучение PPO")
     ppo_vars = {}
     defaults = asdict(PPOConfig())
-    ppo_labels=dict(horizon="Горизонт на игру",learning_rate="Скорость обучения",gamma="Дисконт γ",gae_lambda="GAE λ",clip="Ограничение PPO",epochs="Эпохи",minibatch="Переходов в minibatch",entropy_coef="Вес энтропии",value_coef="Вес Critic",max_grad_norm="Максимум нормы градиента",microbatch="CNN microbatch",sequence_length="Длина GRU сегмента",bc_coef="Вес обучения на демонстрациях")
+    ppo_labels=dict(horizon="Горизонт на игру",learning_rate="Скорость обучения",gamma="Дисконт γ",gae_lambda="GAE λ",clip="Ограничение PPO",epochs="Эпохи",minibatch="Переходов в minibatch",entropy_coef="Вес энтропии",value_coef="Вес Critic",max_grad_norm="Максимум нормы градиента",microbatch="CNN microbatch",sequence_length="Длина GRU сегмента",bc_coef="Вес обучения на демонстрациях",discount_seconds="Секунд на дисконт (0 = по действиям)")
     for i,(key,value) in enumerate(defaults.items()):
         row,col = divmod(i,2)
         ttk.Label(train_tab,text=ppo_labels[key]).grid(row=row,column=col*2,sticky="w",padx=8,pady=4)
@@ -760,7 +761,7 @@ def main():
         cuda = (f" | VRAM устройства {fmt(s['cuda_used_mib'],0)}/{fmt(s['cuda_total_mib'],0)} МиБ"
                 f" (модель {fmt(s['cuda_allocated_mib'],0)} МиБ)") if s["cuda_total_mib"] is not None else ""
         metrics.set(f"{s['device']} | {len(s['rows'])} игр | {s['total_steps']} действий | {rate:.2f} действий/с"
-                    f" | inference {s['inference_ms']:.1f} мс | игра {s['game_ms']:.1f} мс"
+                    f" | inference {s['inference_ms']:.1f} мс | игра {s['game_ms']:.1f} мс | обработка {s.get('processing_ms',0):.0f} | reset {s.get('reset_ms',0):.0f} мс"
                     f" | RAM игр {ram:.0f} МиБ + агент {fmt(s['agent_rss_mib'],0)} МиБ" + cuda)
         values=dict(rate=f"{rate:.2f}",steps=str(s["total_steps"]),ppo=str((s.get("training") or {}).get("updates","—")),
                     ram=f"{(ram+(s['agent_rss_mib'] or 0))/1024:.2f} ГиБ",
@@ -786,7 +787,7 @@ def main():
             auto_status.set(f"Автовосстановление: {a.get('enabled',False)} | использовано попыток: {a.get('failures',0)}/{a.get('retries',0)} | автомасштабирование: {'вкл.' if s.get('autoscale') else 'выкл.'} | игр: {active_count}")
             budget=s.get("memory_budget") or {}
             estimate=f" | прогноз RAM: {budget['typical_bytes']/1048576:.0f} МиБ" if budget else ""
-            train_status.set(f"Rollout: {tr['collected']}/{tr['target']} | обновлений: {tr['updates']} | обучено переходов: {tr['trained_steps']} | RAM буфера: {tr['buffer_bytes']/1048576:.1f} МиБ{estimate} | VRAM буфера: {tr.get('buffer_device_bytes',0)/1048576:.1f} МиБ\n" + "\n".join(f"{k}: {tr[k]:.5g}" for k in ("actor_loss","value_loss","entropy","approx_kl","clip_fraction","update_seconds","bc_loss") if k in tr) + ("\nОшибка обновления; перезапустите сессию" if tr["failed"] else ""))
+            train_status.set(f"Rollout: {tr['collected']}/{tr['target']} | обновлений: {tr['updates']} | обучено переходов: {tr['trained_steps']} | RAM буфера: {tr['buffer_bytes']/1048576:.1f} МиБ{estimate} | VRAM буфера: {tr.get('buffer_device_bytes',0)/1048576:.1f} МиБ | пропусков replay: {s.get('replay_dropped',0)}\n" + "\n".join(f"{k}: {tr[k]:.5g}" for k in ("actor_loss","value_loss","entropy","approx_kl","clip_fraction","update_seconds","bc_loss") if k in tr) + ("\nОшибка обновления; перезапустите сессию" if tr["failed"] else ""))
         else:
             train_status.set("Inference: веса не обновляются")
             train_progress.configure(value=0)
@@ -811,8 +812,8 @@ def main():
                             + (" | последнее доступное наблюдение" if r["fault"] else ""))
         if tabs.select()==str(instances) and preview_enabled.get() and s['rgb'] is not None:
             w,h=max(1,right.winfo_width()-12),max(1,preview.winfo_height())
-            key=(w,h,s['selected'],s['history'])
-            if photo is None or preview_key!=key or old_rgb is None or not np.array_equal(old_rgb,s['rgb']):
+            key=(w,h,s['selected'],s['history'],r['generation_id'],r['episode_id'],r['step_id'])
+            if photo is None or preview_key!=key:
                 im=Image.fromarray(s['rgb'])
                 ratio=min(w/im.width,h/im.height,2.)
                 im=im.resize((max(1,int(im.width*ratio)),max(1,int(im.height*ratio))),Image.Resampling.NEAREST)
@@ -917,8 +918,9 @@ def main():
             return
         if name=="hd":
             policy.set("training");source.set("human");observation_resolution.set("1080p");count.set("5")
-            device.set("cuda");hidden.set(True);model_vars["precision"].set("fp16")
+            device.set("auto");hidden.set(True);model_vars["precision"].set("auto")
             model_vars["pool"].set("6x8");model_vars["microbatch"].set("1");ppo_vars["microbatch"].set("1");ppo_vars["horizon"].set("128")
+            ppo_vars["gamma"].set("0.999");ppo_vars["gae_lambda"].set("0.98")
             eval_vars["interval"].set("0");keep.set(False)
         elif name=="cpu":
             source.set("ascii");observation_resolution.set("480p")
@@ -941,6 +943,13 @@ def main():
         w=ttk.Button(profile_bar,text=label,command=lambda p=key:apply_profile(p))
         w.pack(side="left",padx=3)
         settings_widgets.append((w,"normal"))
+    def new_model():
+        weights.set("");resume_path.set("");auto_resume_path.set("");auto_resume_rewards.set("")
+        status.set("Новая модель: веса и оптимизатор с нуля")
+        persist_settings()
+    w=ttk.Button(profile_bar,text="Новая модель (без весов)",command=new_model)
+    w.pack(side="left",padx=3)
+    settings_widgets.append((w,"normal"))
     w=ttk.Button(profile_bar,text="Сохранить настройки",command=persist_settings)
     w.pack(side="left",padx=3)
     settings_widgets.append((w,"normal"))
@@ -1019,6 +1028,9 @@ def main():
                         "disabled" if controller.active or busy or controller.stopping else normal)
         live_apply.configure(state="normal" if hot else "disabled")
         live_cancel.configure(state="normal" if hot else "disabled")
+        if idle and source.get()=="ascii":
+            if observation_resolution.get()!="480p":observation_resolution.set("480p")
+            resolution_widget.configure(state="disabled")
         for w in bank_widgets:
             w.configure(state="readonly" if model_vars["memory_enabled"].get() and not (controller.active or busy or controller.stopping) else "disabled")
         permissions=controller.permissions(ready,manual,fault)
@@ -1034,12 +1046,16 @@ def main():
         if phase=="ppo":
             phase_bar.configure(maximum=max(1,event["samples_total"]),value=event["samples"])
             phase_text.set(f"PPO #{event['update']} | эпоха {event['epoch']}/{event['epochs']} | переходов обработано {event['samples']}/{event['samples_total']} | minibatch {event['minibatches']}")
+        elif phase=="game_wait":
+            phase_text.set(f"Ожидание {event['method']}: игры {event['slots']}, {event['seconds']:.0f} с")
+        elif phase=="game_reset":
+            phase_text.set(f"Генерация нового мира: игры {event['slots']}")
         elif phase=="evaluation":
             phase_bar.configure(maximum=max(1,event["target"]),value=event["steps"])
             phase_text.set(f"Оценка PPO #{event['update']}: {event['steps']}/{event['target']}")
         else:
             phase_bar.configure(maximum=1,value=0)
-            phase_text.set({"model":"Загрузка модели","launch":"Запуск процессов","worlds":"Генерация миров","prepare":"Подготовка сессии","checkpoint":"Сохранение контрольной точки","closing":"Закрытие игр","ready":"Готов к работе","fault":"Требуется восстановление","rollout":"Сбор переходов"}.get(phase,phase))
+            phase_text.set({"model":"Загрузка модели","launch":"Запуск процессов","worlds":"Генерация миров","prepare":"Подготовка сессии","checkpoint":"Сохранение контрольной точки","closing":"Закрытие игр","ready":"Готов к работе","fault":"Требуется восстановление","rollout":"Сбор переходов","burn_in":"Обновление памяти GRU"}.get(phase,phase))
 
     def tick_once():
         nonlocal last_sample, manual_wait_frame, activity, hot_request

@@ -18,7 +18,11 @@ UniqueLoader.add_constructor("tag:yaml.org,2002:map", unique_mapping)
 root = Path(__file__).resolve().parents[2]
 for path in sorted((root / ".github/workflows").glob("cdda-ai-*.yml")):
     with path.open(encoding="utf-8") as stream:
-        workflow = yaml.load(stream, Loader=UniqueLoader)
+        loader = UniqueLoader(stream)
+        try:
+            workflow = loader.get_single_data()
+        finally:
+            loader.dispose()
     if not isinstance(workflow, dict) or not isinstance(workflow.get("jobs"), dict) or "on" not in workflow:
         raise ValueError(f"Invalid workflow structure: {path}")
     print("Validated", path.name)

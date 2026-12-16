@@ -84,6 +84,8 @@ class ModelAdapter:
         self.configure(cache=cache, deduplicate=deduplicate, precision=precision, max_frames=max_frames)
 
     def configure(self, *, cache=False, deduplicate=False, precision="fp32", max_frames=0):
+        if precision == "auto":
+            precision = "fp16" if self.device.type == "cuda" else "fp32"
         if precision not in ("fp32", "fp16", "bf16"):
             raise ValueError("Invalid precision")
         if precision != "fp32" and self.device.type != "cuda":
@@ -232,6 +234,13 @@ class ModelAdapter:
                 next_memory[key] = dict(step=step,raw=raw,previous_action=prev_actions[j],before=_clone(hidden[j]),
                                         after=_slice(after,j),logits=logits[i],value=values[i],
                                         revision=self._revision)
+                if not self.bank_enabled:
+                    old=prior.get(key)
+                    recent=list(old.get("recent",())) if old is not None and step in (old["step"],old["step"]+1) else []
+                    recent=[r for r in recent if r[0]<step]
+                    recent.append((step,raw,prev_actions[j],next_memory[key]["before"]))
+                    next_memory[key]["recent"]=recent[-8:]
+                    next_memory[key]["frame_shape"]=pixels[i].shape
                 if self.bank_enabled:
                     diag=self.model.memory_bank.last_diagnostics
                     if diag is not None:
@@ -249,6 +258,36 @@ class ModelAdapter:
             self._memory=next_memory
             self._frame_cache={k:v for k,v in self._frame_cache.items() if k in next_memory}
         return logits,values
+
+    def refresh_after_update(self):
+        """Bounded GRU burn-in using the new encoder/GRU at the PPO boundary.
+        Preserve an older anchor rather than resetting an entire episode.
+        The optional differentiable memory bank keeps its existing semantics.
+        """
+        if not self.recurrent or self.bank_enabled:
+            return
+        torch=self.torch
+        with torch.inference_mode(), torch.autocast(device_type=self.device.type,
+                dtype=torch.bfloat16 if self.precision=="bf16" else torch.float16,
+                enabled=self.precision!="fp32"):
+            for entry in self._memory.values():
+                recent=entry.get("recent",())
+                if not recent:
+                    continue
+                frames=[np.frombuffer(r[1],np.uint8).reshape(entry["frame_shape"]) for r in recent]
+                features=self._encode(frames)
+                state=recent[0][3]
+                refreshed=[]
+                for i,(step,raw,action,_) in enumerate(recent):
+                    before=_clone(state)
+                    kwargs=dict(previous_actions=torch.tensor([[action]],device=self.device)) if self.action_input else {}
+                    logits,value,state=self.model.recurrent_features(features[i:i+1].unsqueeze(0),state,**kwargs)
+                    refreshed.append((step,raw,action,before))
+                if not all(torch.isfinite(t).all() for t in (logits,value,*_parts(state))):
+                    raise ValueError("Nonfinite GRU burn-in")
+                entry.update(before=refreshed[-1][3],after=_clone(state),logits=logits[0,0],
+                             value=value[0,0],revision=self._revision,recent=refreshed)
+        self._cpu_memory.clear()
 
     def _encode(self, frames):
         torch = self.torch

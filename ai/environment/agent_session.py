@@ -19,7 +19,7 @@ from .memory_budget import estimate_memory, check_memory
 from .instance_manager import InstanceManager, InstanceLost, ROOT
 from .model_adapter import ModelAdapter
 from .ppo import PPOConfig, PPOTrainer
-from .checkpoint import CheckpointManager, architecture, atomic_torch_save
+from .checkpoint import CheckpointManager, architecture, atomic_torch_save, compatibility
 from .autonomy import Autonomy, AutonomyConfig, StopRequested, scale_target
 from .replay import ReplayRecorder
 from .evaluation import EvaluationConfig, summarize, better
@@ -46,6 +46,7 @@ class AgentSession:
         self.events = deque(maxlen=150)
         self.actions = load_manifest()[0]
         self.inference_ms = self.game_ms = 0.0
+        self.processing_ms = self.reset_ms = 0.0
         self.policy = ""
         self.device = ""
         self.started = 0.0
@@ -135,6 +136,7 @@ class AgentSession:
         self.total_steps = 0
         self.last_attempt = []
         self.inference_ms = self.game_ms = 0.0
+        self.processing_ms = self.reset_ms = 0.0
         self.rng = np.random.default_rng(seed)
         self.policy = policy
         self.observation_shape = SHAPE
@@ -197,6 +199,13 @@ class AgentSession:
             if not math.isfinite(self.crash_penalty) or self.crash_penalty > 0:
                 raise ValueError("Invalid crash penalty")
             self.last_transitions = {}
+            if resume and isinstance(self.model, ModelAdapter):
+                saved=CheckpointManager.read(resume,self.model.torch)["metadata"]
+                expected=dict(factory=factory,architecture=architecture(factory,(inference_options or {}).get('model_options')),manifest_hash=load_manifest()[2],observation_shape=list(self.observation_shape),rewards=rewards)
+                saved=compatibility(saved,True); expected=compatibility(expected,True)
+                changed=[k for k,v in expected.items() if saved.get(k)!=v and not (k=='rewards' and allow_reward_mismatch)]
+                if changed:
+                    raise ValueError('Checkpoint несовместим до запуска игр: '+', '.join(changed)+'. Выберите новую модель или совместимые веса.')
             if ppo_config is not None and isinstance(manager, InstanceManager):
                 replay = replay_options or {}
                 frames = replay.get("frames",32) if replay.get("enabled",True) else 0
@@ -214,6 +223,8 @@ class AgentSession:
                 manager.set_highlights(policy=="manual" or (ppo_config is not None and (replay_options or {}).get("enabled", True)))
             self._check_stop()
             manager.start()
+            if isinstance(manager, InstanceManager):
+                manager._vector.wait_callback=lambda method,slots,elapsed:self._notify('game_wait',method=method,slots=[i+1 for i in slots],seconds=elapsed)
             self._check_stop()
             self._notify('worlds')
             env = manager.vector_env
@@ -297,7 +308,7 @@ class AgentSession:
                 self.save_checkpoint()
                 replay = dict(replay_options or {})
                 if replay.pop("enabled", True):
-                    self.recorder = ReplayRecorder(self.checkpoints.directory / "replays", **replay)
+                    self.recorder = ReplayRecorder(self.checkpoints.directory / "replays", background=True, **replay)
             self.started = time.monotonic()
             if history_path:
                 try:
@@ -579,6 +590,11 @@ class AgentSession:
             self.autonomy.config = auto
             self.autonomy.next_check = 0.0
         if training:
+            if self.recorder is not None and self.recorder is not recorder:
+                self.recorder.close()
+            if recorder is not None and recorder is not self.recorder:
+                from concurrent.futures import ThreadPoolExecutor
+                recorder.writer=ThreadPoolExecutor(max_workers=1,thread_name_prefix='replay-writer')
             self.recorder = recorder
             self.manager.set_highlights(recorder is not None)
             if checkpoint_interval is not None:
@@ -934,11 +950,18 @@ class AgentSession:
         record["max_episode_seconds"] = max(record.get("max_episode_seconds",0.0),record["episode_game_seconds"])
         if self.recorder is not None:
             try:
+                finished=self.recorder.poll()
+                if finished:
+                    self._event('Replay: '+finished)
                 saved = self.recorder.record(i, old, row, action, self.actions[int(action)]["name"], record["episode_game_seconds"], highlight=highlight)
                 if saved:
                     self._event("Replay: " + saved)
             except Exception as exc:
                 self._event("Запись replay отключена: " + str(exc))
+                try:
+                    self.recorder.close()
+                except Exception as close_error:
+                    self._event('Replay writer: '+str(close_error))
                 self.recorder = None
                 if isinstance(self.manager, InstanceManager):
                     self.manager.set_highlights(False)
@@ -964,7 +987,8 @@ class AgentSession:
         # No frame was received. Repeat the last known frame only as a terminal
         # placeholder; never bootstrap or present it as a new game capture.
         old = self.observations[i]
-        obs = np.concatenate((old[1:], old[-1:]), axis=0)
+        from .frame_buffer import FrameSnapshot
+        obs = FrameSnapshot(old.frames[1:]+(old.frames[-1],)) if isinstance(old,FrameSnapshot) else np.concatenate((old[1:], old[-1:]), axis=0)
         info = dict(self.infos[i], step_id=self.infos[i]["step_id"] + 1,
                     input_source="ai", reason="crash", crash_exit_code=exc.exit_code,
                     crash_diagnostic=exc.diagnostic(),
@@ -1002,6 +1026,11 @@ class AgentSession:
 
     def stop_recording(self):
         self._finish_demo("stopped")
+        if self.recorder is not None:
+            try:
+                self.recorder.close()
+            except Exception as exc:
+                self._event('Replay writer: '+str(exc))
         self.demo_root=None
         self._event("Запись демонстрации остановлена")
 
@@ -1082,6 +1111,7 @@ class AgentSession:
             self.faults.update({i:str(exc) for i in range(len(self.infos))})
             raise
         self.game_ms = (time.perf_counter() - t) * 1000
+        processing_start=time.perf_counter()
         terminal_slots = []
         for i, row in rows.items():
             try:
@@ -1090,6 +1120,10 @@ class AgentSession:
                 self.last_transitions[i] = row
             except Exception as exc:
                 failures[i] = exc
+        self.processing_ms=(time.perf_counter()-processing_start)*1000
+        reset_start=time.perf_counter()
+        if terminal_slots:
+            self._notify('game_reset',slots=[i+1 for i in terminal_slots])
         if terminal_slots and callable(getattr(env,"reset_many",None)):
             try:
                 resets = env.reset_many(terminal_slots)
@@ -1112,6 +1146,7 @@ class AgentSession:
                     self._initial(i, *env.reset_at(i))
                 except Exception as exc:
                     failures[i] = exc
+        self.reset_ms=(time.perf_counter()-reset_start)*1000 if terminal_slots else 0.0
         for i, exc in list(failures.items()):
             if (self.auto_recover_crashes and i not in rows and isinstance(exc, InstanceLost)
                     and exc.exit_code is not None and exc.exit_code != 0
@@ -1136,8 +1171,16 @@ class AgentSession:
                 self._history_call("event", self.total_steps, "instance_fault", dict(slot=i+1, **diagnostic))
                 self._event(f"#{i+1}: {type(exc).__name__}: {exc}")
             raise VectorError(self.last_transitions, failures)
+        if max(self.game_ms,self.processing_ms,self.reset_ms)>=1000:
+            timing=dict(game_ms=self.game_ms,processing_ms=self.processing_ms,reset_ms=self.reset_ms,actions=self.last_attempt)
+            self._history_call('event',self.total_steps,'slow_batch',timing)
+            self._event(f"Долгий пакет: игра {self.game_ms:.0f} мс, обработка {self.processing_ms:.0f} мс, reset {self.reset_ms:.0f} мс")
+            self._notify('rollout')
         if self.trainer is not None and self.trainer.due:
             self.trainer.update(progress=self.progress, cancel=self.stop_event)
+            if callable(getattr(self.model,'refresh_after_update',None)):
+                self._notify('burn_in')
+                self.model.refresh_after_update()
             self._notify('rollout')
             self._history_call("event",self.total_steps,"ppo",self.trainer.status())
             self._event(f"PPO #{self.trainer.updates}: обновление завершено")
@@ -1237,7 +1280,8 @@ class AgentSession:
                     active_slots=len(self.records), autoscale=bool(self.autonomy and self.autonomy.config.autoscale),
                     elapsed=time.monotonic()-self.started, policy=self.policy, device=self.device,
                     session_reward=self.session_reward, session_reward_details=dict(self.session_reward_details),
-                    inference_ms=self.inference_ms, game_ms=self.game_ms,
+                    inference_ms=self.inference_ms, game_ms=self.game_ms, processing_ms=self.processing_ms, reset_ms=self.reset_ms,
+                    replay_dropped=0 if self.recorder is None else self.recorder.dropped,
                     events=list(self.events),
                     training=None if self.trainer is None else dict(self.trainer.status(),
                         checkpoint=None if self.checkpoints is None else self.checkpoints.last_path,

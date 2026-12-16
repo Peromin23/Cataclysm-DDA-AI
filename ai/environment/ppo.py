@@ -24,6 +24,7 @@ class PPOConfig:
     microbatch: int = 1  # CNN checkpoint chunk / legacy windows
     sequence_length: int = 16
     bc_coef: float = 0.0  # optional separate supervised loss
+    discount_seconds: float = 0.0  # 0: per action; otherwise minimum one discount per action
 
     def __post_init__(self):
         for key in ("horizon", "epochs", "minibatch", "microbatch", "sequence_length"):
@@ -33,7 +34,7 @@ class PPOConfig:
         if self.microbatch > self.minibatch:
             raise ValueError("microbatch must not exceed minibatch")
         for key in ("learning_rate", "gamma", "gae_lambda", "clip", "entropy_coef",
-                    "value_coef", "max_grad_norm", "bc_coef"):
+                    "value_coef", "max_grad_norm", "bc_coef", "discount_seconds"):
             x = getattr(self, key)
             if type(x) not in (int, float) or not math.isfinite(x) or x < 0:
                 raise ValueError(f"invalid {key}")
@@ -196,7 +197,7 @@ class RolloutBuffer:
         return sum(a.nbytes for r in self.rows for a in (r.bank_before,r.bank_after) if a is not None and getattr(getattr(a,'device',None),'type','cpu')!='cpu')
 
 
-def advantages(rows, next_values, gamma, lam):
+def advantages(rows, next_values, gamma, lam, discount_seconds=0.0):
     """GAE per slot and contiguous episode; truncation bootstraps but cuts trace."""
     if len(rows) != len(next_values):
         raise ValueError("bootstrap count mismatch")
@@ -205,10 +206,12 @@ def advantages(rows, next_values, gamma, lam):
     for i in reversed(range(len(rows))):
         r = rows[i]
         bootstrap = 0.0 if r.terminated else next_values[i]
-        delta = r.reward + gamma*bootstrap - r.value
+        exponent = max(1.0, r.game_seconds/discount_seconds) if discount_seconds else 1.0
+        discount = gamma**exponent
+        delta = r.reward + discount*bootstrap - r.value
         successor = following.get(r.slot)
         if not (r.terminated or r.truncated) and successor is not None and successor[0] == r.next_key:
-            delta += gamma*lam*successor[1]
+            delta += discount*lam*successor[1]
         adv[i] = delta
         following[r.slot] = (r.key, delta)
     returns = adv + np.array([r.value for r in rows], dtype=np.float64)
@@ -287,7 +290,11 @@ class PPOTrainer:
         inverse = [positions[v] for v in ids] if len(unique) != len(ids) else None
         if torch.is_grad_enabled():
             self.training_frame_reuses += len(ids)-len(unique)
-        x=torch.from_numpy(self.buffer.latest_pixels([(i,) for i in unique])).to(self.adapter.device,dtype=torch.float32).div_(255)
+        # Decode and transfer one uint8 microbatch at a time. Checkpoint retains
+        # CPU bytes rather than the full float32 segment on the GPU.
+        def encode_cpu(chunk):
+            x = chunk.to(self.adapter.device, dtype=torch.float32).div_(255)
+            return self.model.encode_frames(x)
         h=torch.as_tensor(hidden,device=self.adapter.device,dtype=torch.float32).unsqueeze(1)
         if self.bank_enabled:
             if bank is None:
@@ -296,9 +303,11 @@ class PPOTrainer:
         with torch.autocast(device_type=self.adapter.device.type,
                             dtype=torch.bfloat16 if self.adapter.precision=="bf16" else torch.float16,
                             enabled=self.adapter.precision!="fp32"):
-            parts=[checkpoint(self.model.encode_frames,chunk,use_reentrant=False)
-                   if torch.is_grad_enabled() else self.model.encode_frames(chunk)
-                   for chunk in x.split(self.config.microbatch)]
+            parts=[]
+            for start in range(0,len(unique),self.config.microbatch):
+                chunk=torch.from_numpy(self.buffer.latest_pixels([(i,) for i in unique[start:start+self.config.microbatch]]))
+                parts.append(checkpoint(encode_cpu,chunk,use_reentrant=False)
+                             if torch.is_grad_enabled() else encode_cpu(chunk))
             z=torch.cat(parts,dim=0)
             if inverse is not None:
                 z=z.index_select(0,torch.as_tensor(inverse,device=z.device))
@@ -420,7 +429,7 @@ class PPOTrainer:
         try:
             check_cancel()
             notify(stage="bootstrap", epoch=0, samples=0, minibatches=0)
-            adv, returns = advantages(rows, self._bootstrap(), cfg.gamma, cfg.gae_lambda)
+            adv, returns = advantages(rows, self._bootstrap(), cfg.gamma, cfg.gae_lambda, cfg.discount_seconds)
             check_cancel()
             adv = (adv-adv.mean())/(adv.std()+1e-8)
             if not np.isfinite(adv).all() or not np.isfinite(returns).all():
@@ -429,6 +438,7 @@ class PPOTrainer:
             self.training_frame_reuses = 0
             samples = 0
             optimizer_steps = 0
+            skipped_steps = 0
             bank_grad_sum = None
             expert_sum=torch.zeros((),device=self.adapter.device,dtype=torch.float64)
             if cfg.bc_coef and not self.expert_items:
@@ -480,23 +490,30 @@ class PPOTrainer:
                             norms=[p.grad.detach().float().norm() for p in self.model.memory_bank.parameters() if p.grad is not None]
                             norm=torch.stack(norms).norm() if norms else torch.zeros((),device=self.adapter.device)
                             bank_grad_sum=norm if bank_grad_sum is None else bank_grad_sum+norm
-                    torch.nn.utils.clip_grad_norm_(self.model.parameters(),cfg.max_grad_norm,error_if_nonfinite=True)
+                    amp=self.scaler.is_enabled()
+                    old_scale=self.scaler.get_scale() if amp else 1.0
+                    torch.nn.utils.clip_grad_norm_(self.model.parameters(),cfg.max_grad_norm,error_if_nonfinite=not amp)
                     self.scaler.step(self.optimizer)
                     self.scaler.update()
-                    optimizer_steps += 1
+                    if amp and self.scaler.get_scale()<old_scale:
+                        skipped_steps += 1
+                    else:
+                        optimizer_steps += 1
                     notify(stage='optimizer',epoch=epoch,samples=samples,minibatches=optimizer_steps)
+            if not optimizer_steps:
+                raise RuntimeError('All PPO optimizer steps overflowed; no weights updated')
             self.updates += 1
             self.trained_steps += len(rows)
             names = ("actor_loss","value_loss","entropy","approx_kl","clip_fraction")
             self.metrics = dict(zip(names,(metrics/samples).cpu().tolist()))
-            self.metrics.update(update_seconds=time.monotonic()-started, optimizer_steps=optimizer_steps,
+            self.metrics.update(update_seconds=time.monotonic()-started, optimizer_steps=optimizer_steps, amp_skipped_steps=skipped_steps,
                                 rollout_reward=float(np.mean([r.reward for r in rows])),
                                 rollout_frame_reuses=self.buffer.frame_reuses,
                                 training_frame_reuses=self.training_frame_reuses)
             if cfg.bc_coef:
-                self.metrics["bc_loss"]=float((expert_sum/optimizer_steps).item())
+                self.metrics["bc_loss"]=float((expert_sum/(optimizer_steps+skipped_steps)).item())
             if bank_grad_sum is not None:
-                self.metrics["bank_grad_norm"]=float((bank_grad_sum/optimizer_steps).item())
+                self.metrics["bank_grad_norm"]=float((bank_grad_sum/(optimizer_steps+skipped_steps)).item())
         except BaseException:
             # Partial optimizer updates cannot be safely retried using this rollout.
             self.failed = True

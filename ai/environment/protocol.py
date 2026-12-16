@@ -199,6 +199,9 @@ class BridgeClient:
         if self.outstanding and self._request_fields["command"] == "status":
             self.request("status")
         while True:
+            guard=getattr(self,'step_guard',None)
+            if guard is not None:
+                guard()
             header, frame = self.request("step", **fields)
             state = header.get("status")
             if header.get("episode_id") != episode_id or header.get("step_id") != step_id:

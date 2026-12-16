@@ -64,13 +64,15 @@ def _epoch(adapter,items,config,optimizer=None,scaler=None,cancel=None,progress=
                 _check_cancel(cancel)
                 stop=min(start+config.sequence_length,len(data["actions"]))
                 # O_t only. frames[stop] is the outcome after the last label.
-                x=torch.from_numpy(data["frames"][start:stop]).to(adapter.device,dtype=torch.float32).div_(255)
+                x=torch.from_numpy(data["frames"][start:stop])
                 y=torch.as_tensor(data["actions"][start:stop],device=adapter.device,dtype=torch.long)
                 with torch.set_grad_enabled(training),torch.autocast(device_type=adapter.device.type,
                       dtype=torch.bfloat16 if adapter.precision=="bf16" else torch.float16,
                       enabled=adapter.precision!="fp32"):
-                    z=torch.cat([checkpoint(model.encode_frames,part,use_reentrant=False) if training else
-                                 model.encode_frames(part) for part in x.split(config.microbatch)],dim=0)
+                    def encode_cpu(part):
+                        return model.encode_frames(part.to(adapter.device,dtype=torch.float32).div_(255))
+                    z=torch.cat([checkpoint(encode_cpu,part,use_reentrant=False) if training else
+                                 encode_cpu(part) for part in x.split(config.microbatch)],dim=0)
                     prev=torch.cat((y.new_tensor([previous]),y[:-1])).unsqueeze(0)
                     logits,_,next_state=model.recurrent_features(z.unsqueeze(0),state,previous_actions=prev)
                     previous=int(data["actions"][stop-1])
@@ -82,7 +84,7 @@ def _epoch(adapter,items,config,optimizer=None,scaler=None,cancel=None,progress=
                     optimizer.zero_grad(set_to_none=True)
                     scaler.scale(loss).backward()
                     scaler.unscale_(optimizer)
-                    torch.nn.utils.clip_grad_norm_(model.parameters(),.5,error_if_nonfinite=True)
+                    torch.nn.utils.clip_grad_norm_(model.parameters(),.5,error_if_nonfinite=not scaler.is_enabled())
                     scaler.step(optimizer)
                     scaler.update()
                 state=_detach(next_state)
@@ -133,11 +135,13 @@ def expert_batches(adapter,items,sequence_length,microbatch):
             for data in iter_chunks(path,meta):
                 for start in range(0,len(data["actions"]),sequence_length):
                     stop=min(start+sequence_length,len(data["actions"]))
-                    x=torch.from_numpy(data["frames"][start:stop]).to(adapter.device,dtype=torch.float32).div_(255)
+                    x=torch.from_numpy(data["frames"][start:stop])
                     y=torch.as_tensor(data["actions"][start:stop],device=adapter.device,dtype=torch.long)
                     prev=torch.cat((y.new_tensor([previous]),y[:-1])).unsqueeze(0)
                     with torch.autocast(device_type=adapter.device.type,dtype=torch.bfloat16 if adapter.precision=="bf16" else torch.float16,enabled=adapter.precision!="fp32"):
-                        z=torch.cat([checkpoint(model.encode_frames,p,use_reentrant=False) for p in x.split(microbatch)])
+                        def encode_cpu(part):
+                            return model.encode_frames(part.to(adapter.device,dtype=torch.float32).div_(255))
+                        z=torch.cat([checkpoint(encode_cpu,p,use_reentrant=False) for p in x.split(microbatch)])
                         logits,_,state=model.recurrent_features(z.unsqueeze(0),state,previous_actions=prev)
                         loss=torch.nn.functional.cross_entropy(logits[0].float(),y)
                     state=_detach(state)
@@ -168,6 +172,7 @@ def train(paths,output,*,config=None,device="auto",checkpoint=None,model_options
     adapter=ModelAdapter(factory,len(actions),device,checkpoint,config.seed,
                          precision=precision,model_options=model_options)
     torch=adapter.torch
+    precision=adapter.precision
     model=adapter.model
     # Critic parameters receive no CE gradient; shared encoder/GRU still change.
     optimizer=torch.optim.Adam(model.parameters(),lr=config.learning_rate)

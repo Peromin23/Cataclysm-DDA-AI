@@ -194,7 +194,7 @@ class CheckpointManager:
                             "на вкладке «Обучение PPO». Для нового оптимизатора используйте "
                             "«Запуск → Веса / checkpoint».")
             raise ValueError(message)
-        if not portable and data["ppo_config"] != asdict(trainer.config):
+        if not portable and ({"discount_seconds": 0.0} | data["ppo_config"]) != asdict(trainer.config):
             raise ValueError("Checkpoint PPO settings mismatch")
         if any(type(data[k]) is not int or data[k] < 0 for k in ("updates", "trained_steps")):
             raise ValueError("Invalid training counters")

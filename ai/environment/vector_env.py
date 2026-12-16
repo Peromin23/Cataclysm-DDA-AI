@@ -1,5 +1,6 @@
 """Parallel independent CDDA environments, each socket owned by one worker."""
 from concurrent.futures import ThreadPoolExecutor, wait
+import time
 import numpy as np
 
 from .env import CDDAEnv
@@ -42,6 +43,7 @@ class VectorCDDAEnv:
     def _batch(self, method, args):
         if self._closed:
             raise RuntimeError("Vector environment is closed")
+        started = time.monotonic()
         futures = {i: self._workers[i].submit(getattr(self._envs[i], method), *a)
                    for i, a in args.items()}
         # While a long action is running in one instance, renew the lease
@@ -51,6 +53,9 @@ class VectorCDDAEnv:
                 _, pending = wait(futures.values(), timeout=self._idle_keepalive_sec)
                 if not pending:
                     break
+                callback=getattr(self,'wait_callback',None)
+                if callback is not None:
+                    callback(method,[i for i,f in futures.items() if f in pending],time.monotonic()-started)
                 # A single-slot reset/recovery also holds the manager lock.
                 # Renew leases of healthy slots outside this operation as well.
                 pulses = [self._workers[i].submit(self._envs[i].idle_heartbeat)

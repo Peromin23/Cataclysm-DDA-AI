@@ -151,6 +151,8 @@ class ManagedEnv(CDDAEnv):
         super().__init__(slot.port, slot.token, timeout_ms=config["socket_timeout_ms"],
                          step_timeout=config["step_timeout_sec"], reset_timeout=self.startup_timeout,
                          observation_height=config["observation_height"])
+        self._client.step_guard = self._alive
+        self.last_action_ms = 0.0
         self.steps = self.episodes = 0
         self.action_seconds = self.game_seconds = 0.0
         self.character_seconds = 0.0
@@ -201,7 +203,9 @@ class ManagedEnv(CDDAEnv):
             self._alive()
             raise
         self.steps += 1
-        self.action_seconds += time.monotonic() - start
+        duration=time.monotonic()-start
+        self.last_action_ms=duration*1000
+        self.action_seconds += duration
         elapsed = float(result[-1].get("game_elapsed_seconds", 0))
         self.game_seconds += elapsed
         self.character_seconds += elapsed
@@ -236,7 +240,7 @@ class ManagedEnv(CDDAEnv):
 
     def metrics(self):
         return dict(steps=self.steps, episodes=self.episodes,
-                    mean_action_sec=self.action_seconds / max(1, self.steps),
+                    mean_action_sec=self.action_seconds / max(1, self.steps), last_action_ms=self.last_action_ms,
                     steps_per_sec=self.steps / max(0.001, time.monotonic() - self.started),
                     game_seconds=self.game_seconds, character_seconds=self.character_seconds,
                     bridge_phase=self.bridge_status.get("phase"),

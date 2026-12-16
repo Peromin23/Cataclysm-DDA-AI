@@ -1,5 +1,6 @@
 """Bounded, identity-aligned event highlights; legacy agent replays remain readable."""
 from collections import defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import json
 import os
@@ -21,7 +22,7 @@ MAX_FRAME_BYTES = 2560*1440*3
 
 
 class ReplayRecorder:
-    def __init__(self, directory, frames=32, keep=50, reward_threshold=25.0):
+    def __init__(self, directory, frames=32, keep=50, reward_threshold=25.0, background=False):
         if type(frames) is not int or not 1 <= frames <= 256:
             raise ValueError("Invalid replay frame count")
         if type(keep) is not int or keep < 1:
@@ -36,6 +37,9 @@ class ReplayRecorder:
         self.highlight_sequence = 0
         self.best_seconds = 0.0
         self.last_path = None
+        self.writer = ThreadPoolExecutor(max_workers=1,thread_name_prefix='replay-writer') if background else None
+        self.pending = None
+        self.dropped = 0
 
     def reset(self, slot):
         self.windows.pop(slot, None)
@@ -76,7 +80,33 @@ class ReplayRecorder:
             tags.append("high_reward")
         return tags
 
+    def poll(self):
+        if self.pending is not None and self.pending.done():
+            future,self.pending=self.pending,None
+            return future.result()
+        return None
+
+    def close(self):
+        try:
+            if self.pending is not None:
+                self.pending.result()
+                self.pending=None
+        finally:
+            if self.writer is not None:
+                self.writer.shutdown(wait=True,cancel_futures=False)
+                self.writer=None
+
     def _save(self, write):
+        if self.writer is None:
+            return self._save_sync(write)
+        self.poll()
+        if self.pending is not None:
+            self.dropped+=1
+            return None
+        self.pending=self.writer.submit(self._save_sync,write)
+        return None
+
+    def _save_sync(self, write):
         self.directory.mkdir(parents=True, exist_ok=True)
         require_plain(self.directory)
         path = self.directory / f"replay-{uuid.uuid4().hex}.npz"
@@ -154,9 +184,15 @@ class ReplayRecorder:
             return self._record_highlight(slot, row, action, name, seconds, highlight)
         obs, reward, terminated, truncated, info = row
         ring = self.windows[slot]
+        if ring and ring[-1][0].shape != before[-1].shape:
+            ring.clear()
         ring.append((retain_frame(before[-1]), dict(step=info["step_id"], action=int(action),
             action_name=name, reward=float(reward), game_seconds=float(seconds),
             synthetic_terminal=bool(info.get("synthetic_terminal",False)))))
+        # Keep legacy fallback clips within a bounded decoded size as well.
+        limit=max(1,HIGHLIGHT_DECODE_BYTES//before[-1].nbytes-1)
+        while len(ring)>limit:
+            ring.popleft()
         tags = self._tags(reward, terminated, truncated, info, seconds)
         if not tags:
             return None
@@ -230,7 +266,7 @@ def load_replay(path):
         modern = "packed.npy" in archive.namelist()
     if modern:
         return _load_highlight(path)
-    data=load_npz(path,dict(frames=lambda s,d:len(s)==4 and 1<=s[0]<=257 and s[1]==3 and 1<=s[2]<=480 and 1<=s[3]<=640 and d==np.dtype(np.uint8),
+    data=load_npz(path,dict(frames=lambda s,d:len(s)==4 and 1<=s[0]<=257 and s[1]==3 and 1<=s[2]<=1080 and 1<=s[3]<=1920 and s[0]*s[1]*s[2]*s[3]<=max(HIGHLIGHT_DECODE_BYTES,257*3*480*640) and d==np.dtype(np.uint8),
                             metadata=lambda s,d:s==() and d.kind=="U" and d.itemsize<=2*MIB),
                   257*3*480*640+3*MIB)
     metadata=json.loads(str(data["metadata"].item()))
