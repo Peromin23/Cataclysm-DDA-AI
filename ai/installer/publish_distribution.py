@@ -101,6 +101,9 @@ def main():
     p.add_argument("--output",required=True,type=Path)
     p.add_argument("--require-current-head",action="store_true",help="Refuse stale scheduled releases")
     p.add_argument("--qualify-only",action="store_true",help="Validate candidate without creating a release")
+    modes=p.add_mutually_exclusive_group()
+    modes.add_argument("--full-qualification",action="store_true")
+    modes.add_argument("--fast-qualification",action="store_true")
     args=p.parse_args()
     out=args.output.resolve();out.mkdir(parents=True,exist_ok=True)
     manifests=release_manifests()
@@ -177,12 +180,19 @@ def main():
         return
     previous_head=previous["agent"]["version"] if previous else None
     changes=change_notes(previous_head,args.head)
+    qualification = (
+        "Exact-revision quick tests, security audit, real-game integration, four CPU PPO updates and recovery fault injection passed. Optional capture/performance checks depend on requested markers."
+        if args.full_qualification else
+        "Quick Python/C++ and synthetic PPO tests, security audit, Studio construction, and short real-game ASCII and Full HD smoke checks passed. Extended PPO, recovery and performance trials are not release gates."
+        if args.fast_qualification else
+        "Candidate package qualification only; consult CI for separate game, model and security checks."
+    )
     notes=(f"## Components\n\nGame v{game['display_version']} — {game['version'][:9]}\n"
            f"Agent v{agent_version} — {args.head[:9]}\n"
            f"Installer v{installer_version}\n\n"
            f"## Changes\n\n{changes}\n\n"
            f"[Changelog](https://github.com/{REPO}/blob/{args.head}/CHANGELOG.md)\n\n"
-           "## Qualification\n\nExact-revision checks include quick tests and security audit, Windows SDL reference capture, real-game visible/hidden operation and highlight recording, four CPU PPO updates, and recovery fault injection. Candidate CPU clean installation, Studio startup and idempotent reinstall are also verified before publication. CUDA and gameplay-quality qualification remain separate.\n\n"
+           f"## Qualification\n\n{qualification} Candidate CPU clean installation, Studio startup and idempotent reinstall are verified before publication. CUDA and gameplay-quality qualification remain separate.\n\n"
            f"[Exact-revision CI checks](https://github.com/{REPO}/commit/{args.head}/checks) · [Distribution run](https://github.com/{REPO}/actions/runs/{os.environ.get('GITHUB_RUN_ID','')})\n\n"
            "## Download and sources\n\n"
            f"Game archive: {game['url']}\n"

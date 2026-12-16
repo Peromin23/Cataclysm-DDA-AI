@@ -12,7 +12,7 @@ concurrency:
 jobs:
   build:
     # Heavy builds require a deliberate operator dispatch, tag or commit marker.
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/ai-build-') || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[ai-build]'))
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/ai-build-') || (github.ref == 'refs/heads/main' && (contains(github.event.head_commit.message, '[ai-build]') || (contains(github.event.head_commit.message, '[ai-release-after-tests]') && !contains(github.event.head_commit.message, '[ai-reuse-build]'))))
     runs-on: windows-2022
     timeout-minutes: 180
     steps:
@@ -101,7 +101,7 @@ jobs:
   game-smoke:
     # For a combined request, test the new binary, never the older artifact.
     needs: build
-    if: always() && github.ref == 'refs/heads/main' && (contains(github.event.head_commit.message, '[ai-smoke]') || contains(github.event.head_commit.message, '[ai-model-smoke]') || contains(github.event.head_commit.message, '[ai-gui-smoke]') || contains(github.event.head_commit.message, '[ai-stress]') || (contains(github.event.head_commit.message, '[ai-replay]') || contains(github.event.head_commit.message, '[ai-performance]') || contains(github.event.head_commit.message, '[ai-highlight-smoke]'))) && (needs.build.result == 'success' || needs.build.result == 'skipped')
+    if: always() && github.ref == 'refs/heads/main' && (contains(github.event.head_commit.message, '[ai-smoke]') || contains(github.event.head_commit.message, '[ai-model-smoke]') || contains(github.event.head_commit.message, '[ai-gui-smoke]') || contains(github.event.head_commit.message, '[ai-stress]') || (contains(github.event.head_commit.message, '[ai-replay]') || contains(github.event.head_commit.message, '[ai-performance]') || contains(github.event.head_commit.message, '[ai-highlight-smoke]') || contains(github.event.head_commit.message, '[ai-hd-benchmark]'))) && (needs.build.result == 'success' || needs.build.result == 'skipped')
     runs-on: windows-2022
     timeout-minutes: 240
     permissions:
@@ -302,3 +302,74 @@ jobs:
             !build/ai-smoke-report/**/save/**
           if-no-files-found: warn
           retention-days: 3
+
+  release-smoke:
+    needs: build
+    if: always() && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[ai-release-after-tests]') && !contains(github.event.head_commit.message, '[ai-full-qualification]') && (needs.build.result == 'success' || (needs.build.result == 'skipped' && contains(github.event.head_commit.message, '[ai-reuse-build]')))
+    runs-on: windows-2022
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    env:
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Download exact game build
+        if: needs.build.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: cdda-ai-windows-${{ github.sha }}
+          path: build/ai-install
+      - name: Reuse verified parent binary for Python or CI-only changes
+        if: needs.build.result == 'skipped'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BINARY_COMMIT: ${{ github.event.before }}
+        run: |
+          $comparison = gh api "repos/$env:GITHUB_REPOSITORY/compare/$env:BINARY_COMMIT...${env:GITHUB_SHA}" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $comparison.status -ne 'ahead' -or $comparison.files.Count -ge 300) { throw 'Cannot verify binary compatibility' }
+          foreach ($file in $comparison.files) {
+            if ($file.filename -notmatch '^(ai/|\.github/|README\.md$|README\.ru\.md$|CHANGELOG\.md$|CONTRIBUTING\.md$|CODE_OF_CONDUCT\.md$|ISSUES\.md$|SECURITY\.md$)') { throw "Game source changed: $($file.filename)" }
+          }
+          $runs = gh api "repos/$env:GITHUB_REPOSITORY/actions/workflows/cdda-ai-windows.yml/runs?head_sha=$env:BINARY_COMMIT&event=push&per_page=20" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot find prior build' }
+          $run = $runs.workflow_runs | Where-Object { $_.conclusion -eq 'success' -and $_.head_sha -eq $env:BINARY_COMMIT } | Sort-Object id -Descending | Select-Object -First 1
+          if (-not $run) { throw 'Prior successful build not found' }
+          gh run download $run.id --repo $env:GITHUB_REPOSITORY --name "cdda-ai-windows-$env:BINARY_COMMIT" --dir build/ai-install
+          exit $LASTEXITCODE
+      - name: Install runtime and check Studio
+        shell: pwsh
+        run: |
+          python -m pip install -r ai/requirements-environment.txt pillow
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python ai/tools/agent_gui.py --ui-check
+          exit $LASTEXITCODE
+      - name: Short real-game smoke (ASCII visible and Full HD hidden)
+        timeout-minutes: 12
+        shell: pwsh
+        run: |
+          $exe = @(Get-ChildItem build/ai-install -Recurse -Filter cataclysm-tiles.exe)
+          if ($exe.Count -ne 1) { throw 'Expected one game executable' }
+          $cfg = Get-Content ai/config/environment.json -Raw | ConvertFrom-Json
+          $cfg.executable = $exe[0].FullName
+          $cfg.keep_worlds = $false
+          $cfg | ConvertTo-Json -Depth 10 | Set-Content build/release-smoke-config.json -Encoding utf8
+          python -u ai/tools/benchmark.py --config build/release-smoke-config.json --profile performance --instances 1 --steps 5 --frame-source ascii --observation-height 480 --visible --scripted --output build/release-smoke/ascii
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -u ai/tools/benchmark.py --config build/release-smoke-config.json --profile performance --instances 1 --steps 5 --frame-source human --observation-height 1080 --offscreen --scripted --output build/release-smoke/full-hd
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cdda-ai-release-smoke-${{ github.sha }}
+          path: build/release-smoke/**/summary.json
+          if-no-files-found: warn
+          retention-days: 7

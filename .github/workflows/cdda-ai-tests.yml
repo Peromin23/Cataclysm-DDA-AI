@@ -91,7 +91,7 @@ jobs:
           retention-days: 7
 
   security:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[ai-audit]')
+    if: github.event_name == 'workflow_dispatch' || (contains(github.event.head_commit.message, '[ai-audit]') || contains(github.event.head_commit.message, '[ai-release-after-tests]'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

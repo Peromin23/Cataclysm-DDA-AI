@@ -4,11 +4,13 @@ import os
 import subprocess
 import time
 
+FULL=os.environ.get("FULL_QUALIFICATION")=="true"
 REQUIRED={
     "cdda-ai-tests.yml": {"test","model","security"},
-    "cdda-ai-windows.yml": {"game-smoke"},
-    "cdda-ai-training.yml": {"training","recovery"},
+    "cdda-ai-windows.yml": {"game-smoke"} if FULL else {"release-smoke"},
 }
+if FULL:
+    REQUIRED["cdda-ai-training.yml"]={"training","recovery"}
 REPO=os.environ["GITHUB_REPOSITORY"]
 HEAD=os.environ["GITHUB_SHA"]
 
@@ -44,7 +46,7 @@ def main():
         if not pending:
             return
         print("Waiting:", "; ".join(pending),flush=True)
-        time.sleep(60)
+        time.sleep(15)
     raise RuntimeError("Qualification gate timed out")
 
 
