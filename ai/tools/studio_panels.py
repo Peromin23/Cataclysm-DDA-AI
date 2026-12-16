@@ -58,6 +58,12 @@ def reward_diagnostic_lines(row):
             lines.append((f"  Не объяснено деталями: {residual:+.6g}","negative"))
     heading("Накоплено за текущий эпизод")
     amounts(row.get("episode_reward_details",{}))
+    peak=row.get("peak_reward")
+    if peak:
+        heading(f"Максимальная награда за действие: {peak['reward']:+.6g} | эп. {peak['episode']}, шаг {peak['step']} | {peak['action']} | {peak['seconds']:.1f} с")
+        amounts(peak.get("details",{}))
+        if peak.get("omitted"):
+            lines.append((f"  Событий вне лимита журнала: {peak['omitted']} (суммы учтены)",""))
     heading("Последние 20 значимых переходов (включая прошлые эпизоды)")
     for item in reversed(row.get("recent_rewards",[])):
         heading(f"Эп. {item['episode']} / шаг {item['step']} | {item['action']} | {item['reward']:+.6g} | {item['seconds']:.1f} с")
