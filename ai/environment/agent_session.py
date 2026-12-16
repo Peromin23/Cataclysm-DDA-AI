@@ -56,6 +56,8 @@ class AgentSession:
         self.last_transitions = {}
         self.action_counts = Counter()
         self.reward_totals = Counter()
+        self.session_reward = 0.0
+        self.session_reward_details = Counter()
         self.activity_totals = Counter()
         self.activity_events = Counter()
         self.episode_history = deque(maxlen=2000)
@@ -122,6 +124,8 @@ class AgentSession:
         self.events.clear()
         self.action_counts.clear()
         self.reward_totals.clear()
+        self.session_reward = 0.0
+        self.session_reward_details.clear()
         self.activity_totals.clear()
         self.activity_events.clear()
         self.episode_history.clear()
@@ -864,6 +868,8 @@ class AgentSession:
         record["steps"] += 1
         record["episode_steps"] += 1
         record["total_reward"] += float(reward)
+        record["session_reward"] = record.get("session_reward", 0.0) + float(reward)
+        self.session_reward += float(reward)
         record["episode_reward"] += float(reward)
         record.update(reward=float(reward), action=int(action),
                       value=None if value is None else float(value),
@@ -877,11 +883,14 @@ class AgentSession:
         details = dict(info.get("reward_details", {}))
         if not details:
             details = dict(info.get("reward_breakdown", {}))
+        self.session_reward_details.update(details)
         accumulated = dict(record.get("episode_reward_details", {}))
+        session_details = dict(record.get("session_reward_details", {}))
         for key, amount in details.items():
             accumulated[key] = accumulated.get(key, 0.0) + float(amount)
+            session_details[key] = session_details.get(key, 0.0) + float(amount)
         events = [dict(event) for event in info.get("reward_events", [])]
-        record.update(episode_reward_details=accumulated, last_reward_details=details,
+        record.update(episode_reward_details=accumulated, session_reward_details=session_details, last_reward_details=details,
                       last_reward_events=events, last_reward_step=info["step_id"],
                       last_reward_game_seconds=float(info.get("game_elapsed_seconds", 0.0)))
         # Do not let a stream of tiny idle penalties evict important events.
@@ -1221,6 +1230,7 @@ class AgentSession:
                     settings_status=self.settings_status, settings_pending=self.pending_settings is not None,
                     active_slots=len(self.records), autoscale=bool(self.autonomy and self.autonomy.config.autoscale),
                     elapsed=time.monotonic()-self.started, policy=self.policy, device=self.device,
+                    session_reward=self.session_reward, session_reward_details=dict(self.session_reward_details),
                     inference_ms=self.inference_ms, game_ms=self.game_ms,
                     events=list(self.events),
                     training=None if self.trainer is None else dict(self.trainer.status(),
