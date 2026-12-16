@@ -830,7 +830,7 @@ def main():
         detail.set(detail.get()+"\n"+" | ".join(f"{label}: {fmt(needs.get(key),1)}%" for key,label in
                    (("health","Здоровье"),("hydration","Вода"),("nutrition","Питание"),("alertness","Бодрость"))))
         from studio_panels import reward_diagnostic_lines
-        diagnostic = reward_diagnostic_lines(r)
+        diagnostic = reward_diagnostic_lines(r, s.get('session_reward_details', {}))
         signature = (r["index"], diagnostic)
         if getattr(reward_text,"diagnostic_signature",None)!=signature:
             old_position=reward_text.yview()[0]
