@@ -58,6 +58,8 @@ def reward_diagnostic_lines(row):
             lines.append((f"  Не объяснено деталями: {residual:+.6g}","negative"))
     heading("Накоплено за текущий эпизод")
     amounts(row.get("episode_reward_details",{}))
+    heading("Накоплено с запуска (только этот агент)")
+    amounts(row.get("session_reward_details",{}))
     peak=row.get("peak_reward")
     if peak:
         heading(f"Максимальная награда за действие: {peak['reward']:+.6g} | эп. {peak['episode']}, шаг {peak['step']} | {peak['action']} | {peak['seconds']:.1f} с")
@@ -293,7 +295,12 @@ class StudioPanels:
         total = snapshot["total_steps"]
         crashes = sum(r.get("crashes",0) for r in snapshot["rows"])
         finished = sum(r.get("episodes",0) for r in snapshot["rows"])
-        self.latest = dict(st, total_steps=total, crashes=crashes, finished=finished)
+        self.latest = dict(st, total_steps=total, crashes=crashes, finished=finished,
+                           session_reward=snapshot.get("session_reward",0),
+                           session_reward_details=snapshot.get("session_reward_details",{}),
+                           reward_diagnostics=[{k:r[k] for k in ("index","needs","episode_reward_details",
+                               "session_reward","session_reward_details","recent_rewards","peak_reward",
+                               "last_reward_details","last_reward_events") if k in r} for r in snapshot["rows"]])
         summary = (f"Действий: {total} | Завершено эпизодов: {finished} | Вылетов: {crashes} | "
                    f"Без продвижения времени: {100*st['no_time_steps']/max(1,total-crashes):.1f}% | "
                    f"Игровое время: {st['game_seconds']/3600:.2f} ч")
