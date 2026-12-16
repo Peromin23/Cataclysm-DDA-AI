@@ -2,10 +2,10 @@ name: CDDA AI quick tests
 on:
   push:
     branches: [main]
-    paths: ['ai/**', 'src/**', 'README*.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'SECURITY.md', 'ISSUES.md', 'CODE_OF_CONDUCT.md', '.github/workflows/cdda-ai-tests.yml']
+    paths: ['ai/**', 'src/**', 'README*.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'SECURITY.md', 'ISSUES.md', 'CODE_OF_CONDUCT.md', '.github/workflows/cdda-ai-*.yml']
   pull_request:
     branches: [main]
-    paths: ['ai/**', 'src/**', 'README*.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'SECURITY.md', 'ISSUES.md', 'CODE_OF_CONDUCT.md', '.github/workflows/cdda-ai-tests.yml', '.github/workflows/cdda-ai-distribution.yml']
+    paths: ['ai/**', 'src/**', 'README*.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'SECURITY.md', 'ISSUES.md', 'CODE_OF_CONDUCT.md', '.github/workflows/cdda-ai-*.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -27,7 +27,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libzmq3-dev nlohmann-json3-dev xvfb
-          python -m pip install -r ai/requirements-environment.txt pillow
+          python -m pip install -r ai/requirements-environment.txt pillow PyYAML==6.0.2
+      - name: Validate AI workflows and reject duplicate YAML keys
+        run: python ai/tools/check_workflows.py
       - name: Compile independent C++ tests and wire fixture
         run: |
           cmake -S ai/tests -B build/ai-tests -DCMAKE_BUILD_TYPE=Debug -DBRIDGE_TRANSPORT_TEST=ON
