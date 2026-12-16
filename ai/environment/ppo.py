@@ -234,6 +234,7 @@ class PPOTrainer:
         self.trained_steps = 0
         self.metrics = {}
         self.failed = False
+        self.early_update = False
         self.expert_items=[]
         self.expert_stream=None
 
@@ -268,6 +269,7 @@ class PPOTrainer:
 
     def discard(self):
         self.buffer.clear()
+        self.early_update=False
         self.adapter.clear_cache()
 
     def _forward(self, windows):
@@ -402,7 +404,7 @@ class PPOTrainer:
 
     @property
     def due(self):
-        return len(self.buffer.rows) >= self.slots*self.config.horizon
+        return bool(self.buffer.rows) and (self.early_update or len(self.buffer.rows) >= self.slots*self.config.horizon)
 
     def update(self, *, progress=None, cancel=None):
         if self.failed or not self.due:
@@ -527,7 +529,7 @@ class PPOTrainer:
 
     def status(self):
         return dict(config=asdict(self.config), collected=len(self.buffer.rows),
-                    target=self.slots*self.config.horizon, buffer_bytes=self.buffer.nbytes,
+                    target=len(self.buffer.rows) if self.early_update else self.slots*self.config.horizon, buffer_bytes=self.buffer.nbytes,
                     buffer_device_bytes=self.buffer.device_nbytes,
                     updates=self.updates, trained_steps=self.trained_steps,
                     failed=self.failed, **self.metrics)

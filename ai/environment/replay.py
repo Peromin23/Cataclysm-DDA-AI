@@ -268,7 +268,7 @@ def load_replay(path):
         return _load_highlight(path)
     data=load_npz(path,dict(frames=lambda s,d:len(s)==4 and 1<=s[0]<=257 and s[1]==3 and 1<=s[2]<=1080 and 1<=s[3]<=1920 and s[0]*s[1]*s[2]*s[3]<=max(HIGHLIGHT_DECODE_BYTES,257*3*480*640) and d==np.dtype(np.uint8),
                             metadata=lambda s,d:s==() and d.kind=="U" and d.itemsize<=2*MIB),
-                  257*3*480*640+3*MIB)
+                  max(HIGHLIGHT_DECODE_BYTES,257*3*480*640)+3*MIB)
     metadata=json.loads(str(data["metadata"].item()))
     frames=data["frames"]
     if (metadata.get("format") not in ("cdda-replay-v1","cdda-replay-v2") or frames.dtype!=np.uint8

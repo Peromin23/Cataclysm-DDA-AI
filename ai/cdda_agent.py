@@ -19,7 +19,8 @@ class CNNEncoder(nn.Module):
         strides=(2, 1, 1),                 # Шаги свёрток
         pool_size=2,                      # Окно MaxPool2d
         adaptive_pool_size=(4, 4),         # Итоговый размер карт признаков
-        feature_size=256                   # Размер вектора признаков
+        feature_size=256,                  # Размер вектора признаков
+        multiscale=False
     ):
         super().__init__()
 
@@ -53,6 +54,13 @@ class CNNEncoder(nn.Module):
         )
 
         # Преобразуем карты признаков в компактный вектор.
+        self.multiscale = multiscale
+        if multiscale:
+            # Keep fine local maxima alongside global average features, using
+            # a cheap channel bottleneck rather than a second full RGB encoder.
+            detail_size=tuple(min(24,2*v) for v in adaptive_pool_size)
+            self.detail_projection=nn.Sequential(nn.Conv2d(conv_channels[2],16,1),nn.ReLU(),
+                nn.AdaptiveMaxPool2d(detail_size),nn.Flatten(),nn.Linear(16*detail_size[0]*detail_size[1],feature_size))
         self.projection = nn.Sequential(
             nn.Flatten(),
             nn.Linear(
@@ -63,9 +71,11 @@ class CNNEncoder(nn.Module):
         )
 
     def forward(self, x):
-        x = self.features(x)
-        x = self.projection(x)
-        return x
+        if self.multiscale:
+            for i in range(len(self.features)-1):
+                x=self.features[i](x)
+            return self.projection(self.features[-1](x))+self.detail_projection(x)
+        return self.projection(self.features(x))
 
 
 class TemporalEncoder(nn.Module):
@@ -118,7 +128,8 @@ class CDDAAgent(nn.Module):
         memory_enabled=False,
         memory_slots=512,
         memory_dimension=256,
-        memory_read_heads=1
+        memory_read_heads=1,
+        multiscale=False
     ):
         super().__init__()
         for name,value,maximum in (("num_actions",num_actions,1024),("cnn_feature_size",cnn_feature_size,1024),("gru_hidden_size",gru_hidden_size,2048),("gru_num_layers",gru_num_layers,4)):
@@ -128,7 +139,9 @@ class CDDAAgent(nn.Module):
             raise ValueError("Invalid adaptive pooling dimensions")
         if type(mlp_heads) is not bool:
             raise ValueError("Invalid mlp_heads")
-        self.cnn = CNNEncoder(feature_size=cnn_feature_size, adaptive_pool_size=adaptive_pool_size)
+        if type(multiscale) is not bool:
+            raise ValueError('Invalid multiscale switch')
+        self.cnn = CNNEncoder(feature_size=cnn_feature_size, adaptive_pool_size=adaptive_pool_size, multiscale=multiscale)
         self.temporal = TemporalEncoder(
             input_size=cnn_feature_size,
             hidden_size=gru_hidden_size,

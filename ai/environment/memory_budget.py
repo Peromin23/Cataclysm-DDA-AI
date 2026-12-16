@@ -35,7 +35,9 @@ def estimate_memory(slots, config, model, replay_frames=32):
     width = min(config.sequence_length,config.minibatch) if recurrent else config.microbatch*HISTORY
     staging = 2*width*frame_bytes
     base = fifo+replay+hidden+staging
-    return dict(transitions=transitions, typical_bytes=base+ordinary_frames*frame_bytes+bank,
+    # Lower bound for RGB staging only; activation/parameter/optimizer memory is additional.
+    gpu_input=4*frame_bytes*config.microbatch*(1 if recurrent else HISTORY)
+    return dict(transitions=transitions, gpu_input_bytes=gpu_input, typical_bytes=base+ordinary_frames*frame_bytes+bank,
                 upper_buffer_bytes=base+worst_frames*frame_bytes+worst_bank,
                 rollout_bytes=ordinary_frames*frame_bytes, fifo_bytes=fifo,
                 replay_bytes=replay, hidden_bytes=hidden, bank_bytes=bank,

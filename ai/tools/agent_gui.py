@@ -210,7 +210,7 @@ def main():
         settings_widgets.append((w,"readonly" if choices else "normal"))
     for i,(key,label,default) in enumerate((("cache","Кэш признаков неизменного кадра CNN",True),
         ("deduplicate","Повторное использование одинаковых RGB кадров",True),
-        ("mlp","Раздельные MLP-головы Actor/Critic",False)),start=4):
+        ("mlp","Раздельные MLP-головы Actor/Critic",False),("multiscale","Многомасштабное CNN (локальные детали)",False)),start=4):
         var = tk.BooleanVar(value=default)
         model_vars[key] = var
         w = ttk.Checkbutton(model_tab,text=label,variable=var)
@@ -231,7 +231,7 @@ def main():
         w=ttk.Combobox(model_tab,textvariable=model_vars[key],values=choices,state="disabled")
         w.grid(row=row,column=1,sticky="w")
         bank_widgets.append(w)
-    ttk.Label(model_tab,text="Изменение сетки, GRU или голов требует совместимых весов. Stateful GRU: память на весь эпизод. FIFO: 10 кадров для просмотра.\nКэш, дедупликацию и размер микробатча можно применить на вкладке «Запуск».").grid(row=7,column=0,columnspan=2,sticky="w",pady=10)
+    ttk.Label(model_tab,text="Изменение сетки, GRU или голов требует совместимых весов. Stateful GRU: память на весь эпизод. FIFO: 10 кадров для просмотра.\nКэш, дедупликацию и размер микробатча можно применить на вкладке «Запуск».").grid(row=13,column=0,columnspan=2,sticky="w",pady=10)
     train_tab_page,train_tab=scroll_form(tabs)
     tabs.add(train_tab_page,text="Обучение PPO")
     ppo_vars = {}
@@ -457,7 +457,7 @@ def main():
 
     def model_options():
         return dict(adaptive_pool_size=tuple(map(int,model_vars["pool"].get().split("x"))),
-                    gru_hidden_size=int(model_vars["hidden"].get()),mlp_heads=model_vars["mlp"].get(),
+                    gru_hidden_size=int(model_vars["hidden"].get()),mlp_heads=model_vars["mlp"].get(),multiscale=model_vars["multiscale"].get(),
                     memory_enabled=model_vars["memory_enabled"].get(),memory_slots=int(model_vars["memory_slots"].get()),
                     memory_dimension=int(model_vars["memory_dimension"].get()),memory_read_heads=int(model_vars["memory_read_heads"].get()))
 
@@ -627,6 +627,7 @@ def main():
             model_vars['pool'].set('x'.join(map(str,a.get('adaptive_pool_size',[4,4]))))
             model_vars['hidden'].set(str(a.get('gru_hidden_size',256)))
             model_vars['mlp'].set(bool(a.get('mlp_heads',False)))
+            model_vars['multiscale'].set(bool(a.get('multiscale',False)))
             for k,default in (('memory_enabled',False),('memory_slots',512),('memory_dimension',256),('memory_read_heads',1)):
                 model_vars[k].set(bool(a.get(k,default)) if k=='memory_enabled' else str(a.get(k,default)))
         if info.get('kind')=='BC checkpoint':
@@ -807,8 +808,9 @@ def main():
         if not table.selection() and table.get_children():
             table.selection_set(table.get_children()[0])
         r = s["rows"][s["selected"]]
+        actual_size="" if s.get("rgb") is None else f" | {s['rgb'].shape[1]}×{s['rgb'].shape[0]}"
         preview_caption.set(f"#{r['index']+1} | полученный FIFO {s['history']}/9 | "
-                            f"эпизод {r['episode_id']}, шаг {r['step_id']} | {r['capture_profile']}"
+                            f"эпизод {r['episode_id']}, шаг {r['step_id']} | {r['capture_profile']}"+actual_size
                             + (" | последнее доступное наблюдение" if r["fault"] else ""))
         if tabs.select()==str(instances) and preview_enabled.get() and s['rgb'] is not None:
             w,h=max(1,right.winfo_width()-12),max(1,preview.winfo_height())
@@ -919,11 +921,11 @@ def main():
         if name=="hd":
             policy.set("training");source.set("human");observation_resolution.set("1080p");count.set("5")
             device.set("auto");hidden.set(True);model_vars["precision"].set("auto")
-            model_vars["pool"].set("6x8");model_vars["microbatch"].set("1");ppo_vars["microbatch"].set("1");ppo_vars["horizon"].set("128")
+            model_vars["pool"].set("6x8");model_vars["multiscale"].set(True);model_vars["microbatch"].set("1");ppo_vars["microbatch"].set("1");ppo_vars["horizon"].set("128")
             ppo_vars["gamma"].set("0.999");ppo_vars["gae_lambda"].set("0.98")
             eval_vars["interval"].set("0");keep.set(False)
         elif name=="cpu":
-            source.set("ascii");observation_resolution.set("480p")
+            source.set("ascii");observation_resolution.set("480p");model_vars["multiscale"].set(False)
             policy.set("training");device.set("cpu");count.set("1");model_vars["precision"].set("fp32")
             model_vars["memory_enabled"].set(False);model_vars["microbatch"].set("1")
             ppo_vars["horizon"].set("128");ppo_vars["microbatch"].set("1")
@@ -989,6 +991,8 @@ def main():
                     text+=" ВНИМАНИЕ: возможна нехватка памяти."
             except (ImportError,OSError):
                 pass
+            if "gpu_input_bytes" in b:
+                text+=f" Вход GPU на микробатч: минимум {b['gpu_input_bytes']/1048576:.0f} МиБ FP32."
             budget_text.set(text+" Без активаций модели, PyTorch и прочих процессов. Реальное потребление зависит от мира.")
         except Exception as exc:
             budget_text.set("Проверьте параметры: "+str(exc))
@@ -1004,7 +1008,7 @@ def main():
         rows=(last_snapshot or {}).get("rows",[])
         fault=bool(rows and rows[min(selected(),len(rows)-1)].get("fault"))
         failed=bool(((last_snapshot or {}).get("training") or {}).get("failed"))
-        key=(busy,controller.kind,controller.active,controller.running,controller.stopping,controller.closing,ready,manual,recording,manual_wait_frame,model_vars["memory_enabled"].get(),policy.get(),fault,failed)
+        key=(busy,controller.kind,controller.active,controller.running,controller.stopping,controller.closing,ready,manual,recording,manual_wait_frame,model_vars["memory_enabled"].get(),policy.get(),source.get(),fault,failed)
         if controls_key==key:return
         controls_key=key
         idle=not controller.active and not busy and not controller.stopping and not controller.closing

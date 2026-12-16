@@ -65,12 +65,14 @@ jobs:
       - name: Qualify candidate and publish durable prerelease
         env:
           GH_TOKEN: ${{ github.token }}
+          HEAD_MESSAGE: ${{ github.event.head_commit.message }}
         shell: pwsh
         run: |
           [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
           $extra = @()
           if ('${{ contains(github.event.head_commit.message, '[ai-release-after-tests]') }}' -eq 'true') {
             $binary = if ('${{ contains(github.event.head_commit.message, '[ai-reuse-build]') }}' -eq 'true') { '${{ github.event.before }}' } else { $env:GITHUB_SHA }
+            if ('${{ contains(github.event.head_commit.message, '[ai-reuse-build]') }}' -eq 'true' -and $env:HEAD_MESSAGE -match '\[ai-binary:([a-f0-9]{40})\]') { $binary=$Matches[1] }
             $extra += @('--game-commit', "$binary", '--require-current-head')
             if ('${{ contains(github.event.head_commit.message, '[ai-full-qualification]') }}' -eq 'true') { $extra += '--full-qualification' }
             else { $extra += '--fast-qualification' }

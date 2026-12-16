@@ -47,6 +47,7 @@ class AgentSession:
         self.actions = load_manifest()[0]
         self.inference_ms = self.game_ms = 0.0
         self.processing_ms = self.reset_ms = 0.0
+        self.next_pressure_check=0.0
         self.policy = ""
         self.device = ""
         self.started = 0.0
@@ -137,6 +138,7 @@ class AgentSession:
         self.last_attempt = []
         self.inference_ms = self.game_ms = 0.0
         self.processing_ms = self.reset_ms = 0.0
+        self.next_pressure_check=0.0
         self.rng = np.random.default_rng(seed)
         self.policy = policy
         self.observation_shape = SHAPE
@@ -204,6 +206,9 @@ class AgentSession:
                 expected=dict(factory=factory,architecture=architecture(factory,(inference_options or {}).get('model_options')),manifest_hash=load_manifest()[2],observation_shape=list(self.observation_shape),rewards=rewards)
                 saved=compatibility(saved,True); expected=compatibility(expected,True)
                 changed=[k for k,v in expected.items() if saved.get(k)!=v and not (k=='rewards' and allow_reward_mismatch)]
+                profiles=saved.get('capture_profiles',[])
+                if profiles and any(p.startswith('human-') != (cfg.get('frame_source','ascii')=='human') for p in profiles):
+                    changed.append('capture_profiles')
                 if changed:
                     raise ValueError('Checkpoint несовместим до запуска игр: '+', '.join(changed)+'. Выберите новую модель или совместимые веса.')
             if ppo_config is not None and isinstance(manager, InstanceManager):
@@ -358,7 +363,7 @@ class AgentSession:
                     actions=dict((self.actions[i]["name"],n) for i,n in self.action_counts.items()),
                     rewards=dict(self.reward_totals),activity_rewards=dict(self.activity_totals),
                     activity_events=dict(self.activity_events),totals=totals,resources=resources,game_ram_mib=ram,
-                    inference_ms=self.inference_ms,game_ms=self.game_ms,steps_per_second=rate,
+                    inference_ms=self.inference_ms,game_ms=self.game_ms,processing_ms=self.processing_ms,reset_ms=self.reset_ms,steps_per_second=rate,
                     training=None if self.trainer is None else self.trainer.status(),
                     memory=memory,
                     needs=[dict(slot=i+1,step=info['step_id'],values=info.get('needs',{}))
@@ -787,10 +792,9 @@ class AgentSession:
         if self.trainer.failed or not self.faults:
             self.rollback()
         if self.faults:
-            self.trainer.discard()
             for index in list(self.faults):
                 try:
-                    self.recover(index, force=True)
+                    self.recover(index, force=True, automatic=True)
                 except Exception as exc:
                     self._event(f"Повтор восстановления #{index+1}: {exc}")
         a.guard(self, force=True)
@@ -1113,6 +1117,7 @@ class AgentSession:
         self.game_ms = (time.perf_counter() - t) * 1000
         processing_start=time.perf_counter()
         terminal_slots = []
+        invalid_transition=False
         for i, row in rows.items():
             try:
                 if self._transition(i, row, actions[i], values[i], probs[i]):
@@ -1120,6 +1125,7 @@ class AgentSession:
                 self.last_transitions[i] = row
             except Exception as exc:
                 failures[i] = exc
+                invalid_transition=True
         self.processing_ms=(time.perf_counter()-processing_start)*1000
         reset_start=time.perf_counter()
         if terminal_slots:
@@ -1159,10 +1165,14 @@ class AgentSession:
                     del failures[i]
                 except Exception as recovery_error:
                     failures[i] = recovery_error
+                    # Synthetic transition may have failed part-way through recording.
+                    invalid_transition=True
         if failures:
             self._finish_demo("unknown_transition")
-            if self.trainer is not None:
+            if self.trainer is not None and invalid_transition:
                 self.trainer.discard()
+            elif self.trainer is not None:
+                self._event('Сохранены подтверждённые переходы; сбойные игры будут перезапущены')
             for i, exc in failures.items():
                 self.faults[i] = str(exc)
                 diagnostic = exc.diagnostic() if isinstance(exc, InstanceLost) else dict(
@@ -1171,11 +1181,30 @@ class AgentSession:
                 self._history_call("event", self.total_steps, "instance_fault", dict(slot=i+1, **diagnostic))
                 self._event(f"#{i+1}: {type(exc).__name__}: {exc}")
             raise VectorError(self.last_transitions, failures)
+        if terminal_slots:
+            self._notify('rollout')
         if max(self.game_ms,self.processing_ms,self.reset_ms)>=1000:
             timing=dict(game_ms=self.game_ms,processing_ms=self.processing_ms,reset_ms=self.reset_ms,actions=self.last_attempt)
             self._history_call('event',self.total_steps,'slow_batch',timing)
             self._event(f"Долгий пакет: игра {self.game_ms:.0f} мс, обработка {self.processing_ms:.0f} мс, reset {self.reset_ms:.0f} мс")
             self._notify('rollout')
+        if self.trainer is not None and not self.trainer.due and self.autonomy is not None:
+            now=time.monotonic()
+            if now>=self.next_pressure_check:
+                self.next_pressure_check=now+1.0
+                try:
+                    import psutil
+                    available=psutil.virtual_memory().available
+                    reserve=self.autonomy.config.min_ram_mib*1048576
+                    frame_bytes=math.prod(self.observation_shape[1:])
+                    # Leave headroom for staging and a few further game frames.
+                    margin=max(256*1048576,frame_bytes*(len(self.records)*4+self.trainer.config.minibatch*2))
+                    minimum=len(self.records)*min(16,self.trainer.config.horizon)
+                    if reserve and available<reserve+margin and len(self.trainer.buffer.rows)>=minimum:
+                        self.trainer.early_update=True
+                        self._event(f"RAM: досрочный PPO, {len(self.trainer.buffer.rows)} переходов; свободно {available/1048576:.0f} МиБ")
+                except (ImportError,OSError):
+                    pass
         if self.trainer is not None and self.trainer.due:
             self.trainer.update(progress=self.progress, cancel=self.stop_event)
             if callable(getattr(self.model,'refresh_after_update',None)):
