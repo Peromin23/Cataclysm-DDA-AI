@@ -177,8 +177,8 @@ def main():
 
     ttk.Label(root,textvariable=metrics,padding=(12,4),wraplength=920).pack(fill="x")
     metrics_bar=ttk.Frame(root,padding=(8,4));metrics_bar.pack(fill="x")
-    metric_vars={k:tk.StringVar(value="—") for k in ("rate","steps","ppo","ram","vram","crashes")}
-    for key,label in (("rate","Действий/с"),("steps","Переходы"),("ppo","PPO"),("ram","RAM игр + агент"),("vram","VRAM"),("crashes","Вылеты")):
+    metric_vars={k:tk.StringVar(value="—") for k in ("rate","steps","ppo","ram","vram","crashes","reward")}
+    for key,label in (("rate","Действий/с"),("steps","Переходы"),("ppo","PPO"),("ram","RAM игр + агент"),("vram","VRAM"),("crashes","Вылеты"),("reward","Награда с запуска")):
         cell=ttk.LabelFrame(metrics_bar,text=label,padding=4);cell.pack(side="left",fill="x",expand=True,padx=2)
         ttk.Label(cell,textvariable=metric_vars[key],font=("TkDefaultFont",11,"bold")).pack()
     state_text=tk.StringVar(value="Готов")
@@ -390,7 +390,7 @@ def main():
     columns = ("slot", "state", "episode", "step", "action", "health", "hydration", "nutrition", "alertness", "reward", "total", "cpu", "ram", "restarts")
     table = ttk.Treeview(table_frame, columns=columns, show="headings", selectmode="browse", height=7)
     for col, label, width in zip(columns,
-            ("Порт", "Состояние", "Эпизод", "Шаг", "Действие", "HP %", "Вода %", "Еда %", "Бодр. %", "Награда", "Сумма", "CPU %", "RAM МиБ", "Рестарты"),
+            ("Порт", "Состояние", "Эпизод", "Шаг", "Действие", "Здор. %", "Вода %", "Еда %", "Бодр. %", "Награда", "Сумма", "CPU %", "RAM МиБ", "Рестарты"),
             (67, 85, 55, 55, 65, 50, 55, 55, 55, 75, 75, 60, 75, 65)):
         table.heading(col, text=label)
         table.column(col, width=width, minwidth=45, anchor="center", stretch=False)
@@ -760,7 +760,8 @@ def main():
         values=dict(rate=f"{rate:.2f}",steps=str(s["total_steps"]),ppo=str((s.get("training") or {}).get("updates","—")),
                     ram=f"{(ram+(s['agent_rss_mib'] or 0))/1024:.2f} ГиБ",
                     vram="—" if s["cuda_used_mib"] is None else f"{s['cuda_used_mib']/1024:.2f} ГиБ",
-                    crashes=str(sum(r.get("crashes",0) for r in s["rows"])))
+                    crashes=str(sum(r.get("crashes",0) for r in s["rows"])),
+                    reward=f"{s.get('session_reward',0):+.3f}")
         for key,value in values.items():
             if metric_vars[key].get()!=value:metric_vars[key].set(value)
         panels.update(s, rate, ram)
@@ -820,7 +821,7 @@ def main():
         breakdown = "  ".join(f"{k}: {v:+.3f}" for k,v in r["reward_breakdown"].items())
         detail.set(f"Последнее действие: {r['action_name']} | ID {r['action'] if r['action'] is not None else '—'}"
                    f" | P={fmt(r['probability'],4)} | V={fmt(r['value'],3)}\n"
-                   f"Награда эпизода: {r['episode_reward']:+.3f} | сессии: {r['total_reward']:+.3f}\n"
+                   f"Награда эпизода: {r['episode_reward']:+.3f} | с запуска: {r.get('session_reward',0):+.3f} | всего: {r['total_reward']:+.3f}\n"
                    f"{breakdown}\nPID {r['pid']} | возраст персонажа {fmt(r.get('character_seconds'),1)} с"
                    + (f"\nОшибка: {r['fault']}" if r["fault"] else ""))
         if tabs.select()!=str(instances):
@@ -1089,6 +1090,7 @@ def main():
                         weights.set("")
                         resume_path.set(saved)
                         auto_resume_path.set(saved)
+                        allow_reward_mismatch.set(False)
                         auto_resume_rewards.set(json.dumps(result.get("rewards", {}), ensure_ascii=False))
                         persist_settings()
                         status.set("Остановлено. Для следующего запуска выбран checkpoint: "+saved)
