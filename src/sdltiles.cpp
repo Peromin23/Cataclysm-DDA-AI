@@ -7116,6 +7116,9 @@ void catacurses::init_interface()
     if( cdda_ai::high_resolution_observation() ) {
         // Fresh managed generations have a fixed, versioned visual profile.
         get_options().get_option( "TILES" ).setValue( std::string( "UltimateCataclysm" ) );
+        if( get_option<std::string>( "TILES" ) != "UltimateCataclysm" ) {
+            throw std::runtime_error( "Full HD requires the UltimateCataclysm tileset; reinstall game data" );
+        }
         get_options().get_option( "USE_TILES" ).setValue( std::string( "true" ) );
         get_options().get_option( "USE_DISTANT_TILES" ).setValue( std::string( "false" ) );
         use_tiles = true;

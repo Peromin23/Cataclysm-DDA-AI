@@ -14,3 +14,7 @@ python ai/tools/benchmark.py --config ai/config/environment.json --profile model
 ```
 
 The Windows CI benchmark uses CPU inference on the hosted runner; it cannot establish CUDA throughput on the user's GPU. The existing RAM budget rejects unsafe configurations instead of silently changing PPO hyperparameters. Select a smaller horizon or fewer games when necessary. The default 480p configuration is retained for existing automated tests and economy runs.
+
+## Tileset packaging
+
+The Windows game package composes UltimateCataclysm from [pinned tileset sources](https://github.com/I-am-Erk/CDDA-Tilesets/tree/967a92b08518d0ff6ca5ee1d474b87929e2c6b40/gfx/UltimateCataclysm), includes its attribution and license, and checks its generated texture files. Native HD capture rejects a missing UltimateCataclysm option rather than silently accepting an ASCII fallback. A 1920×1080 frame is not itself proof that graphical tiles are present.
