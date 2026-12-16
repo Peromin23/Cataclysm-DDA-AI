@@ -779,14 +779,18 @@ class AgentSession:
                 break
 
     def stop(self):
-        # GUI stop is distinct from startup-error cleanup.
+        # GUI stop is distinct from startup-error cleanup. Return only a
+        # successfully saved checkpoint, never a partial optimizer update.
+        result = None
         try:
             if self.trainer is not None and not self.trainer.failed and self.checkpoints is not None:
                 self._notify('checkpoint')
-                self.save_checkpoint()
+                saved = self.save_checkpoint()
+                result = dict(checkpoint=saved, rewards=self.checkpoints.metadata.get("rewards", {}))
         finally:
             self._notify('closing')
             self.close()
+        return result
 
     def _manual_preview(self, obs, info, highlight):
         """Keep operator pixels separate from observations and recorded demonstrations."""
@@ -822,7 +826,9 @@ class AgentSession:
         self._manual_preview(obs, info, highlight)
         self.observations[i], self.infos[i] = obs, dict(info,previous_action=-1)
         self.records[i].update(episode_reward=0.0, reward=None, action=None,
-                               value=None, probability=None, episode_steps=0, episode_game_seconds=0.0)
+                               value=None, probability=None, episode_steps=0, episode_game_seconds=0.0,
+                               episode_reward_details={}, last_reward_details={}, last_reward_events=[],
+                               last_reward_step=None, last_reward_game_seconds=0.0)
         self.faults.pop(i, None)
 
     @property
@@ -866,6 +872,25 @@ class AgentSession:
         self.action_counts[int(action)] += 1
         for key, amount in info.get("reward_breakdown", {}).items():
             self.reward_totals[key] += float(amount)
+        # Keep the exact breakdown, including synthetic crash penalties, and
+        # a bounded journal of notable transitions even after an episode reset.
+        details = dict(info.get("reward_details", {}))
+        if not details:
+            details = dict(info.get("reward_breakdown", {}))
+        accumulated = dict(record.get("episode_reward_details", {}))
+        for key, amount in details.items():
+            accumulated[key] = accumulated.get(key, 0.0) + float(amount)
+        events = [dict(event) for event in info.get("reward_events", [])]
+        record.update(episode_reward_details=accumulated, last_reward_details=details,
+                      last_reward_events=events, last_reward_step=info["step_id"],
+                      last_reward_game_seconds=float(info.get("game_elapsed_seconds", 0.0)))
+        if events or abs(float(reward)) >= 0.1 or any(abs(float(v)) >= 0.1 for v in details.values()):
+            recent = list(record.get("recent_rewards", []))
+            recent.append(dict(episode=info["episode_id"], step=info["step_id"],
+                               action=self.actions[int(action)]["name"], reward=float(reward),
+                               seconds=record["last_reward_game_seconds"], details=details,
+                               omitted=info.get("omitted_reward_events", 0)))
+            record["recent_rewards"] = recent[-20:]
         # Reward details remain complete even when the per-step event log is capped.
         if not info.get("synthetic_terminal"):
             coefficients = self.demo_settings.get("rewards", {})
@@ -1152,6 +1177,7 @@ class AgentSession:
                        fault=self.faults.get(i, ""), capture_profile=info["capture_profile_id"])
             # These are accepted agent observations, not an extra capture request.
             row["reward_breakdown"] = dict(info.get("reward_breakdown", {}))
+            row["needs"] = dict(info.get("needs", {}))
         resources = dict(agent_rss_mib=None, cuda_allocated_mib=None,
                          cuda_reserved_mib=None, cuda_used_mib=None, cuda_total_mib=None)
         try:
