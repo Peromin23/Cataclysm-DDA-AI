@@ -84,6 +84,43 @@ class SessionTests(unittest.TestCase):
         self.s.start({}, policy="model")
         self.addCleanup(self.s.close)
 
+    def test_reward_ledger_keeps_peak_across_reset_and_idle_steps(self):
+        from unittest.mock import patch
+        original_info = self.s.manager.info
+        key = "activity.discover_new_tile"
+
+        def detailed_info(i):
+            info = original_info(i)
+            info["needs"] = {"health": 100, "hydration": 75}
+            if info["step_id"]:
+                info["reward_details"] = {key: .25}
+                info["reward_events"] = [{"type": key, "amount": 250, "reward": .25}]
+                info["omitted_reward_events"] = 0
+            return info
+
+        with patch.object(self.s.manager, "info", side_effect=detailed_info):
+            self.s.step()
+            row = self.s.snapshot(include_frame=False)["rows"][0]
+            self.assertEqual(row["needs"]["hydration"], 75)
+            self.assertEqual(row["episode_reward_details"], {key: .25})
+            self.assertEqual(row["peak_reward"]["details"], {key: .25})
+            self.s.reset(0)
+            row = self.s.snapshot(include_frame=False)["rows"][0]
+            self.assertEqual(row["episode_reward_details"], {})
+            self.assertIsNone(row["last_reward_step"])
+            self.assertEqual(row["peak_reward"]["reward"], .25)
+            self.assertEqual(len(row["recent_rewards"]), 1)
+
+    def test_stop_returns_only_saved_checkpoint(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        self.s.trainer = SimpleNamespace(failed=False)
+        self.s.checkpoints = SimpleNamespace(metadata={"rewards": {"death": -100}})
+        with patch.object(self.s, "save_checkpoint", return_value="saved.pt"):
+            result = self.s.stop()
+        self.assertEqual(result, {"checkpoint": "saved.pt", "rewards": {"death": -100}})
+        self.assertIsNone(self.s.manager)
+
     def test_direct_rows_session(self):
         class RowsManager(FakeManager):
             def reset_rows(self):
