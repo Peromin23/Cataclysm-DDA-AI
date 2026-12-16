@@ -884,13 +884,19 @@ class AgentSession:
         record.update(episode_reward_details=accumulated, last_reward_details=details,
                       last_reward_events=events, last_reward_step=info["step_id"],
                       last_reward_game_seconds=float(info.get("game_elapsed_seconds", 0.0)))
-        if events or abs(float(reward)) >= 0.1 or any(abs(float(v)) >= 0.1 for v in details.values()):
+        # Do not let a stream of tiny idle penalties evict important events.
+        significant = (abs(float(reward)) >= 0.1 or any(abs(float(v)) >= 0.1 for v in details.values())
+                       or any(event.get("type") != "event.idle" and event.get("reward", 0) != 0
+                              for event in events))
+        if significant:
+            entry = dict(episode=info["episode_id"], step=info["step_id"],
+                         action=self.actions[int(action)]["name"], reward=float(reward),
+                         seconds=record["last_reward_game_seconds"], details=details,
+                         omitted=info.get("omitted_reward_events", 0))
             recent = list(record.get("recent_rewards", []))
-            recent.append(dict(episode=info["episode_id"], step=info["step_id"],
-                               action=self.actions[int(action)]["name"], reward=float(reward),
-                               seconds=record["last_reward_game_seconds"], details=details,
-                               omitted=info.get("omitted_reward_events", 0)))
-            record["recent_rewards"] = recent[-20:]
+            record["recent_rewards"] = (recent + [entry])[-20:]
+            if reward > 0 and reward > (record.get("peak_reward") or {}).get("reward", 0):
+                record["peak_reward"] = entry
         # Reward details remain complete even when the per-step event log is capped.
         if not info.get("synthetic_terminal"):
             coefficients = self.demo_settings.get("rewards", {})
