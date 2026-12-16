@@ -81,6 +81,8 @@ def main():
     policy = tk.StringVar(value="model")
     device = tk.StringVar(value="auto")
     weights = tk.StringVar()
+    auto_resume_path = tk.StringVar()
+    auto_resume_rewards = tk.StringVar()
     seed = tk.StringVar(value="123")
     status = tk.StringVar(value="Готов к запуску")
     metrics = tk.StringVar(value="Нет активной сессии")
@@ -385,11 +387,11 @@ def main():
     body.add(right, weight=2)
     table_frame = ttk.Frame(left)
     table_frame.pack(fill="both", expand=True)
-    columns = ("slot", "state", "episode", "step", "action", "reward", "total", "cpu", "ram", "restarts")
+    columns = ("slot", "state", "episode", "step", "action", "health", "hydration", "nutrition", "alertness", "reward", "total", "cpu", "ram", "restarts")
     table = ttk.Treeview(table_frame, columns=columns, show="headings", selectmode="browse", height=7)
     for col, label, width in zip(columns,
-            ("Порт", "Состояние", "Эпизод", "Шаг", "Действие", "Награда", "Сумма", "CPU %", "RAM МиБ", "Рестарты"),
-            (67, 115, 64, 55, 75, 75, 75, 60, 75, 65)):
+            ("Порт", "Состояние", "Эпизод", "Шаг", "Действие", "HP %", "Вода %", "Еда %", "Бодр. %", "Награда", "Сумма", "CPU %", "RAM МиБ", "Рестарты"),
+            (67, 85, 55, 55, 65, 50, 55, 55, 55, 75, 75, 60, 75, 65)):
         table.heading(col, text=label)
         table.column(col, width=width, minwidth=45, anchor="center", stretch=False)
     table.tag_configure("fault", foreground="#b42318")
@@ -414,7 +416,17 @@ def main():
     ttk.Label(bar, text="FIFO:").pack(side="left", padx=4)
     ttk.Spinbox(bar, from_=0, to=9, textvariable=history, width=4, state="readonly").pack(side="left")
     ttk.Label(bar, text="0 — старый, 9 — новый").pack(side="left", padx=4)
-    ttk.Label(right, textvariable=detail, wraplength=480, justify="left", padding=(4, 8)).pack(fill="x")
+    ttk.Label(right, textvariable=detail, wraplength=480, justify="left", padding=(4, 4)).pack(fill="x")
+    reward_frame = ttk.LabelFrame(right,text="За что начислена награда",padding=4)
+    reward_frame.pack(fill="x")
+    reward_text = tk.Text(reward_frame,height=9,wrap="word",state="disabled")
+    reward_scroll = ttk.Scrollbar(reward_frame,orient="vertical",command=reward_text.yview)
+    reward_scroll.pack(side="right",fill="y")
+    reward_text.configure(yscrollcommand=reward_scroll.set)
+    reward_text.pack(side="left",fill="both",expand=True)
+    reward_text.tag_configure("positive",foreground="#187348")
+    reward_text.tag_configure("negative",foreground="#b42318")
+    reward_text.tag_configure("heading",font=("TkDefaultFont",10,"bold"))
     def inspect_frame():
         s=last_snapshot
         if not s or s.get('rgb') is None or s['selected']!=selected():return
@@ -468,6 +480,19 @@ def main():
             if not exe.get().strip():
                 raise ValueError("Укажи путь к EXE")
             cfg=load_config(cfg)
+            # Automatically selected checkpoints resume the optimizer only
+            # while the reward objective is unchanged.
+            auto_switch = False
+            if (policy.get()=="training" and auto_resume_path.get()
+                    and resume_path.get().strip()==auto_resume_path.get()
+                    and not weights.get().strip()):
+                current_rewards = read_json(cfg["reward_config"]) if cfg.get("reward_config") else {}
+                if current_rewards != json.loads(auto_resume_rewards.get() or "{}"):
+                    weights.set(resume_path.get())
+                    resume_path.set("")
+                    auto_resume_path.set("")
+                    auto_resume_rewards.set("")
+                    auto_switch = True
             if policy.get()=="training" and resume_path.get().strip() and weights.get().strip():
                 raise ValueError("Выберите либо начальные веса, либо PPO checkpoint в разделе «Обучение».")
             def checked_file(value, label):
@@ -488,7 +513,8 @@ def main():
                 weights.set(checkpoint)
             persist_settings()
             action_seed = int(seed.get())
-            status.set("Загрузка модели, запуск процессов, генерация миров…")
+            status.set("Награды изменены: загружаются веса, Adam и счётчики с нуля…" if auto_switch else
+                       "Загрузка модели, запуск процессов, генерация миров…")
             opts = dict(cache=model_vars["cache"].get(),deduplicate=model_vars["deduplicate"].get(),
                         precision=model_vars["precision"].get(),max_frames=int(model_vars["microbatch"].get()),
                         model_options=model_options())
@@ -578,6 +604,8 @@ def main():
                     replay_options={k:type(v)(replay_vars[k].get()) for k,v in replay_defaults.items()})
 
     def apply_model(info,resume=False):
+        auto_resume_path.set("")
+        auto_resume_rewards.set("")
         if resume and info.get('kind') not in ('PPO checkpoint','BC checkpoint'):
             raise ValueError('Выберите контрольную точку PPO или BC')
         meta=info.get('metadata')
@@ -760,7 +788,9 @@ def main():
         for r in s["rows"]:
             iid = str(r["index"])
             state = "Ошибка" if r["fault"] else (r.get("bridge_mode") or r["state"])
-            v = (r["port"], state, r["episode_id"], r["step_id"], r["action_name"], fmt(r["reward"],3),
+            needs = r.get("needs", {})
+            v = (r["port"], state, r["episode_id"], r["step_id"], r["action_name"],
+                 *(fmt(needs.get(k),0) for k in ("health","hydration","nutrition","alertness")), fmt(r["reward"],3),
                  fmt(r["total_reward"],3), fmt(r.get("cpu_percent"),1),
                  fmt(None if r.get("rss_bytes") is None else r["rss_bytes"]/1048576,0), r["restarts"])
             tags = ("fault",) if r["fault"] else ()
@@ -795,6 +825,22 @@ def main():
                    + (f"\nОшибка: {r['fault']}" if r["fault"] else ""))
         if tabs.select()!=str(instances):
             return
+        needs=r.get("needs",{})
+        detail.set(detail.get()+"\n"+" | ".join(f"{label}: {fmt(needs.get(key),1)}%" for key,label in
+                   (("health","Здоровье"),("hydration","Вода"),("nutrition","Питание"),("alertness","Бодрость"))))
+        from studio_panels import reward_diagnostic_lines
+        diagnostic = reward_diagnostic_lines(r)
+        signature = (r["index"], diagnostic)
+        if getattr(reward_text,"diagnostic_signature",None)!=signature:
+            old_position=reward_text.yview()[0]
+            changed_slot=(getattr(reward_text,"diagnostic_signature",None) or (-1,))[0]!=r["index"]
+            reward_text.configure(state="normal")
+            reward_text.delete("1.0","end")
+            for line,tag in diagnostic:
+                reward_text.insert("end",line+"\n",tag)
+            reward_text.configure(state="disabled")
+            reward_text.yview_moveto(0 if changed_slot else old_position)
+            reward_text.diagnostic_signature=signature
         graph.delete("all")
         w, h = max(1, graph.winfo_width()), max(1, graph.winfo_height())
         graph.create_text(8, 5, anchor="nw", text=f"Суммарные действия/с: {rate:.2f}", fill="#344054")
@@ -832,6 +878,10 @@ def main():
         for var in metric_vars.values():var.set("—")
         preview_caption.set("Ожидание наблюдений")
         detail.set("")
+        reward_text.configure(state="normal")
+        reward_text.delete("1.0","end")
+        reward_text.configure(state="disabled")
+        reward_text.diagnostic_signature=None
         log.configure(state="normal")
         log.delete("1.0","end")
         log.configure(state="disabled")
@@ -841,6 +891,7 @@ def main():
     settings_path=Path(os.environ.get("CDDA_AI_DATA_DIR",str(ROOT)))/"studio-settings.json"
     setting_vars=dict(count=count,port=port,source=source,manual_resolution=manual_resolution,hidden=hidden,keep=keep,policy=policy,device=device,
                       weights=weights,seed=seed,preview=preview_enabled,resume=resume_path,checkpoint_dir=checkpoint_dir,
+                       auto_resume_path=auto_resume_path,auto_resume_rewards=auto_resume_rewards,
                       checkpoint_interval=checkpoint_interval,checkpoint_keep=checkpoint_keep,
                       bc_resume=demos.resume_path,cleanup_keep=library.keep,cleanup_days=library.days,
                       cleanup_world_days=library.world_days,cleanup_auto=library.auto)
@@ -1033,6 +1084,14 @@ def main():
                     controller.active = controller.stopping = False
                     clear()
                     status.set("Остановлено")
+                    if result and result.get("checkpoint"):
+                        saved = result["checkpoint"]
+                        weights.set("")
+                        resume_path.set(saved)
+                        auto_resume_path.set(saved)
+                        auto_resume_rewards.set(json.dumps(result.get("rewards", {}), ensure_ascii=False))
+                        persist_settings()
+                        status.set("Остановлено. Для следующего запуска выбран checkpoint: "+saved)
                     if library.auto.get() and not controller.closing:
                         library.clean(automatic=True)
                 elif controller.kind in ("live_settings", "cancel_settings"):
