@@ -37,7 +37,7 @@ def reward_label(key):
     return _REWARD_NAMES.get(key,key)
 
 
-def reward_diagnostic_lines(row):
+def reward_diagnostic_lines(row, all_agents=None):
     """Pure formatting: never infer a reward source or add aggregate to detail."""
     lines=[]
     def heading(value):
@@ -60,6 +60,9 @@ def reward_diagnostic_lines(row):
     amounts(row.get("episode_reward_details",{}))
     heading("Накоплено с запуска (только этот агент)")
     amounts(row.get("session_reward_details",{}))
+    if all_agents is not None:
+        heading("Накоплено с запуска (все агенты)")
+        amounts(all_agents)
     peak=row.get("peak_reward")
     if peak:
         heading(f"Максимальная награда за действие: {peak['reward']:+.6g} | эп. {peak['episode']}, шаг {peak['step']} | {peak['action']} | {peak['seconds']:.1f} с")
