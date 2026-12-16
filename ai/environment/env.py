@@ -223,7 +223,7 @@ class CDDAEnv:
         if self._pending is not None and action_id != self._pending:
             raise BridgeError("Retry the same action after timeout")
         self._pending = action_id
-        timing = os.environ.get("CDDA_AI_TIMING") == "1"
+        timing = getattr(self,"diagnostic_timing",os.environ.get("CDDA_AI_TIMING") == "1")
         started = time.perf_counter() if timing else 0
         try:
             header, pixels = self._client.step(self.episode_id, self.next_step_id, action_id,

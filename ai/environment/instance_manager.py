@@ -70,7 +70,7 @@ def load_config(config, root=ROOT):
     if c["base_port"] + c["instance_count"] - 1 > 65535:
         raise ValueError("Port range exceeds 65535")
     for key in ("auto_episode", "auto_restart_episode", "restart_on_crash",
-                "keep_worlds", "restart_on_unresponsive", "offscreen", "fixed_layout", "sound"):
+                "keep_worlds", "restart_on_unresponsive", "offscreen", "fixed_layout", "sound", "diagnostic_timing"):
         if type(c[key]) is not bool:
             raise ValueError(f"Invalid {key}")
     if c["offscreen"] and not c["fixed_layout"]:
@@ -151,6 +151,7 @@ class ManagedEnv(CDDAEnv):
         super().__init__(slot.port, slot.token, timeout_ms=config["socket_timeout_ms"],
                          step_timeout=config["step_timeout_sec"], reset_timeout=self.startup_timeout,
                          observation_height=config["observation_height"])
+        self.diagnostic_timing = config.get('diagnostic_timing',True)
         self._client.step_guard = self._alive
         self.last_action_ms = 0.0
         self.steps = self.episodes = 0
@@ -432,6 +433,7 @@ class InstanceManager:
         child_env = dict(os.environ, CDDA_AI_TOKEN=token, CDDA_AI_REWARDS=str(c["reward_config"]))
         child_env.pop("CDDA_AI_MANUAL_PREVIEW_HEIGHT", None)
         child_env["CDDA_AI_OBSERVATION_HEIGHT"] = str(c["observation_height"])
+        child_env["CDDA_AI_TIMING"] = "1" if c["diagnostic_timing"] else "0"
         if c["manual_preview_height"]:
             child_env["CDDA_AI_MANUAL_PREVIEW_HEIGHT"] = str(c["manual_preview_height"])
         with (directory / "logs" / "process.log").open("ab") as log:

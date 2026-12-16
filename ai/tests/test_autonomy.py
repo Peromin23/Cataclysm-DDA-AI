@@ -44,11 +44,11 @@ class AutonomyTests(unittest.TestCase):
         session.checkpoints=SimpleNamespace(directory=Path(__file__).parent)
         session.faults={0:'uncertain transition'}
         calls=[]
-        def recover(index,force=False):
-            calls.append((index,force))
+        def recover(index,force=False,automatic=False):
+            calls.append((index,force,automatic))
             session.faults.pop(index)
         session.recover=recover
         session.step=lambda: self.fail('must not dispatch another action during recovery')
         self.assertEqual(session.supervised_step(),{})
-        self.assertEqual(calls,[(0,True)])
+        self.assertEqual(calls,[(0,True,True)])
         self.assertFalse(session.faults)

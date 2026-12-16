@@ -897,6 +897,7 @@ class AgentSession:
         record["session_reward"] = record.get("session_reward", 0.0) + float(reward)
         self.session_reward += float(reward)
         record["episode_reward"] += float(reward)
+        record["last_timing"]=dict(info.get("timing",{}))
         record.update(reward=float(reward), action=int(action),
                       value=None if value is None else float(value),
                       probability=None if log_prob is None else math.exp(float(log_prob)))
@@ -1161,12 +1162,23 @@ class AgentSession:
                     self._finish_demo("crash")
                     row = self._crash_transition(i, exc, actions[i], values[i], probs[i])
                     self.last_transitions[i] = row
+                    self._notify("game_reset",slots=[i+1])
                     self.recover(i, automatic=True)
                     del failures[i]
                 except Exception as recovery_error:
                     failures[i] = recovery_error
                     # Synthetic transition may have failed part-way through recording.
                     invalid_transition=True
+        if terminal_slots:
+            self._notify('rollout')
+        if max(self.game_ms,self.processing_ms,self.reset_ms)>=1000 or failures:
+            timing=dict(game_ms=self.game_ms,processing_ms=self.processing_ms,reset_ms=self.reset_ms,actions=self.last_attempt,
+                        slots={str(i+1):dict(row[-1].get('timing',{}),game_elapsed_seconds=row[-1].get('game_elapsed_seconds',0))
+                               for i,row in self.last_transitions.items()},
+                        failed={str(i+1):str(e)[:1000] for i,e in failures.items()})
+            self._history_call('event',self.total_steps,'slow_batch',timing)
+            self._event(f"Долгий/сбойный пакет: игра {self.game_ms:.0f} мс, обработка {self.processing_ms:.0f} мс, reset {self.reset_ms:.0f} мс")
+            self._notify('rollout')
         if failures:
             self._finish_demo("unknown_transition")
             if self.trainer is not None and invalid_transition:
@@ -1181,13 +1193,6 @@ class AgentSession:
                 self._history_call("event", self.total_steps, "instance_fault", dict(slot=i+1, **diagnostic))
                 self._event(f"#{i+1}: {type(exc).__name__}: {exc}")
             raise VectorError(self.last_transitions, failures)
-        if terminal_slots:
-            self._notify('rollout')
-        if max(self.game_ms,self.processing_ms,self.reset_ms)>=1000:
-            timing=dict(game_ms=self.game_ms,processing_ms=self.processing_ms,reset_ms=self.reset_ms,actions=self.last_attempt)
-            self._history_call('event',self.total_steps,'slow_batch',timing)
-            self._event(f"Долгий пакет: игра {self.game_ms:.0f} мс, обработка {self.processing_ms:.0f} мс, reset {self.reset_ms:.0f} мс")
-            self._notify('rollout')
         if self.trainer is not None and not self.trainer.due and self.autonomy is not None:
             now=time.monotonic()
             if now>=self.next_pressure_check:

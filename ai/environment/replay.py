@@ -176,7 +176,8 @@ class ReplayRecorder:
                     highlight_source=source, resolution=[w,h], tags=tags,
                     trigger_step=info["step_id"], trigger_frame_missing=not captured,
                     synthetic_terminal=synthetic, events=[e[1] for e in ring])
-        return self._save(lambda stream: write_highlight_npz(stream, [e[0][3] for e in ring], meta))
+        chunks=tuple(e[0][3] for e in ring)
+        return self._save(lambda stream: write_highlight_npz(stream, chunks, meta))
 
     def record(self, slot, before, row, action, name, seconds, highlight=None):
         if highlight is not None or slot in self.highlight_windows:

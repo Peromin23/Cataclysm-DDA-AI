@@ -834,6 +834,9 @@ def main():
                    + (f"\nОшибка: {r['fault']}" if r["fault"] else ""))
         if tabs.select()!=str(instances):
             return
+        timings=r.get("last_timing",{})
+        if timings:
+            detail.set(detail.get()+"\n"+" | ".join(f"{label}: {fmt(timings.get(key),1)} мс" for key,label in (("engine_ms","Движок"),("ui_ms","UI"),("capture_ms","Захват"),("client_ms","Ответ"),("fifo_ms","FIFO/сжатие"))))
         needs=r.get("needs",{})
         detail.set(detail.get()+"\n"+" | ".join(f"{label}: {fmt(needs.get(key),1)}%" for key,label in
                    (("health","Здоровье"),("hydration","Вода"),("nutrition","Питание"),("alertness","Бодрость"))))
