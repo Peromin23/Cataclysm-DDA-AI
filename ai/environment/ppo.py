@@ -68,10 +68,24 @@ class Transition:
     previous_action: int = -1
 
 
+@dataclass(frozen=True)
+class PackedFrame:
+    shape: tuple
+    data: bytes
+
+    @property
+    def nbytes(self):
+        return len(self.data)
+
+    def decode(self):
+        return np.frombuffer(zlib.decompress(self.data),np.uint8).reshape(self.shape)
+
+
 class RolloutBuffer:
     """One copied frame per sequential transition; frame indices never cross episodes."""
-    def __init__(self, deduplicate=False):
+    def __init__(self, deduplicate=False, compress=False):
         self.deduplicate = deduplicate
+        self.compress = compress
         self.clear()
 
     def clear(self):
@@ -82,16 +96,25 @@ class RolloutBuffer:
         self._frame_index = {}
         self.frame_reuses = 0
 
+    def _frame_at(self, index):
+        frame = self.frames[index]
+        return frame.decode() if isinstance(frame,PackedFrame) else frame
+
     def _frame(self, rgb):
         rgb = np.ascontiguousarray(rgb, dtype=np.uint8)
         if self.deduplicate:
             key = (rgb.shape, zlib.crc32(rgb))
             for i in self._frame_index.get(key, ()):
-                if np.array_equal(self.frames[i], rgb):
+                if np.array_equal(self._frame_at(i), rgb):
                     self.frame_reuses += 1
                     return i
         i = len(self.frames)
-        self.frames.append(retain_frame(rgb))
+        if self.compress:
+            packed = zlib.compress(memoryview(rgb).cast("B"),1)
+            frame = PackedFrame(rgb.shape,packed) if len(packed)<rgb.nbytes else retain_frame(rgb)
+        else:
+            frame = retain_frame(rgb)
+        self.frames.append(frame)
         if self.deduplicate:
             self._frame_index.setdefault(key, []).append(i)
         return i
@@ -158,11 +181,11 @@ class RolloutBuffer:
             self.tails[slot] = (next_key, next_window)
 
     def pixels(self, windows):
-        return np.stack([np.stack([self.frames[i] for i in window]) for window in windows])
+        return np.stack([np.stack([self._frame_at(i) for i in window]) for window in windows])
 
     def latest_pixels(self, windows):
         """Gather only the newest frame per window for recurrent policies."""
-        return np.stack([self.frames[window[-1]] for window in windows])
+        return np.stack([self._frame_at(window[-1]) for window in windows])
 
     @property
     def nbytes(self):
@@ -202,7 +225,7 @@ class PPOTrainer:
         self.optimizer = torch.optim.Adam(self.model.parameters(), lr=config.learning_rate)
         self.scaler = torch.amp.GradScaler("cuda", enabled=adapter.precision == "fp16")
         self.rng = np.random.default_rng(seed)
-        self.buffer = RolloutBuffer(deduplicate=self.recurrent)
+        self.buffer = RolloutBuffer(deduplicate=self.recurrent, compress=getattr(adapter,'observation_shape',(0,0,480,640))[-2]>480)
         self.training_frame_reuses = 0
         self.updates = 0
         self.trained_steps = 0

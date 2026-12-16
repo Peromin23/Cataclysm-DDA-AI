@@ -4,6 +4,7 @@
     "base_port": 15001,
     "instances_directory": "instances",
     "frame_source": "ascii",
+    "observation_height": 480,
     "manual_preview_height": 0,
     "auto_episode": true,
     "auto_restart_episode": true,

@@ -23,6 +23,35 @@ struct capture_profile {
     // Reserved for the complete native ASCII scene, not synthetic tests.
     static constexpr std::string_view id = "cdda-ascii-rgb640x480-v1";
 };
+// Observation size is immutable for the lifetime of a game process. ASCII
+// capture and its optional highlights always retain the legacy dimensions.
+inline int observation_height() noexcept
+{
+    static const int height = [] {
+        const char *value = std::getenv( "CDDA_AI_OBSERVATION_HEIGHT" );
+        const std::string_view mode = value ? value : "";
+        return mode == "1080" ? 1080 : mode == "720" ? 720 : 480;
+    }();
+    return height;
+}
+inline int observation_width() noexcept
+{
+    return observation_height() == 480 ? 640 : observation_height() * 16 / 9;
+}
+inline std::size_t observation_bytes() noexcept
+{
+    return static_cast<std::size_t>( observation_width() ) * observation_height() * 3;
+}
+inline bool high_resolution_observation() noexcept
+{
+    return observation_height() != 480;
+}
+inline std::string_view human_observation_profile() noexcept
+{
+    return observation_height() == 1080 ? "human-ultimate-rgb1920x1080-v1" :
+           observation_height() == 720 ? "human-ultimate-rgb1280x720-v1" :
+           "human-rgb640x480-v1";
+}
 // Only managed manual sessions set this environment variable. Keep the
 // default training/highlight cost unchanged and bound all optional captures.
 inline int operator_capture_height() noexcept

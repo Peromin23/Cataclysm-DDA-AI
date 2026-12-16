@@ -14,7 +14,7 @@ import zipfile
 
 import numpy as np
 from .env import load_manifest
-from .frame_buffer import SHAPE,retain_frame
+from .frame_buffer import SHAPE,retain_frame,FRAME_SHAPES
 from .frame_archive import write_delta_npz,decode_delta_frames
 from .safe_io import atomic_json,read_json,require_plain,load_npz
 
@@ -36,17 +36,20 @@ class DemoWriter:
         self.root=Path(root).expanduser().absolute()
         self.root.mkdir(parents=True,exist_ok=True)
         require_plain(self.root)
-        self.chunk_size=chunk_size
+        if not isinstance(frame,np.ndarray) or frame.shape not in FRAME_SHAPES or frame.dtype!=np.uint8:
+            raise ValueError('Invalid demonstration RGB frame')
+        self.frame_shape=tuple(frame.shape)
+        self.chunk_size=min(chunk_size,max(1,64*1024**2//frame.nbytes-1))
         self.min_free_bytes=min_free_bytes
         self._check_frame(frame)
-        self._space(frame.nbytes*(chunk_size+1))
+        self._space(frame.nbytes*(self.chunk_size+1))
         self.path=self.root/(time.strftime("%Y%m%d-%H%M%S")+"-"+uuid.uuid4().hex)
         self.path.mkdir()
         actions,version,digest=load_manifest()
         self.meta=dict(format=FORMAT,source="human",created=time.time(),
                        identity=identity(info),seed=info.get("seed"),manifest_version=version,
-                       manifest_hash=digest,action_count=len(actions),frame_shape=list(FRAME_SHAPE),
-                       chunk_size=chunk_size,start_step=int(info["step_id"]),steps=0,chunks=[],
+                       manifest_hash=digest,action_count=len(actions),frame_shape=list(self.frame_shape),
+                       chunk_size=self.chunk_size,start_step=int(info["step_id"]),steps=0,chunks=[],
                        end_reason=None,settings=metadata or {})
         self.frames=[retain_frame(frame)]
         self.rows=[]
@@ -59,9 +62,8 @@ class DemoWriter:
         if shutil.disk_usage(self.root).free < self.min_free_bytes+required:
             raise OSError("Not enough free disk space for demonstration (reserved 2 GiB)")
 
-    @staticmethod
-    def _check_frame(frame):
-        if not isinstance(frame,np.ndarray) or frame.shape!=FRAME_SHAPE or frame.dtype!=np.uint8:
+    def _check_frame(self,frame):
+        if not isinstance(frame,np.ndarray) or frame.shape not in FRAME_SHAPES or frame.shape!=self.frame_shape or frame.dtype!=np.uint8:
             raise ValueError("Invalid demonstration RGB frame")
 
     def append(self,before,prev,action,row):
@@ -140,7 +142,7 @@ def read_meta(path):
     actions,version,digest=load_manifest()
     if (meta.get("format") not in (FORMAT,LEGACY_FORMAT) or meta.get("source")!="human" or meta.get("manifest_hash")!=digest or
             meta.get("manifest_version")!=version or meta.get("action_count")!=len(actions) or
-            meta.get("frame_shape")!=list(FRAME_SHAPE)):
+            not any(meta.get("frame_shape")==list(s) for s in FRAME_SHAPES)):
         raise ValueError(f"Incompatible demonstration: {path}")
     if (not isinstance(meta["identity"],dict) or set(meta["identity"])!=set(IDENTITY) or
             any(not isinstance(v,str) or not v or len(v)>256 for v in meta["identity"].values()) or
@@ -186,6 +188,7 @@ def list_demos(root):
 def iter_chunks(path,meta=None):
     path=require_plain(path)
     meta=read_meta(path) if meta is None else meta
+    frame_shape=tuple(meta["frame_shape"])
     next_step=meta["start_step"]
     previous=None
     ended=False
@@ -198,17 +201,17 @@ def iter_chunks(path,meta=None):
             return lambda s,d:s==shape and d==np.dtype(dtype)
         def text(s,d):
             return s==(n,) and d.kind=="U" and d.itemsize<=32768
-        rules=dict(frames=exact((n+1,)+FRAME_SHAPE,np.uint8),
+        rules=dict(frames=exact((n+1,)+frame_shape,np.uint8),
                    actions=exact((n,),np.int64),steps=exact((n,),np.int64),
                    rewards=exact((n,),np.float64),elapsed=exact((n,),np.float64),
                    terminated=exact((n,),np.bool_),truncated=exact((n,),np.bool_),
                    breakdown=text,reason=text)
-        d=load_npz(target,rules,(n+1)*math.prod(FRAME_SHAPE)+n*65536+65536)
+        d=load_npz(target,rules,(n+1)*math.prod(frame_shape)+n*65536+65536)
         required=set(rules)
         frames=d["frames"]
         if meta["format"]==FORMAT:
             decode_delta_frames(frames)
-        if frames.shape!=(n+1,)+FRAME_SHAPE or frames.dtype!=np.uint8:
+        if frames.shape!=(n+1,)+frame_shape or frames.dtype!=np.uint8:
             raise ValueError("Invalid recorded frames")
         if any(d[k].shape!=(n,) for k in required-{"frames"}):
             raise ValueError("Invalid recorded transition arrays")

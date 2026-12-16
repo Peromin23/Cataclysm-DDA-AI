@@ -14,7 +14,7 @@ import zlib
 import numpy as np
 
 from .env import load_manifest
-from .frame_buffer import SHAPE, initial_history, consecutive_history
+from .frame_buffer import SHAPE, initial_history, consecutive_history, observation_shape
 from .memory_budget import estimate_memory, check_memory
 from .instance_manager import InstanceManager, InstanceLost, ROOT
 from .model_adapter import ModelAdapter
@@ -38,6 +38,7 @@ class AgentSession:
         self.model_factory = model_factory
         self.manager = None
         self.model = None
+        self.observation_shape = SHAPE
         self.observations = []
         self.infos = []
         self.records = []
@@ -136,6 +137,7 @@ class AgentSession:
         self.inference_ms = self.game_ms = 0.0
         self.rng = np.random.default_rng(seed)
         self.policy = policy
+        self.observation_shape = SHAPE
         self.model_card_metadata=dict(factory=factory,architecture=architecture(factory,(inference_options or {}).get("model_options")),manifest_hash=load_manifest()[2],observation_shape=list(SHAPE))
         self.initialized_from=str(resume or checkpoint) if resume or checkpoint else None
         self.expert_paths=list(demonstration_paths or [])
@@ -179,6 +181,10 @@ class AgentSession:
             manager = self.manager_factory(config)
             self.manager = manager
             cfg = getattr(manager, "config", config if isinstance(config, dict) else {})
+            self.observation_shape = observation_shape(cfg.get("observation_height",480))
+            self.model_card_metadata["observation_shape"] = list(self.observation_shape)
+            if self.model is not None:
+                self.model.observation_shape = self.observation_shape
             self.auto_recover_crashes = cfg.get("restart_on_crash", True)
             self.crash_penalty = -100.0
             rewards = {}
@@ -232,7 +238,7 @@ class AgentSession:
                     self._initial(i, *rows[i])
             else:
                 batch, infos = env.reset()
-                if batch.shape != (n,) + SHAPE or batch.dtype != np.uint8 or len(infos) != n:
+                if batch.shape != (n,) + self.observation_shape or batch.dtype != np.uint8 or len(infos) != n:
                     raise ValueError("Invalid initial batch")
                 for i in range(n):
                     self._initial(i, batch[i], infos[i])
@@ -247,7 +253,7 @@ class AgentSession:
                 options = inference_options or {}
                 metadata = dict(factory=factory, architecture=architecture(factory, options.get("model_options")),
                                 precision=self.model.precision, device_type=self.model.device.type,
-                                manifest_hash=load_manifest()[2], observation_shape=list(SHAPE),
+                                manifest_hash=load_manifest()[2], observation_shape=list(self.observation_shape),
                                 capture_profiles=sorted(set(x["capture_profile_id"] for x in self.infos)),
                                 rewards=rewards, slots=n)
                 if getattr(self.model, 'recurrent', False):
@@ -300,7 +306,7 @@ class AgentSession:
                                   ppo=None if ppo_config is None else asdict(ppo_config),
                                   rewards=rewards,seed=seed,slots=n,manifest_hash=load_manifest()[2],
                                   capture_profiles=sorted(set(x["capture_profile_id"] for x in self.infos)),
-                                  environment={k:cfg.get(k) for k in ("frame_source","seed_mode","seed","offscreen","fixed_layout","character_config","keep_worlds")},
+                                  environment={k:cfg.get(k) for k in ("frame_source","observation_height","seed_mode","seed","offscreen","fixed_layout","character_config","keep_worlds")},
                                   resume=str(resume) if resume else None,weights=str(checkpoint) if checkpoint else None,
                                   resume_rewards_changed=bool(self.checkpoints and self.checkpoints.resume_rewards_changed),
                                   action_input=self.model_card_metadata["action_input"],
@@ -622,7 +628,7 @@ class AgentSession:
                     budget = check_memory(budget, reserve)
             profiles = set(self.model_card_metadata.get("capture_profiles", []))
             def validate(i, obs, info):
-                if (obs.shape != SHAPE or obs.dtype != np.uint8 or info["step_id"] != 0
+                if (obs.shape != self.observation_shape or obs.dtype != np.uint8 or info["step_id"] != 0
                         or info["input_source"] != "initial" or not initial_history(obs)
                         or info["capture_profile_id"] not in profiles):
                     raise ValueError("Invalid new initial observation or capture profile")
@@ -823,7 +829,7 @@ class AgentSession:
             self.demo_episode_seed=info.get("seed")
         if self.recorder is not None:
             self.recorder.reset(i)
-        if (obs.shape != SHAPE or obs.dtype != np.uint8 or info["step_id"] != 0
+        if (obs.shape != self.observation_shape or obs.dtype != np.uint8 or info["step_id"] != 0
                 or info["input_source"] != "initial"
                 or not initial_history(obs)):
             raise ValueError("Invalid initial observation/FIFO")
@@ -849,7 +855,7 @@ class AgentSession:
         obs, reward, terminated, truncated, info = row
         highlight = info.pop("_highlight", None)
         old, prev = self.observations[i], self.infos[i]
-        if (obs.shape != SHAPE or obs.dtype != np.uint8
+        if (obs.shape != self.observation_shape or obs.dtype != np.uint8
                 or not consecutive_history(old, obs)
                 or any(info[k] != prev[k] for k in ("instance_id", "generation_id", "episode_id", "capture_profile_id"))
                 or info["step_id"] != prev["step_id"] + 1

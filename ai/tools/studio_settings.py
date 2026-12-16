@@ -4,7 +4,8 @@ from types import SimpleNamespace
 from environment.safe_io import read_json, atomic_json
 from environment.memory_budget import estimate_memory
 from environment.ppo import PPOConfig
-from environment.frame_buffer import FRAME_BYTES, HISTORY
+from environment.frame_buffer import FRAME_BYTES, HISTORY, observation_shape
+from math import prod
 
 
 def load_settings(path, variables):
@@ -23,14 +24,16 @@ def save_settings(path,variables):
     atomic_json(path,dict(version=1,values={key:var.get() for key,var in variables.items()}))
 
 
-def forecast(slots,policy,ppo,model,replay,evaluation_slots=0):
+def forecast(slots,policy,ppo,model,replay,evaluation_slots=0, observation_height=480):
     if type(slots) is not int or not 1<=slots<=128:
         raise ValueError("Количество игр должно быть от 1 до 128")
     if policy=="manual":
         slots=1
+    shape=observation_shape(observation_height)
+    frame_bytes=prod(shape[1:])
     if policy!="training":
-        return dict(typical_bytes=slots*(HISTORY+1)*FRAME_BYTES,
-                    upper_buffer_bytes=slots*(HISTORY+1)*FRAME_BYTES,slots=slots,evaluation_slots=0)
+        return dict(typical_bytes=slots*(HISTORY+1)*frame_bytes,
+                    upper_buffer_bytes=slots*(HISTORY+1)*frame_bytes,slots=slots,evaluation_slots=0)
     config=PPOConfig(**ppo)
     if int(model['gru_hidden_size']) not in (128,256,512,1024):
         raise ValueError('Некорректный размер GRU для профиля Studio')
@@ -44,6 +47,6 @@ def forecast(slots,policy,ppo,model,replay,evaluation_slots=0):
     n=int(replay["frames"]) if replay["enabled"] else 0
     if not 0<=n<=256:
         raise ValueError("Некорректное число кадров Replay")
-    b=estimate_memory(slots,config,SimpleNamespace(recurrent=True,model=net),n)
+    b=estimate_memory(slots,config,SimpleNamespace(recurrent=True,model=net,observation_shape=shape),n)
     b.update(slots=slots,evaluation_slots=evaluation_slots)
     return b

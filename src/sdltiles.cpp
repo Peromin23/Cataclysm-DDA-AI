@@ -2,6 +2,7 @@
 #include "sdltiles.h" // IWYU pragma: associated
 #if defined(CDDA_AI_BRIDGE)
 #include "ai_bridge/ui_replay.h"
+#include "ai_bridge/capture_profile.h"
 #include "ai_bridge/input_controller.h"
 #include "ai_bridge/input_trace.h"
 #include "ai_bridge/character_state.h"
@@ -748,8 +749,10 @@ static void WinCreate()
     }
 #if defined(CDDA_AI_BRIDGE)
     if( cdda_ai::fixed_ui_layout_enabled() ) {
-        TERMINAL_WIDTH = cdda_ai::ascii_scene::cols;
-        TERMINAL_HEIGHT = cdda_ai::ascii_scene::rows;
+        TERMINAL_WIDTH = cdda_ai::high_resolution_observation() ?
+                         cdda_ai::observation_width() / 16 : cdda_ai::ascii_scene::cols;
+        TERMINAL_HEIGHT = cdda_ai::high_resolution_observation() ?
+                          cdda_ai::observation_height() / 24 : cdda_ai::ascii_scene::rows;
     }
 #endif
 #endif
@@ -6994,8 +6997,10 @@ static void init_term_size_and_scaling_factor()
     scaling_factor = 1;
 #if defined(CDDA_AI_BRIDGE)
     if( cdda_ai::fixed_ui_layout_enabled() ) {
-        TERMINAL_WIDTH = cdda_ai::ascii_scene::cols;
-        TERMINAL_HEIGHT = cdda_ai::ascii_scene::rows;
+        TERMINAL_WIDTH = cdda_ai::high_resolution_observation() ?
+                         cdda_ai::observation_width() / 16 : cdda_ai::ascii_scene::cols;
+        TERMINAL_HEIGHT = cdda_ai::high_resolution_observation() ?
+                          cdda_ai::observation_height() / 24 : cdda_ai::ascii_scene::rows;
         return;
     }
 #endif
@@ -7107,6 +7112,16 @@ void catacurses::init_interface()
 
     get_options().init();
     get_options().load();
+#if defined(CDDA_AI_BRIDGE)
+    if( cdda_ai::high_resolution_observation() ) {
+        // Fresh managed generations have a fixed, versioned visual profile.
+        get_options().get_option( "TILES" ).setValue( std::string( "UltimateCataclysm" ) );
+        get_options().get_option( "USE_TILES" ).setValue( std::string( "true" ) );
+        get_options().get_option( "USE_DISTANT_TILES" ).setValue( std::string( "false" ) );
+        use_tiles = true;
+        use_far_tiles = false;
+    }
+#endif
     set_language_from_options(); //Prevent translated language strings from causing an error if language not set
 
     font_loader fl;
@@ -7134,6 +7149,10 @@ void catacurses::init_interface()
         const int manual_height = cdda_ai::operator_capture_height();
         fl.fontwidth = manual_height == 1440 ? 24 : manual_height == 1080 ? 18 : cdda_ai::fixed_source_cell_width;
         fl.fontheight = manual_height == 1440 ? 36 : manual_height == 1080 ? 27 : cdda_ai::fixed_source_cell_height;
+        if( cdda_ai::high_resolution_observation() ) {
+            fl.fontwidth = 16;
+            fl.fontheight = 24;
+        }
         fl.fontsize = fl.fontheight;
         fl.typeface = { font_config( PATH_INFO::fontdir() + "unifont.ttf" ) };
         fl.gui_typeface = fl.typeface;
@@ -7213,6 +7232,11 @@ void catacurses::init_interface()
         use_tiles = false;
     }
 
+#if defined(CDDA_AI_BRIDGE)
+    if( cdda_ai::high_resolution_observation() && !use_tiles ) {
+        throw std::runtime_error( "UltimateCataclysm observation tileset unavailable" );
+    }
+#endif
     color_loader<SDL_Color>().load( windowsPalette );
     init_colors();
 
@@ -7381,15 +7405,15 @@ static void capture_selected_ai_frame()
             int width = 0;
             int height = 0;
             get_display_buffer_dims( &width, &height );
-            cdda_ai::publish_human_frame( renderer.get(), width, height, highlights && visible );
+            cdda_ai::publish_human_frame( renderer.get(), width, height, highlights && ( visible || cdda_ai::high_resolution_observation() ) );
         }
     }
-    cdda_ai::ui_replay_dump_at_input( highlights && !visible );
+    cdda_ai::ui_replay_dump_at_input( highlights && !visible && !cdda_ai::high_resolution_observation() );
 }
 
 static std::string_view selected_ai_profile()
 {
-    return cdda_ai::human_frame_enabled() ? "human-rgb640x480-v1" : "ascii-rgb640x480-experimental";
+    return cdda_ai::human_frame_enabled() ? cdda_ai::human_observation_profile() : "ascii-rgb640x480-experimental";
 }
 
 // The catalogue describes a US-layout logical key, independent of the

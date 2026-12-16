@@ -79,6 +79,10 @@ def load_config(config, root=ROOT):
         raise ValueError("InstanceManager requires managed episodes")
     if c["frame_source"] not in ("ascii", "human"):
         raise ValueError("Invalid frame source")
+    if type(c["observation_height"]) is not int or c["observation_height"] not in (480,720,1080):
+        raise ValueError("Invalid observation resolution")
+    if c["observation_height"] != 480 and (c["frame_source"] != "human" or not c["fixed_layout"]):
+        raise ValueError("720p/1080p require human graphics and fixed layout")
     if type(c["manual_preview_height"]) is not int or c["manual_preview_height"] not in (0,720,1080,1440):
         raise ValueError("Invalid manual preview height")
     if c["manual_preview_height"] and (c["offscreen"] or not c["fixed_layout"] or c["instance_count"] != 1):
@@ -145,7 +149,8 @@ class ManagedEnv(CDDAEnv):
         self.directory = slot.directory
         self.startup_timeout = config["startup_timeout_sec"]
         super().__init__(slot.port, slot.token, timeout_ms=config["socket_timeout_ms"],
-                         step_timeout=config["step_timeout_sec"], reset_timeout=self.startup_timeout)
+                         step_timeout=config["step_timeout_sec"], reset_timeout=self.startup_timeout,
+                         observation_height=config["observation_height"])
         self.steps = self.episodes = 0
         self.action_seconds = self.game_seconds = 0.0
         self.character_seconds = 0.0
@@ -422,6 +427,7 @@ class InstanceManager:
             args += ["--ai-episode-seed", str(slot.seed)]
         child_env = dict(os.environ, CDDA_AI_TOKEN=token, CDDA_AI_REWARDS=str(c["reward_config"]))
         child_env.pop("CDDA_AI_MANUAL_PREVIEW_HEIGHT", None)
+        child_env["CDDA_AI_OBSERVATION_HEIGHT"] = str(c["observation_height"])
         if c["manual_preview_height"]:
             child_env["CDDA_AI_MANUAL_PREVIEW_HEIGHT"] = str(c["manual_preview_height"])
         with (directory / "logs" / "process.log").open("ab") as log:

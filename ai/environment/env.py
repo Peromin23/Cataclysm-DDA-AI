@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import zmq
 
-from .frame_buffer import FrameBuffer, SHAPE, rgb_array
+from .frame_buffer import FrameBuffer, SHAPE, rgb_array, observation_shape
 from .protocol import BridgeClient, BridgeError
 
 
@@ -59,16 +59,16 @@ class CDDAEnv:
     must be retried with the same action. No invented terminal transition.
     """
     def __init__(self, port, token=None, *, timeout_ms=3000, step_timeout=120,
-                 reset_timeout=300, manifest_path=None, client_factory=BridgeClient, lazy_history=False):
+                 reset_timeout=300, manifest_path=None, client_factory=BridgeClient, lazy_history=False, observation_height=480):
         self.port = port
         token = token if token is not None else os.environ.get("CDDA_AI_TOKEN")
         if not token:
             raise ValueError("CDDA_AI_TOKEN or explicit token is required")
         self.actions, self.manifest_version, self.manifest_hash = load_manifest(manifest_path)
         self.action_space = Discrete(len(self.actions))
-        self.observation_space = ObservationSpace()
+        self.observation_space = ObservationSpace(observation_shape(observation_height))
         self._client = client_factory(port=port, token=token, timeout_ms=timeout_ms)
-        self._fifo = FrameBuffer()
+        self._fifo = FrameBuffer(self.observation_space.shape)
         self.lazy_history = lazy_history
         self._hello = None
         self._closed = False
@@ -88,7 +88,7 @@ class CDDAEnv:
         if self._hello is None:
             header, _ = self._client.request("hello")
             if (header.get("status") != "ok" or header.get("protocol_version") != 0
-                    or header.get("frame_width") != 640 or header.get("frame_height") != 480
+                    or header.get("frame_width") != self.observation_space.shape[-1] or header.get("frame_height") != self.observation_space.shape[-2]
                     or header.get("frame_format") != "RGB24"
                     or header.get("action_manifest_version") != self.manifest_version
                     or header.get("action_manifest_hash") != self.manifest_hash
@@ -157,7 +157,9 @@ class CDDAEnv:
         reward = header.get("reward")
         if type(reward) not in (int, float) or not math.isfinite(reward):
             raise BridgeError("Invalid reward")
-        rgb_array(pixels)
+        if (header.get("frame_width",self.observation_space.shape[-1]),header.get("frame_height",self.observation_space.shape[-2])) != (self.observation_space.shape[-1],self.observation_space.shape[-2]):
+            raise BridgeError("Observation resolution changed")
+        rgb_array(pixels, self.observation_space.shape)
 
     def _info(self, header):
         extra = header.pop("_highlight_payload", None)
@@ -269,7 +271,7 @@ class CDDAEnv:
         expected = self._fifo.snapshot()[-1]
         fields = ("highlight_source", "highlight_width", "highlight_height", "highlight_reuses_agent")
         plain = lambda data: {k:v for k,v in data.items() if k not in fields}
-        if plain(replay) != plain(h) or not np.array_equal(rgb_array(pixels).transpose(2, 0, 1), expected):
+        if plain(replay) != plain(h) or not np.array_equal(rgb_array(pixels, self.observation_space.shape).transpose(2, 0, 1), expected):
             raise BridgeError("Cached transition differs")
         return True
 
@@ -291,7 +293,7 @@ class CDDAEnv:
     def render(self):
         self._connect()
         pixels = self._client.frame()
-        return None if pixels is None else rgb_array(pixels).copy()
+        return None if pixels is None else rgb_array(pixels, self.observation_space.shape).copy()
 
     def close(self):
         if not self._closed:

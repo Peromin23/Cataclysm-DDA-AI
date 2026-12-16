@@ -527,7 +527,7 @@ class bridge
         // Latest actual rendered image, independent of the RL step cache.
         // Frame inspection works before input/reward providers are connected.
         void publish_frame( std::vector<std::uint8_t> rgb ) {
-            if( rgb.size() != frame_bytes ) {
+            if( rgb.size() != observation_bytes() ) {
                 throw std::invalid_argument( "invalid RGB frame size" );
             }
             auto pixels = std::make_shared<const std::vector<std::uint8_t>>( std::move( rgb ) );
@@ -567,7 +567,7 @@ class bridge
 
     private:
         static void validate( const observation &obs ) {
-            if( obs.rgb.size() != frame_bytes || !std::isfinite( obs.reward ) ||
+            if( obs.rgb.size() != observation_bytes() || !std::isfinite( obs.reward ) ||
                 !std::isfinite( obs.elapsed_seconds ) || obs.elapsed_seconds < 0 ||
                 ( obs.terminated && obs.truncated ) ) {
                 throw std::invalid_argument( "invalid observation" );

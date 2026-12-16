@@ -74,7 +74,8 @@ def main():
     exe = tk.StringVar()
     count = tk.StringVar(value="4")
     port = tk.StringVar(value="15001")
-    source = tk.StringVar(value="ascii")
+    source = tk.StringVar(value="human")
+    observation_resolution = tk.StringVar(value="1080p")
     manual_resolution = tk.StringVar(value="1080p")
     hidden = tk.BooleanVar(value=True)
     keep = tk.BooleanVar(value=True)
@@ -105,6 +106,7 @@ def main():
         count.set(str(data.get("instance_count", 4)))
         port.set(str(data.get("base_port", 15001)))
         source.set(data.get("frame_source", "ascii"))
+        observation_resolution.set(str(data.get("observation_height",480))+"p")
         hidden.set(data.get("offscreen", True))
         keep.set(data.get("keep_worlds", True))
 
@@ -151,6 +153,7 @@ def main():
     entry("Экземпляров", count, 3, 0)
     entry("Первый порт", port, 4, 0)
     entry("Источник кадров", source, 5, 0, choices=("ascii", "human"))
+    entry("Разрешение агента", observation_resolution, 5, 3, choices=("480p","720p","1080p"))
     entry("Агент", policy, 0, 3, choices=("model", "random", "training", "manual"))
     entry("Устройство", device, 1, 3, choices=("auto", "cpu", "cuda", "cuda:0"))
     entry("Seed агента", seed, 2, 3)
@@ -467,7 +470,7 @@ def main():
         try:
             cfg = read_json(config.get())
             cfg.update(executable=exe.get(), instance_count=int(count.get()), base_port=int(port.get()),
-                       frame_source=source.get(), offscreen=hidden.get(), keep_worlds=keep.get())
+                       frame_source=source.get(), observation_height=480 if source.get()=="ascii" else int(observation_resolution.get()[:-1]), offscreen=hidden.get(), keep_worlds=keep.get())
             cfg["manual_preview_height"] = 0
             if policy.get()=="manual":
                 # A visible game provides human highlight frames while the selected
@@ -475,7 +478,7 @@ def main():
                 cfg.update(instance_count=1,fixed_layout=True,offscreen=False,
                            manual_preview_height={"720p":720,"1080p":1080,"1440p":1440}[manual_resolution.get()])
                 history.set(9)
-            if hidden.get():
+            if hidden.get() or cfg["observation_height"]!=480:
                 cfg["fixed_layout"] = True
             if not exe.get().strip():
                 raise ValueError("Укажи путь к EXE")
@@ -591,8 +594,8 @@ def main():
 
     def experiment_settings():
         cfg=read_json(config.get())
-        cfg.update(executable=exe.get(),instance_count=int(count.get()),base_port=int(port.get()),frame_source=source.get(),offscreen=hidden.get(),keep_worlds=False)
-        if hidden.get():cfg['fixed_layout']=True
+        cfg.update(executable=exe.get(),instance_count=int(count.get()),base_port=int(port.get()),frame_source=source.get(),observation_height=480 if source.get()=="ascii" else int(observation_resolution.get()[:-1]),offscreen=hidden.get(),keep_worlds=False)
+        if hidden.get() or cfg['observation_height']!=480:cfg['fixed_layout']=True
         cfg={k:str(v) if isinstance(v,Path) else v for k,v in load_config(cfg).items()}
         train_opts={k:type(v)(ppo_vars[k].get()) for k,v in defaults.items()}
         PPOConfig(**train_opts)
@@ -618,6 +621,8 @@ def main():
             if a.get('cnn_feature_size',256)!=256 or a.get('gru_num_layers',1)!=1:raise ValueError('Архитектура не поддерживается настройками Studio')
             if meta.get("frame_source") in ("ascii","human"):
                 source.set(meta["frame_source"])
+            if meta.get("observation_shape") and meta["observation_shape"][-2] in (480,720,1080):
+                observation_resolution.set(str(meta["observation_shape"][-2])+"p")
             model_vars['pool'].set('x'.join(map(str,a.get('adaptive_pool_size',[4,4]))))
             model_vars['hidden'].set(str(a.get('gru_hidden_size',256)))
             model_vars['mlp'].set(bool(a.get('mlp_heads',False)))
@@ -890,7 +895,7 @@ def main():
     # Only UI choices are persisted; the launcher's managed EXE/config remain
     # authoritative after an application update.
     settings_path=Path(os.environ.get("CDDA_AI_DATA_DIR",str(ROOT)))/"studio-settings.json"
-    setting_vars=dict(count=count,port=port,source=source,manual_resolution=manual_resolution,hidden=hidden,keep=keep,policy=policy,device=device,
+    setting_vars=dict(count=count,port=port,source=source,observation_resolution=observation_resolution,manual_resolution=manual_resolution,hidden=hidden,keep=keep,policy=policy,device=device,
                       weights=weights,seed=seed,preview=preview_enabled,resume=resume_path,checkpoint_dir=checkpoint_dir,
                        auto_resume_path=auto_resume_path,auto_resume_rewards=auto_resume_rewards,
                       checkpoint_interval=checkpoint_interval,checkpoint_keep=checkpoint_keep,
@@ -910,7 +915,13 @@ def main():
     def apply_profile(name):
         if controller.active or controller.busy or controller.stopping:
             return
-        if name=="cpu":
+        if name=="hd":
+            policy.set("training");source.set("human");observation_resolution.set("1080p");count.set("5")
+            device.set("cuda");hidden.set(True);model_vars["precision"].set("fp16")
+            model_vars["pool"].set("6x8");model_vars["microbatch"].set("1");ppo_vars["microbatch"].set("1");ppo_vars["horizon"].set("128")
+            eval_vars["interval"].set("0");keep.set(False)
+        elif name=="cpu":
+            source.set("ascii");observation_resolution.set("480p")
             policy.set("training");device.set("cpu");count.set("1");model_vars["precision"].set("fp32")
             model_vars["memory_enabled"].set(False);model_vars["microbatch"].set("1")
             ppo_vars["horizon"].set("128");ppo_vars["microbatch"].set("1")
@@ -926,7 +937,7 @@ def main():
         status.set("Профиль применён. Проверьте конфигурацию перед запуском.")
         refresh_budget(force=True)
 
-    for label,key in (("Экономный CPU","cpu"),("CUDA FP16","cuda"),("Ручная игра","manual")):
+    for label,key in (("Full HD · 5 агентов","hd"),("Экономный CPU","cpu"),("CUDA FP16","cuda"),("Ручная игра","manual")):
         w=ttk.Button(profile_bar,text=label,command=lambda p=key:apply_profile(p))
         w.pack(side="left",padx=3)
         settings_widgets.append((w,"normal"))
@@ -942,7 +953,7 @@ def main():
         if not force and now-last_budget<.5:
             return
         last_budget=now
-        key=tuple(v.get() for v in [count,policy,*ppo_vars.values(),*model_vars.values(),*replay_vars.values(),*eval_vars.values()])
+        key=tuple(v.get() for v in [count,policy,source,observation_resolution,*ppo_vars.values(),*model_vars.values(),*replay_vars.values(),*eval_vars.values()])
         # Available system RAM changes even when parameters do not.
         if key==budget_key and not force:
             return
@@ -953,7 +964,7 @@ def main():
             train={k:type(v)(ppo_vars[k].get()) for k,v in defaults.items()} if mode=="training" else {}
             replay={k:type(v)(replay_vars[k].get()) for k,v in replay_defaults.items()} if mode=="training" else {}
             eval_slots=int(eval_vars["slots"].get()) if mode=="training" and int(eval_vars["interval"].get()) else 0
-            b=forecast(n,mode,train,model_options(),replay,eval_slots)
+            b=forecast(n,mode,train,model_options(),replay,eval_slots,480 if source.get()=="ascii" else int(observation_resolution.get()[:-1]))
             typical=b["typical_bytes"]/1048576
             upper=b["upper_buffer_bytes"]/1048576
             # This game RSS is an observed short Windows test, not a limit.

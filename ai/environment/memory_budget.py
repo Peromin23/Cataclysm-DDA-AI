@@ -1,21 +1,23 @@
 """Conservative known-buffer RAM budget; not a prediction of game RSS or VRAM."""
-from .frame_buffer import FRAME_BYTES, HISTORY
+from .frame_buffer import FRAME_BYTES, HISTORY, SHAPE
+from math import prod
 
 
 def estimate_memory(slots, config, model, replay_frames=32):
+    frame_bytes = prod(getattr(model, "observation_shape", SHAPE)[1:])
     transitions = slots * config.horizon
     recurrent = bool(getattr(model, "recurrent", False))
     # A continuous episode needs one initial frame per slot plus one per
     # transition. Short truncated episodes can need two distinct frames each.
     ordinary_frames = transitions + slots*(1 if recurrent else HISTORY)
     worst_frames = transitions*(2 if recurrent else HISTORY+1)
-    fifo = slots*(HISTORY+1)*FRAME_BYTES
+    fifo = slots*(HISTORY+1)*frame_bytes
     # Retain the legacy estimate for old game binaries, and account for
     # compressed modern rings plus parallel raw receive/compression scratch.
     replay = 0
     if replay_frames:
-        extra = 1280*720*3 + 65536
-        replay = max(slots*replay_frames*FRAME_BYTES,
+        extra = max(1280*720*3, frame_bytes) + 65536
+        replay = max(slots*replay_frames*frame_bytes,
                      min(64*1024**2, slots*replay_frames*extra)) + slots*extra*2
     hidden = bank = worst_bank = 0
     net = getattr(model, "model", None)
@@ -31,11 +33,11 @@ def estimate_memory(slots, config, model, replay_frames=32):
     # Host staging arrays, optimizer metadata and allocator overhead are
     # not precisely predictable. Allow two full microbatch/segment buffers.
     width = min(config.sequence_length,config.minibatch) if recurrent else config.microbatch*HISTORY
-    staging = 2*width*FRAME_BYTES
+    staging = 2*width*frame_bytes
     base = fifo+replay+hidden+staging
-    return dict(transitions=transitions, typical_bytes=base+ordinary_frames*FRAME_BYTES+bank,
-                upper_buffer_bytes=base+worst_frames*FRAME_BYTES+worst_bank,
-                rollout_bytes=ordinary_frames*FRAME_BYTES, fifo_bytes=fifo,
+    return dict(transitions=transitions, typical_bytes=base+ordinary_frames*frame_bytes+bank,
+                upper_buffer_bytes=base+worst_frames*frame_bytes+worst_bank,
+                rollout_bytes=ordinary_frames*frame_bytes, fifo_bytes=fifo,
                 replay_bytes=replay, hidden_bytes=hidden, bank_bytes=bank,
                 staging_bytes=staging)
 

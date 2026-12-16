@@ -68,7 +68,7 @@ json snapshot( bridge &b ) {
         { "in_flight", s.in_flight },
         { "window_control", w.supported }, { "window_visible", w.visible },
         { "window_pending", w.pending }, { "window_error", w.error },
-        { "frame_width", frame_width }, { "frame_height", frame_height },
+        { "frame_width", observation_width() }, { "frame_height", observation_height() },
         { "frame_format", "RGB24" }, { "lease_seconds", lease.count() }, { "step_wait_ms", 20 }, { "highlight_v1", true } };
 }
 
@@ -80,8 +80,8 @@ json describe( const result &r ) {
     json header = { { "status", "completed" }, { "episode_id", r.request.episode },
         { "step_id", r.request.step }, { "action_id", r.request.action },
         { "reward", r.data.reward }, { "terminated", r.data.terminated },
-        { "truncated", r.data.truncated }, { "frame_width", frame_width },
-        { "frame_height", frame_height }, { "frame_format", "RGB24" },
+        { "truncated", r.data.truncated }, { "frame_width", observation_width() },
+        { "frame_height", observation_height() }, { "frame_format", "RGB24" },
         { "capture_profile_id", r.data.capture_profile_id },
         { "info", { { "game_elapsed_seconds", r.data.elapsed_seconds },
                     { "reward_breakdown", r.data.breakdown }, { "reason", r.data.reason },
@@ -327,8 +327,8 @@ void transport::run( std::uint16_t port, const std::string &token,
                             }
                         } else if( op == "frame" ) {
                             frame = mailbox_.latest_frame();
-                            header = frame ? json{ { "status", "ok" }, { "frame_width", frame_width },
-                                { "frame_height", frame_height }, { "frame_format", "RGB24" } } :
+                            header = frame ? json{ { "status", "ok" }, { "frame_width", observation_width() },
+                                { "frame_height", observation_height() }, { "frame_format", "RGB24" } } :
                                 error( "not_ready" );
                         } else if( ( op == "pause" || op == "resume" || op == "set_mode" ) &&
                                    mailbox_.get_status().episode == 0 ) {

@@ -7,17 +7,31 @@ FRAME_BYTES = WIDTH * HEIGHT * 3
 SHAPE = (HISTORY, 3, HEIGHT, WIDTH)
 
 
-def rgb_array(pixels):
-    if len(pixels) != FRAME_BYTES:
+RESOLUTIONS = {480: (640, 480), 720: (1280, 720), 1080: (1920, 1080)}
+FRAME_SHAPES = frozenset((3,h,w) for w,h in RESOLUTIONS.values())
+OBSERVATION_SHAPES = frozenset((HISTORY,)+shape for shape in FRAME_SHAPES)
+
+def observation_shape(height=480):
+    if type(height) is not int or height not in RESOLUTIONS:
+        raise ValueError("Unsupported observation resolution")
+    w,h = RESOLUTIONS[height]
+    return (HISTORY,3,h,w)
+
+def rgb_array(pixels, shape=SHAPE):
+    _,_,h,w = shape
+    if len(pixels) != h*w*3:
         raise ValueError("Invalid RGB24 byte count")
-    return np.frombuffer(pixels, dtype=np.uint8).reshape(HEIGHT, WIDTH, 3)
+    return np.frombuffer(pixels, dtype=np.uint8).reshape(h,w,3)
 
 
 @dataclass(frozen=True)
 class FrameSnapshot:
     """Immutable chronological references. Materialize only for window consumers."""
     frames: tuple
-    shape = SHAPE
+    @property
+    def shape(self):
+        return (HISTORY,)+self.frames[0].shape
+
     dtype = np.dtype(np.uint8)
 
     def __len__(self):
@@ -70,16 +84,18 @@ def retain_frame(frame):
 
 
 class FrameBuffer:
-    def __init__(self):
+    def __init__(self, shape=SHAPE):
+        if shape not in OBSERVATION_SHAPES:
+            raise ValueError('Unsupported observation shape')
+        self.shape = shape
         self._data = [None]*HISTORY
         self._next = 0
         self.initialized = False
 
-    @staticmethod
-    def _frame(pixels):
+    def _frame(self, pixels):
         # Bytes owns the pixels; even setflags(write=True) cannot mutate them.
-        raw = rgb_array(pixels).transpose(2, 0, 1).tobytes()
-        return np.frombuffer(raw, dtype=np.uint8).reshape(SHAPE[1:])
+        raw = rgb_array(pixels, self.shape).transpose(2, 0, 1).tobytes()
+        return np.frombuffer(raw, dtype=np.uint8).reshape(self.shape[1:])
 
     def reset(self, pixels):
         self._data[:] = [self._frame(pixels)]*HISTORY

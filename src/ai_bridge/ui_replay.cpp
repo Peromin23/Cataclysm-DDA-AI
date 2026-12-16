@@ -223,7 +223,7 @@ bool human_frame_enabled() noexcept
 bool ui_replay_enabled() noexcept
 {
     return !state.path.empty() ||
-           ( current_game_bridge() && ( source == frame_source::ascii || current_game_bridge()->highlights_enabled() ) );
+           ( current_game_bridge() && ( source == frame_source::ascii || ( !high_resolution_observation() && current_game_bridge()->highlights_enabled() ) ) );
 }
 void publish_human_frame( SDL_Renderer *renderer, int width, int height, bool highlight ) noexcept
 {
@@ -241,9 +241,16 @@ void publish_human_frame( SDL_Renderer *renderer, int width, int height, bool hi
             return;
         }
         auto frame = frame_capture::read_game_target( *renderer, width, height,
-                     capture ? &extra : nullptr, agent );
+                     capture && !high_resolution_observation() ? &extra : nullptr, agent );
         if( agent ) {
             bridge->publish_frame( std::move( frame.rgb ) );
+            if( highlight && high_resolution_observation() ) {
+                // The exact agent frame is also the operator highlight. No second readback or payload.
+                extra.width = observation_width();
+                extra.height = observation_height();
+                extra.human = true;
+                bridge->publish_highlight( std::make_shared<const highlight_frame>( extra ) );
+            }
         }
         if( !extra.rgb.empty() ) {
             bridge->publish_highlight( std::make_shared<const highlight_frame>( std::move( extra ) ) );

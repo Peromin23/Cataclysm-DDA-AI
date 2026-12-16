@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "ai"))
 from environment import InstanceManager, VectorError
 from environment.instance_manager import InstanceLost, load_config
 
+from environment.frame_buffer import OBSERVATION_SHAPES, observation_shape
 SHAPE = (10, 3, 480, 640)
 PROFILES = ("smoke", "performance", "scaling", "stress", "recovery", "deterministic", "model")
 
@@ -40,7 +41,7 @@ def digest(frame):
 
 
 def initial_check(obs, info):
-    require(obs.shape == SHAPE and obs.dtype == np.uint8, "Observation shape/dtype")
+    require(obs.shape in OBSERVATION_SHAPES and obs.dtype == np.uint8, "Observation shape/dtype")
     require(info["step_id"] == 0 and info["input_source"] == "initial", "Initial identity")
     require(all(np.array_equal(obs[0], frame) for frame in obs[1:]), "Initial FIFO replication")
     require(bool(info.get("capture_profile_id")), "Capture profile missing")
@@ -48,7 +49,7 @@ def initial_check(obs, info):
 
 
 def transition_check(old, new, prev, info, reward):
-    require(new.shape == SHAPE and new.dtype == np.uint8, "Observation shape/dtype")
+    require(new.shape == old.shape and new.shape in OBSERVATION_SHAPES and new.dtype == np.uint8, "Observation shape/dtype")
     require(np.array_equal(old[1:], new[:-1]), "FIFO chronology")
     for key in ("generation_id", "episode_id", "instance_id", "capture_profile_id"):
         require(info[key] == prev[key], "Transition identity changed: " + key)
@@ -128,7 +129,7 @@ def visibility_check(env, i):
         require(b["window_visible"] is not visible, "Window did not change")
         require((a["episode_id"], a["next_step_id"]) == (b["episode_id"], b["next_step_id"]), "Window change reset episode")
         frame = env.call_at(i, "render")
-        require(frame is not None and frame.shape == (480, 640, 3), "Frame unavailable after visibility change")
+        require(frame is not None and frame.shape == (env.observation_space.shape[-2],env.observation_space.shape[-1],3), "Frame unavailable after visibility change")
     finally:
         env.call_at(i, "show_window" if visible else "hide_window")
     return "passed"
@@ -145,7 +146,7 @@ def trial(args, cfg, directory, label, reference=None, stop=None):
     epfields = ["slot", "generation_id", "episode_id", "steps", "reward", "game_seconds", "reason"]
     f, rows = csv_writer(directory / "performance.csv", fields)
     ef, episodes = csv_writer(directory / "episodes.csv", epfields)
-    summary = dict(label=label, instances=cfg["instance_count"], frame_source=cfg["frame_source"],
+    summary = dict(label=label, instances=cfg["instance_count"], frame_source=cfg["frame_source"], observation_height=cfg.get("observation_height",480),
                    offscreen=cfg["offscreen"], status="failed", checks={}, steps=0, episodes=0, resets=0)
     timings, inference, startup, resets = [], [], [], []
     engine, ui, capture, client, fifo = [], [], [], [], []
@@ -162,7 +163,7 @@ def trial(args, cfg, directory, label, reference=None, stop=None):
             batch, infos = env.reset()
             startup.append((time.perf_counter()-t)*1000)
             n = env.num_envs
-            require(batch.shape == (n,)+SHAPE, "Vector observation shape")
+            require(batch.shape == (n,)+observation_shape(cfg.get('observation_height',480)), "Vector observation shape")
             require(len({i["generation_id"] for i in infos}) == n, "Duplicate generation")
             require(len({i["instance_id"] for i in infos}) == n, "Duplicate instance")
             for i, (o, info) in enumerate(zip(batch, infos)):
@@ -430,6 +431,7 @@ def main(argv=None):
     p.add_argument("--duration", type=float)
     p.add_argument("--steps", type=int)
     p.add_argument("--frame-source", choices=("ascii","human"))
+    p.add_argument("--observation-height", type=int, choices=(480,720,1080))
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--offscreen", dest="offscreen", action="store_true")
     mode.add_argument("--visible", dest="offscreen", action="store_false")
@@ -488,6 +490,8 @@ def main(argv=None):
                              instances_directory=str(instance_root), restart_on_crash=args.profile=="recovery")
             if args.frame_source:
                 overrides["frame_source"]=args.frame_source
+            if args.observation_height is not None:
+                overrides["observation_height"]=args.observation_height
             if args.offscreen is not None:
                 overrides["offscreen"]=args.offscreen
             if args.profile=="deterministic":

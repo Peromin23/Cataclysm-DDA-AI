@@ -67,11 +67,12 @@ class BridgeClient:
         if not isinstance(header, dict):
             raise BridgeError("Invalid JSON response object")
         frame = parts[1] if len(parts) >= 2 else None
-        if frame is not None and (len(frame) != 921600 or
-                                  header.get("frame_format") != "RGB24" or
-                                  header.get("frame_width") != 640 or
-                                  header.get("frame_height") != 480):
-            raise BridgeError("Invalid RGB frame")
+        if frame is not None:
+            w,h = header.get("frame_width"),header.get("frame_height")
+            if (type(w) is not int or type(h) is not int or
+                    (w,h) not in ((640,480),(1280,720),(1920,1080)) or
+                    len(frame) != w*h*3 or header.get("frame_format") != "RGB24"):
+                raise BridgeError("Invalid RGB frame")
         if requested and header.get("status") == "completed" and frame is not None:
             source = header.get("highlight_source")
             w, h = header.get("highlight_width"), header.get("highlight_height")
@@ -79,9 +80,9 @@ class BridgeClient:
             valid = (source in ("ascii", "human") and type(w) is int and type(h) is int
                      and 1 <= w <= 2560 and 1 <= h <= 1440
                      and (source != "ascii" or (w, h) == (640, 480)))
-            if valid and reuse is True and source == "ascii" and len(parts) == 2 and str(
-                    header.get("capture_profile_id", "")).startswith("ascii-"):
-                header["_highlight_payload"] = ("ascii", w, h, frame)
+            if valid and reuse is True and len(parts) == 2 and len(frame)==w*h*3 and str(
+                    header.get("capture_profile_id", "")).startswith(source+"-"):
+                header["_highlight_payload"] = (source, w, h, frame)
             elif valid and reuse is False and len(parts) == 3 and len(parts[2]) == w*h*3:
                 header["_highlight_payload"] = (source, w, h, parts[2])
             elif "highlight_source" in header or getattr(self, "highlight_supported", False) or len(parts) == 3:

@@ -4,7 +4,7 @@ import numpy as np
 
 from .checkpoint import FORMAT, architecture, load_weights, validate_model_state
 from .env import load_manifest
-from .frame_buffer import SHAPE, immutable_bytes
+from .frame_buffer import SHAPE, immutable_bytes, OBSERVATION_SHAPES, FRAME_SHAPES
 
 
 def _parts(state):
@@ -54,7 +54,7 @@ class ModelAdapter:
                 if (meta.get("factory") != factory
                         or (source != target and not adding_bank)
                         or meta.get("manifest_hash") != load_manifest()[2]
-                        or meta.get("observation_shape") != list(SHAPE)):
+                        or tuple(meta.get("observation_shape", ())) not in OBSERVATION_SHAPES):
                     raise ValueError("Checkpoint weights incompatible with model or action manifest")
                 payload = payload["model"]
             # Only the explicit upgrade from a complete base state is allowed.
@@ -262,10 +262,10 @@ class ModelAdapter:
 
     def predict(self, pixels, infos=None):
         torch = self.torch
-        full_history = pixels.ndim == 5 and pixels.shape[1:] == SHAPE
-        latest_only = self.recurrent and pixels.ndim == 4 and pixels.shape[1:] == SHAPE[1:]
+        full_history = pixels.ndim == 5 and pixels.shape[1:] in OBSERVATION_SHAPES
+        latest_only = self.recurrent and pixels.ndim == 4 and pixels.shape[1:] in FRAME_SHAPES
         if pixels.dtype != np.uint8 or not (full_history or latest_only) or not len(pixels):
-            raise ValueError("Expected uint8 B x 10 x 3 x 480 x 640 (or B x 3 x 480 x 640 for recurrent models)")
+            raise ValueError("Expected uint8 RGB observations in a supported resolution")
         if infos is not None and len(infos) != len(pixels):
             raise ValueError("Observation identity count mismatch")
         with torch.inference_mode(), torch.autocast(device_type=self.device.type,
@@ -325,7 +325,7 @@ class ModelAdapter:
             return logits, value
 
     def select_latest(self, frames, infos=None, deterministic=False):
-        if not self.recurrent or not frames or any(f.dtype!=np.uint8 or f.shape!=SHAPE[1:] for f in frames):
+        if not self.recurrent or not frames or any(f.dtype!=np.uint8 or f.shape not in FRAME_SHAPES for f in frames):
             raise ValueError('Expected recurrent RGB frames')
         if infos is not None and len(infos)!=len(frames):
             raise ValueError('Observation identity count mismatch')

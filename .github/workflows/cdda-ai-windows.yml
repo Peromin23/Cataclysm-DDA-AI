@@ -234,6 +234,26 @@ jobs:
           if ('${{ contains(github.event.head_commit.message, '[ai-model-smoke]') }}' -eq 'true') { $extra += '--model-smoke' }
           python -u ai/tools/ci_game_smoke.py --exe "$($exe.FullName)" --output build/ai-smoke-report/integration --binary-commit "$binaryCommit" @extra
           exit $LASTEXITCODE
+      - name: Compare five agents at 480p ASCII and native Full HD
+        if: contains(github.event.head_commit.message, '[ai-hd-benchmark]')
+        timeout-minutes: 45
+        shell: pwsh
+        env:
+          OMP_NUM_THREADS: '2'
+          MKL_NUM_THREADS: '2'
+        run: |
+          $exe = Get-ChildItem build/ai-install -Recurse -Filter cataclysm-tiles.exe | Select-Object -First 1
+          if (-not $exe) { throw "Compiled executable not found" }
+          $cfg = Get-Content ai/config/environment.json -Raw | ConvertFrom-Json
+          $cfg.executable = $exe.FullName
+          $cfg.keep_worlds = $false
+          $cfg | ConvertTo-Json -Depth 10 | Set-Content build/hd-benchmark-config.json -Encoding utf8
+          python -m pip install torch==2.14.1 --index-url https://download.pytorch.org/whl/cpu
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -u ai/tools/benchmark.py --config build/hd-benchmark-config.json --profile model --model cdda_agent:create_model --device cpu --instances 5 --steps 20 --frame-source ascii --observation-height 480 --offscreen --output build/ai-smoke-report/hd-baseline
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -u ai/tools/benchmark.py --config build/hd-benchmark-config.json --profile model --model cdda_agent:create_model --device cpu --instances 5 --steps 20 --frame-source human --observation-height 1080 --offscreen --output build/ai-smoke-report/hd-full
+          exit $LASTEXITCODE
       - name: Stress-test GUI controller with two model-driven games
         if: contains(github.event.head_commit.message, '[ai-stress]')
         timeout-minutes: 165

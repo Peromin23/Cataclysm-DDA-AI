@@ -17,7 +17,7 @@ MIB = 1024**2
 HIGHLIGHT_RING_BYTES = 64*MIB
 HIGHLIGHT_DECODE_BYTES = 128*MIB
 HIGHLIGHT_DISK_BYTES = 1024*MIB
-MAX_FRAME_BYTES = 1280*720*3
+MAX_FRAME_BYTES = 2560*1440*3
 
 
 class ReplayRecorder:
@@ -117,7 +117,7 @@ class ReplayRecorder:
         if highlight is not None and not synthetic:
             source, w, h, packed = highlight
             if (source in ("ascii", "human") and type(w) is int and type(h) is int
-                    and 1 <= w <= 1280 and 1 <= h <= 720
+                    and 1 <= w <= 2560 and 1 <= h <= 1440
                     and (source != "ascii" or (w, h) == (640, 480))
                     and isinstance(packed, bytes) and 0 < len(packed) <= MAX_FRAME_BYTES+65536):
                 if ring and ring[-1][0][:3] != (source,w,h):
@@ -203,7 +203,7 @@ def _load_highlight(path):
         raise ValueError("Invalid highlight resolution")
     w,h = resolution
     n = len(offsets)-1
-    if (type(w) is not int or type(h) is not int or not 1<=w<=1280 or not 1<=h<=720
+    if (type(w) is not int or type(h) is not int or not 1<=w<=2560 or not 1<=h<=1440
             or meta.get("highlight_source") not in ("ascii","human")
             or (meta["highlight_source"]=="ascii" and (w,h)!=(640,480))
             or not isinstance(meta.get("events"),list) or len(meta["events"])!=n

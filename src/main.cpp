@@ -1120,6 +1120,12 @@ int main( int argc, const char *argv[] )
     cdda_ai::ai_unthrottled_present = cli.ai_control && cli.ai_auto_episode &&
                                      ( cli.ai_fixed_layout || cli.ai_offscreen );
 #endif
+    if( cdda_ai::high_resolution_observation() &&
+        ( cli.ai_frame_source != "human" || !cli.ai_port ||
+          !( cli.ai_fixed_layout || cli.ai_offscreen ) ) ) {
+        std::cerr << "High-resolution AI observation requires human source and fixed layout\n";
+        return EXIT_FAILURE;
+    }
     cdda_ai::configure_fixed_ui_layout( cli.ai_fixed_layout || cli.ai_offscreen );
 #endif
 

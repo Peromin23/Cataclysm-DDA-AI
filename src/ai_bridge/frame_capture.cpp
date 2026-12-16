@@ -179,6 +179,20 @@ captured_frame frame_capture::read_game_target( SDL_Renderer &renderer, int widt
     if( !agent ) {
         return {};
     }
+    const int out_w = observation_width();
+    const int out_h = observation_height();
+    if( high_resolution_observation() && ( width != out_w || height != out_h ) ) {
+        throw std::runtime_error( "AI high-resolution render target does not match observation profile" );
+    }
+    // Native-size capture avoids allocating and scaling a second SDL surface.
+    if( width == out_w && height == out_h ) {
+        locked_surface lock( read.get() );
+        std::vector<std::uint8_t> rgb( observation_bytes() );
+        require( SDL_ConvertPixels( out_w, out_h, read->format, read->pixels, read->pitch,
+                                    SDL_PIXELFORMAT_RGB24, rgb.data(), out_w * 3 ),
+                 "convert native game frame to RGB24" );
+        return { std::move( rgb ), std::string( human_observation_profile() ) };
+    }
     surface_ptr scaled( SDL_CreateSurface( capture_profile::width, capture_profile::height,
                                            SDL_PIXELFORMAT_RGBA32 ) );
     if( !scaled ) {
