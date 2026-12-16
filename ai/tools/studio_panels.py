@@ -12,6 +12,61 @@ from environment.safe_io import read_json,atomic_json
 from studio_widgets import update_rows,scroll_form
 
 
+_NEED_NAMES = {"health":"Здоровье","hydration":"Вода","nutrition":"Питание","alertness":"Бодрость"}
+_REWARD_NAMES = {
+    "state":"Состояние", "change":"Изменение потребностей", "event":"События", "survival":"Выживание",
+    "survival.time":"Время жизни", "survival.days":"Полные сутки",
+    "event.damage":"Урон", "event.healing":"Лечение", "event.death":"Смерть", "event.crash":"Вылет",
+    "event.blocked":"Запрещённое действие", "event.idle":"Бездействие",
+    "activity.kill_hostile":"Убийство врага", "activity.kill_neutral":"Убийство нейтрального",
+    "activity.kill_friendly":"Убийство дружественного", "activity.pulp_corpse":"Обезвреживание трупа",
+    "activity.visit_new_tile":"Посещение новой клетки", "activity.discover_new_tile":"Открытие клетки",
+    "activity.discover_overmap_tile":"Открытие клетки глобальной карты",
+    "activity.discover_location":"Открытие локации", "activity.craft_new_recipe":"Новый рецепт",
+    "activity.acquire_useful_item":"Новый полезный предмет", "activity.complete_mission":"Задание",
+}
+for _key,_label in _NEED_NAMES.items():
+    _REWARD_NAMES["state."+_key]="Состояние: "+_label
+    _REWARD_NAMES["change."+_key]="Изменение: "+_label
+
+
+def reward_label(key):
+    for prefix,label in (("event.practical.","Практический навык: "),("event.theoretical.","Теоретический навык: ")):
+        if key.startswith(prefix):
+            return label+key[len(prefix):]
+    return _REWARD_NAMES.get(key,key)
+
+
+def reward_diagnostic_lines(row):
+    """Pure formatting: never infer a reward source or add aggregate to detail."""
+    lines=[]
+    def heading(value):
+        lines.append((value,"heading"))
+    def amounts(values):
+        for key,value in sorted(values.items(),key=lambda item:(-abs(item[1]),item[0])):
+            if value:
+                lines.append((f"  {reward_label(key)}: {value:+.6g}", "positive" if value>0 else "negative"))
+    step=row.get("last_reward_step")
+    heading("Последний переход" if step is None else
+            f"Последний переход #{step} | {row.get('last_reward_game_seconds',0):.1f} с игрового времени")
+    if step is None:
+        lines.append(("Ожидание первого действия",""))
+    else:
+        amounts(row.get("last_reward_details",{}))
+        residual=float(row.get("reward") or 0)-sum(row.get("last_reward_details",{}).values())
+        if abs(residual)>1e-6:
+            lines.append((f"  Не объяснено деталями: {residual:+.6g}","negative"))
+    heading("Накоплено за текущий эпизод")
+    amounts(row.get("episode_reward_details",{}))
+    heading("Последние 20 значимых переходов (включая прошлые эпизоды)")
+    for item in reversed(row.get("recent_rewards",[])):
+        heading(f"Эп. {item['episode']} / шаг {item['step']} | {item['action']} | {item['reward']:+.6g} | {item['seconds']:.1f} с")
+        amounts(item.get("details",{}))
+        if item.get("omitted"):
+            lines.append((f"  Событий вне лимита журнала: {item['omitted']} (суммы учтены)",""))
+    return tuple(lines)
+
+
 class StudioPanels:
     def __init__(self, tabs, root_path, config, status, settings_widgets, readers=None):
         self.tabs, self.root_path, self.config, self.status = tabs, root_path, config, status
