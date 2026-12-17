@@ -193,7 +193,7 @@ def main():
     phase_bar.pack(fill="x",padx=12,pady=2)
     nav=ttk.Frame(root,padding=(8,4));nav.pack(fill="x")
     tabs.pack(fill="both", expand=True, padx=8, pady=4)
-    panels = StudioPanels(tabs, ROOT, config, status, settings_widgets)
+    panels = StudioPanels(tabs, ROOT, config, status, settings_widgets, readers=readers)
     model_tab_page,model_tab=scroll_form(tabs)
     tabs.add(model_tab_page,text="Нейросеть")
     model_vars = {}
@@ -414,6 +414,18 @@ def main():
     replay_table.bind("<Double-1>",lambda _:open_selected_replay())
     ttk.Label(replay_tab,textvariable=replay_status).grid(row=7,column=0,columnspan=2,sticky="w",padx=8)
     ttk.Label(replay_tab,text="При краше нового кадра нет. Старые записи сохраняют исходное разрешение.").grid(row=8,column=0,columnspan=2,sticky="w",padx=8)
+    def open_event_replay(event):
+        directory=Path(checkpoint_dir.get()).expanduser()/"replays"
+        def done(rows):
+            match=next((r for r in rows if r.get("run_id")==event["run_id"]
+                and r.get("global_step")==event["steps"] and str(r.get("generation"))==str(event["generation"])
+                and str(r.get("episode"))==str(event["episode"]) and r.get("slot")==event["slot"]),None)
+            if match:
+                open_replay(match["path"])
+            else:
+                messagebox.showinfo("Запись события","Реплей не записан или удалён по лимиту хранения.")
+        readers.request("event-replay",lambda:replay_catalog(directory),done,lambda exc:messagebox.showerror("Replay",str(exc)))
+    panels.analytics.open_replay=open_event_replay
     def replay_tab_changed(_):
         if tabs.select()==str(replay_tab_page):
             refresh_replays()
