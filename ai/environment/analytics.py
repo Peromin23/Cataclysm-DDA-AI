@@ -36,9 +36,18 @@ def summarize(path,run_id,mode="session",count=100000):
         reasons={}
         eligible=0
         total=0
+        behavior=dict(steps=0,no_time=0,idle_max=0,rewards={},actions={},covered=0)
         for row in db.execute(ep_sql,ep_params):
             total+=1
             diag=json.loads(row["diagnostic"] or "{}") if "diagnostic" in row.keys() else {}
+            if "behavior" in diag:
+                b=diag["behavior"]
+                behavior["covered"]+=1
+                behavior["steps"]+=sum(b.get("actions",{}).values())
+                behavior["no_time"]+=b.get("no_time",0)
+                behavior["idle_max"]=max(behavior["idle_max"],b.get("idle_max",0))
+                for key in ("actions","rewards"):
+                    for k,v in b.get(key,{}).items():behavior[key][k]=behavior[key].get(k,0)+v
             reason=row["reason"]
             cause=diag.get("cause") or reason
             label=reason+(": "+cause if cause!=reason else "")
@@ -91,6 +100,11 @@ def summarize(path,run_id,mode="session",count=100000):
                 counts=[v for v in counters["actions"].values() if v>0]
                 s=sum(counts)
                 counters["action_entropy"]=-sum(v/s*math.log(v/s) for v in counts) if s else None
+        if mode=="episodes" and behavior["covered"]:
+            counts=[v for v in behavior["actions"].values() if v>0]
+            s=sum(counts)
+            counters=dict(behavior,start=None,end=None,reward=sum(behavior["rewards"].values()),training={},
+                          action_entropy=-sum(v/s*math.log(v/s) for v in counts) if s else None)
         # Stream samples without building an unbounded in-memory chart.
         # For episode mode match the recorded generation/episode identity.
         selected=None
@@ -111,4 +125,4 @@ def summarize(path,run_id,mode="session",count=100000):
         for k,r in needs.items():
             if r["count"]:r["mean"]=sums[k]/r["count"]
         return dict(run_id=run_id,mode=mode,start=start,end=end,base=base,life=life,skills=skills,
-                    milestones=milestones,events=events,counters=counters,needs=needs,telemetry_available=has_events)
+                    milestones=milestones,events=events,counters=counters,needs=needs,episode_behavior=behavior,telemetry_available=has_events)
