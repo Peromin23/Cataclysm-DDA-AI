@@ -980,7 +980,9 @@ class AgentSession:
                 finished=self.recorder.poll()
                 if finished:
                     self._event('Replay: '+finished)
-                saved = self.recorder.record(i, old, row, action, self.actions[int(action)]["name"], record["episode_game_seconds"], highlight=highlight)
+                replay_info=dict(info,replay_run_id=self.history.log.id if self.history.log is not None else None,
+                                 replay_global_step=self.total_steps)
+                saved = self.recorder.record(i, old, (obs,reward,terminated,truncated,replay_info), action, self.actions[int(action)]["name"], record["episode_game_seconds"], highlight=highlight)
                 if saved:
                     self._event("Replay: " + saved)
             except Exception as exc:
