@@ -857,7 +857,7 @@ class AgentSession:
         self.observations[i], self.infos[i] = obs, dict(info,previous_action=-1)
         self.records[i].update(episode_reward=0.0, reward=None, action=None,
                                value=None, probability=None, episode_steps=0, episode_game_seconds=0.0,
-                               episode_reward_details={}, last_reward_details={}, last_reward_events=[],
+                               episode_reward_details={}, episode_actions={}, episode_no_time=0, episode_idle_streak=0, episode_idle_max=0, last_reward_details={}, last_reward_events=[],
                                last_reward_step=None, last_reward_game_seconds=0.0)
         self.faults.pop(i, None)
 
@@ -950,6 +950,13 @@ class AgentSession:
         elapsed = float(info.get("game_elapsed_seconds", 0.0))
         if not info.get("synthetic_terminal"):
             self.no_time_steps += int(elapsed == 0)
+            action_name=self.actions[int(action)]["name"]
+            counts=record.setdefault("episode_actions",{})
+            counts[action_name]=counts.get(action_name,0)+1
+            record["episode_no_time"]=record.get("episode_no_time",0)+int(elapsed==0)
+            streak=record.get("episode_idle_streak",0)+1 if elapsed==0 else 0
+            record["episode_idle_streak"]=streak
+            record["episode_idle_max"]=max(record.get("episode_idle_max",0),streak)
         self.game_seconds += elapsed
         record["episode_game_seconds"] += elapsed
         record["max_episode_seconds"] = max(record.get("max_episode_seconds",0.0),record["episode_game_seconds"])
@@ -1001,6 +1008,10 @@ class AgentSession:
             if reason == "death":
                 diagnostic = dict(cause=info.get("death_cause") or "unknown",
                                   message=info.get("death_detail") or "")
+            diagnostic.update(behavior=dict(actions=record.get("episode_actions",{}),
+                                            no_time=record.get("episode_no_time",0),
+                                            idle_max=record.get("episode_idle_max",0),
+                                            rewards=record.get("episode_reward_details",{})))
             self.episode_history.append(dict(slot=i+1, episode=info["episode_id"],
                 generation=info["generation_id"], steps=record["episode_steps"],
                 seconds=record["episode_game_seconds"], reward=record["episode_reward"],
