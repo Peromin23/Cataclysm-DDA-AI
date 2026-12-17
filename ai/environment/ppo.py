@@ -442,6 +442,7 @@ class PPOTrainer:
             optimizer_steps = 0
             skipped_steps = 0
             bank_grad_sum = None
+            grad_stats=torch.zeros(2,dtype=torch.float64,device=self.adapter.device)
             expert_sum=torch.zeros((),device=self.adapter.device,dtype=torch.float64)
             if cfg.bc_coef and not self.expert_items:
                 raise ValueError("Select human demonstrations for BC auxiliary")
@@ -494,7 +495,9 @@ class PPOTrainer:
                             bank_grad_sum=norm if bank_grad_sum is None else bank_grad_sum+norm
                     amp=self.scaler.is_enabled()
                     old_scale=self.scaler.get_scale() if amp else 1.0
-                    torch.nn.utils.clip_grad_norm_(self.model.parameters(),cfg.max_grad_norm,error_if_nonfinite=not amp)
+                    norm=torch.nn.utils.clip_grad_norm_(self.model.parameters(),cfg.max_grad_norm,error_if_nonfinite=not amp)
+                    valid=torch.isfinite(norm)
+                    grad_stats+=torch.stack((torch.where(valid,norm,torch.zeros_like(norm)),valid.to(norm.dtype))).detach().to(torch.float64)
                     self.scaler.step(self.optimizer)
                     self.scaler.update()
                     if amp and self.scaler.get_scale()<old_scale:
@@ -508,6 +511,13 @@ class PPOTrainer:
             self.trained_steps += len(rows)
             names = ("actor_loss","value_loss","entropy","approx_kl","clip_fraction")
             self.metrics = dict(zip(names,(metrics/samples).cpu().tolist()))
+            grad_sum,grad_count=grad_stats.cpu().tolist()
+            if grad_count:self.metrics['grad_norm']=grad_sum/grad_count
+            variance=float(np.var(returns))
+            if variance>1e-12:
+                prediction=np.asarray([r.value for r in rows],dtype=np.float64)
+                explained=1-float(np.var(returns-prediction))/variance
+                if math.isfinite(explained):self.metrics['explained_variance']=explained
             self.metrics.update(update_seconds=time.monotonic()-started, optimizer_steps=optimizer_steps, amp_skipped_steps=skipped_steps,
                                 rollout_reward=float(np.mean([r.reward for r in rows])),
                                 rollout_frame_reuses=self.buffer.frame_reuses,
