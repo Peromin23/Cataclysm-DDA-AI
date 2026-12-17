@@ -154,7 +154,7 @@ class reward_system
             idle_steps_ = 0;
             previous_ = s.needs;
             peaks_ = s.skills;
-            if( config_.visit_new_tile != 0 && s.position ) {
+            if( s.position ) {
                 remember( visited_, *s.position );
             }
         }
@@ -244,35 +244,35 @@ class reward_system
         }
         // Each call is from a real game event, never an inferred image label.
         void kill( int attitude, double now ) {
-            if( !active_ || !config_.kill_enabled() ) { return; }
-            if( attitude == 0 && config_.kill_hostile != 0 ) {
+            if( !active_ ) { return; }
+            if( attitude == 0 ) {
                 event( "event", "activity.kill_hostile", 1, config_.kill_hostile, now );
-            } else if( attitude == 1 && config_.kill_neutral != 0 ) {
+            } else if( attitude == 1 ) {
                 event( "event", "activity.kill_neutral", 1, config_.kill_neutral, now );
-            } else if( attitude == 2 && config_.kill_friendly != 0 ) {
+            } else if( attitude == 2 ) {
                 event( "event", "activity.kill_friendly", 1, config_.kill_friendly, now );
             }
         }
         // Reward only a transition from revivable to permanently pulped.
         void pulp( bool was_revivable, bool is_revivable, double now ) {
-            if( active_ && config_.pulp_corpse != 0 && was_revivable && !is_revivable ) {
+            if( active_ && was_revivable && !is_revivable ) {
                 event( "event", "activity.pulp_corpse", 1, config_.pulp_corpse, now );
             }
         }
         void discover( const reward_tile &tile, double now ) {
-            if( config_.discover_new_tile != 0 && remember( discovered_, tile ) && active_ && local_discoveries_ < 128 ) {
+            if( active_ && remember( discovered_, tile ) && local_discoveries_ < 128 ) {
                 ++local_discoveries_;
                 event( "event", "activity.discover_new_tile", 1, config_.discover_new_tile, now );
             }
         }
         void discover_overmap( const reward_tile &tile, double now ) {
-            if( config_.discover_overmap_tile != 0 && remember( overmap_, tile ) && active_ && overmap_discoveries_ < 32 ) {
+            if( active_ && remember( overmap_, tile ) && overmap_discoveries_ < 32 ) {
                 ++overmap_discoveries_;
                 event( "event", "activity.discover_overmap_tile", 1, config_.discover_overmap_tile, now );
             }
         }
         void location( const std::string &id, double now ) {
-            if( config_.discover_location != 0 && remember( locations_, id ) && active_ && location_discoveries_ < 4 ) {
+            if( active_ && remember( locations_, id ) && location_discoveries_ < 4 ) {
                 ++location_discoveries_;
                 event( "event", "activity.discover_location", 1, config_.discover_location, now );
             }
@@ -284,8 +284,13 @@ class reward_system
             unique_activity( items_, id, "activity.acquire_useful_item", config_.acquire_useful_item, now );
         }
         void mission( int id, double now ) {
-            if( active_ && config_.complete_mission != 0 && remember( missions_, id ) ) {
+            if( active_ && remember( missions_, id ) ) {
                 event( "event", "activity.complete_mission", 1, config_.complete_mission, now );
+            }
+        }
+        void achievement( const std::string &id ) {
+            if( active_ ) {
+                event( "event", "achievement." + id, 1, 0, last_ );
             }
         }
         void blocked() {
@@ -335,7 +340,7 @@ class reward_system
         }
         void unique_activity( std::set<std::string> &seen, const std::string &id,
                               const char *key, double coefficient, double now ) {
-            if( active_ && coefficient != 0 && remember( seen, id ) ) {
+            if( active_ && remember( seen, id ) ) {
                 event( "event", key, 1, coefficient, now );
             }
         }
@@ -346,7 +351,9 @@ class reward_system
         void event( const std::string &category, const std::string &key, double amount,
                     double coefficient, double now ) {
             const double value = amount * coefficient;
-            add( category, key, value );
+            if( coefficient != 0 ) {
+                add( category, key, value );
+            }
             if( step_.events.size() < 256 ) {
                 step_.events.push_back( { key, amount, now, value } );
             } else {
