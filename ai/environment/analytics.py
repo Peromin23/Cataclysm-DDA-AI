@@ -24,14 +24,13 @@ def summarize(path,run_id,mode="session",count=100000):
             ev_end=db.execute("SELECT MAX(steps) FROM gameplay_events WHERE run_id=?",(run_id,)).fetchone()[0]
             end=max(end,ev_end or base)
         start=max(base,end-count) if mode=="steps" else base
-        ep_where="run_id=? AND steps>? AND steps<=?"
+        ep_sql="SELECT * FROM episodes WHERE run_id=? AND steps>? AND steps<=?"
         ep_params=(run_id,start,end)
         if mode=="episodes":
             # Use identities of the last N completed episodes, not just a
             # global step interval (multiple games run concurrently).
-            ep_where="id IN (SELECT id FROM episodes WHERE run_id=? ORDER BY id DESC LIMIT ?)"
+            ep_sql="SELECT * FROM episodes WHERE run_id=? ORDER BY id DESC LIMIT ?"
             ep_params=(run_id,count)
-        ep_sql="SELECT * FROM episodes WHERE "+ep_where
         lengths=[]
         reasons={}
         eligible=0
@@ -63,20 +62,41 @@ def summarize(path,run_id,mode="session",count=100000):
         milestones=[]
         events=[]
         if has_events:
-            where="g.run_id=? AND g.steps>? AND g.steps<=?"
-            params=(run_id,start,end)
+            # Keep all SQL statements static; every external value is bound.
             if mode=="episodes":
-                where="g.run_id=? AND EXISTS (SELECT 1 FROM ("+ep_sql+") e WHERE e.generation=g.generation AND e.episode=g.episode AND e.slot=g.slot)"
-                params=(run_id,*ep_params)
-            # Counts are event amounts (e.g. number of kills); separate
-            # from distinct episode count and reward. No inferred success rate.
-            for row in db.execute("SELECT g.kind,COUNT(*) n,SUM(g.amount) amount,SUM(g.reward) reward,MIN(g.steps) first,MAX(g.steps) last FROM gameplay_events g WHERE "+where+" GROUP BY g.kind ORDER BY g.kind",params):
-                skills.append(dict(row))
-            episode_counts={r["kind"]:r["n"] for r in db.execute("SELECT kind,COUNT(*) n FROM (SELECT DISTINCT g.kind,g.generation,g.episode,g.slot FROM gameplay_events g WHERE "+where+") GROUP BY kind",params)}
+                params=(run_id,count,run_id)
+                skills_sql="""WITH selected AS (SELECT generation,episode,slot FROM episodes WHERE run_id=? ORDER BY id DESC LIMIT ?)
+                    SELECT g.kind,COUNT(*) n,SUM(g.amount) amount,SUM(g.reward) reward,MIN(g.steps) first,MAX(g.steps) last
+                    FROM gameplay_events g WHERE g.run_id=? AND EXISTS
+                    (SELECT 1 FROM selected e WHERE e.generation=g.generation AND e.episode=g.episode AND e.slot=g.slot)
+                    GROUP BY g.kind ORDER BY g.kind"""
+                counts_sql="""WITH selected AS (SELECT generation,episode,slot FROM episodes WHERE run_id=? ORDER BY id DESC LIMIT ?)
+                    SELECT kind,COUNT(*) n FROM (SELECT DISTINCT g.kind,g.generation,g.episode,g.slot
+                    FROM gameplay_events g WHERE g.run_id=? AND EXISTS
+                    (SELECT 1 FROM selected e WHERE e.generation=g.generation AND e.episode=g.episode AND e.slot=g.slot))
+                    GROUP BY kind"""
+                events_sql="""WITH selected AS (SELECT generation,episode,slot FROM episodes WHERE run_id=? ORDER BY id DESC LIMIT ?)
+                    SELECT g.steps,g.slot,g.generation,g.episode,g.seconds,g.kind,g.amount,g.reward FROM gameplay_events g
+                    WHERE g.run_id=? AND EXISTS
+                    (SELECT 1 FROM selected e WHERE e.generation=g.generation AND e.episode=g.episode AND e.slot=g.slot)
+                    AND (g.kind LIKE 'achievement.%' OR g.kind LIKE 'event.practical.%' OR g.kind LIKE 'event.theoretical.%'
+                    OR g.kind LIKE 'gameplay.%' OR g.kind LIKE 'observed.recovery.%') ORDER BY g.id DESC LIMIT 100"""
+            else:
+                params=(run_id,start,end)
+                skills_sql="""SELECT g.kind,COUNT(*) n,SUM(g.amount) amount,SUM(g.reward) reward,MIN(g.steps) first,MAX(g.steps) last
+                    FROM gameplay_events g WHERE g.run_id=? AND g.steps>? AND g.steps<=? GROUP BY g.kind ORDER BY g.kind"""
+                counts_sql="""SELECT kind,COUNT(*) n FROM (SELECT DISTINCT g.kind,g.generation,g.episode,g.slot
+                    FROM gameplay_events g WHERE g.run_id=? AND g.steps>? AND g.steps<=?) GROUP BY kind"""
+                events_sql="""SELECT g.steps,g.slot,g.generation,g.episode,g.seconds,g.kind,g.amount,g.reward
+                    FROM gameplay_events g WHERE g.run_id=? AND g.steps>? AND g.steps<=?
+                    AND (g.kind LIKE 'achievement.%' OR g.kind LIKE 'event.practical.%' OR g.kind LIKE 'event.theoretical.%'
+                    OR g.kind LIKE 'gameplay.%' OR g.kind LIKE 'observed.recovery.%') ORDER BY g.id DESC LIMIT 100"""
+            skills=[dict(row) for row in db.execute(skills_sql,params)]
+            episode_counts={r["kind"]:r["n"] for r in db.execute(counts_sql,params)}
             for row in skills:
                 row["episodes"]=episode_counts.get(row["kind"],0)
             milestones=[dict(r) for r in db.execute("SELECT kind,MIN(steps) steps FROM gameplay_events WHERE run_id=? AND (kind LIKE 'achievement.%' OR kind LIKE 'event.practical.%' OR kind LIKE 'event.theoretical.%' OR kind LIKE 'gameplay.%') GROUP BY kind ORDER BY steps",(run_id,))]
-            events=[dict(r) for r in db.execute("SELECT g.steps,g.slot,g.generation,g.episode,g.seconds,g.kind,g.amount,g.reward FROM gameplay_events g WHERE "+where+" AND (g.kind LIKE 'achievement.%' OR g.kind LIKE 'event.practical.%' OR g.kind LIKE 'event.theoretical.%' OR g.kind LIKE 'gameplay.%' OR g.kind LIKE 'observed.recovery.%') ORDER BY g.id DESC LIMIT 100",params)]
+            events=[dict(r) for r in db.execute(events_sql,params)]
         # Cumulative counters at actual stored sample boundaries. For episode
         # scopes global action counters cannot be assigned to exact episodes.
         counters=None
