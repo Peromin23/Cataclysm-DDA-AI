@@ -260,19 +260,19 @@ class reward_system
             }
         }
         void discover( const reward_tile &tile, double now ) {
-            if( active_ && remember( discovered_, tile ) && local_discoveries_ < 128 ) {
+            if( remember( discovered_, tile ) && active_ && local_discoveries_ < 128 ) {
                 ++local_discoveries_;
                 event( "event", "activity.discover_new_tile", 1, config_.discover_new_tile, now );
             }
         }
         void discover_overmap( const reward_tile &tile, double now ) {
-            if( active_ && remember( overmap_, tile ) && overmap_discoveries_ < 32 ) {
+            if( remember( overmap_, tile ) && active_ && overmap_discoveries_ < 32 ) {
                 ++overmap_discoveries_;
                 event( "event", "activity.discover_overmap_tile", 1, config_.discover_overmap_tile, now );
             }
         }
         void location( const std::string &id, double now ) {
-            if( active_ && remember( locations_, id ) && location_discoveries_ < 4 ) {
+            if( remember( locations_, id ) && active_ && location_discoveries_ < 4 ) {
                 ++location_discoveries_;
                 event( "event", "activity.discover_location", 1, config_.discover_location, now );
             }
