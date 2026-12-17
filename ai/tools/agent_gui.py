@@ -367,6 +367,7 @@ def main():
     def replay_kind(tags):
         if "death" in tags: return "Смерть"
         if "crash" in tags: return "Краш"
+        if any(t.startswith("achievement.") for t in tags): return "Достижение"
         if any(t.startswith(("event.practical.","event.theoretical.")) for t in tags): return "Навык"
         if "survival_record" in tags: return "Рекорд"
         if "high_reward" in tags: return "Награда"
@@ -387,8 +388,9 @@ def main():
             if replay_filter.get() not in ("Все",kind): continue
             res=r["resolution"]
             resolution="×".join(map(str,res)) if isinstance(res,list) else "старый формат"
-            detail=", ".join(r["tags"])
+            detail=", ".join(t.replace("achievement.","Достижение: ",1) if t.startswith("achievement.") else t for t in r["tags"])
             if r["cause"]: detail+=" | "+str(r["cause"])
+            if r.get("global_step") is not None: detail+=" | шаг "+str(r["global_step"])
             rows.append((path,(time.strftime("%d.%m %H:%M:%S",time.localtime(r["stamp"])),kind,detail,r["slot"],r["episode"],str(r["source"])+" "+resolution),()))
         update_rows(replay_table,rows)
         replay_status.set(f"Записей: {len(rows)} / {len(replay_rows)}")
@@ -406,7 +408,7 @@ def main():
     ttk.Button(replay_bar,text="Обновить",command=refresh_replays).pack(side="left")
     ttk.Button(replay_bar,text="Смотреть",command=open_selected_replay).pack(side="left",padx=4)
     ttk.Button(replay_bar,text="Открыть файл…",command=open_replay).pack(side="left",padx=4)
-    replay_combo=ttk.Combobox(replay_bar,textvariable=replay_filter,state="readonly",width=14,values=("Все","Смерть","Краш","Навык","Рекорд","Награда","Прочее"))
+    replay_combo=ttk.Combobox(replay_bar,textvariable=replay_filter,state="readonly",width=14,values=("Все","Смерть","Краш","Достижение","Навык","Рекорд","Награда","Прочее"))
     replay_combo.pack(side="left",padx=4)
     replay_combo.bind("<<ComboboxSelected>>",lambda _:render_replay_catalog())
     replay_table.bind("<Double-1>",lambda _:open_selected_replay())
