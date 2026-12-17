@@ -146,7 +146,7 @@ captured_frame frame_capture::read_game_target( SDL_Renderer &renderer, int widt
     if( highlight ) {
         // A highlight is optional. Its failure must not invalidate agent pixels.
         try {
-            const int limit_h = operator_capture_height();
+            const int limit_h = std::max( operator_capture_height(), observation_height() );
             const int limit_w = limit_h * 16 / 9;
             const double scale = std::min( { 1.0, double( limit_w ) / width,
                                              double( limit_h ) / height } );
