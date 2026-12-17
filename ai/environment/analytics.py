@@ -66,8 +66,8 @@ def summarize(path,run_id,mode="session",count=100000):
             episode_counts={r["kind"]:r["n"] for r in db.execute("SELECT kind,COUNT(*) n FROM (SELECT DISTINCT g.kind,g.generation,g.episode,g.slot FROM gameplay_events g WHERE "+where+") GROUP BY kind",params)}
             for row in skills:
                 row["episodes"]=episode_counts.get(row["kind"],0)
-            milestones=[dict(r) for r in db.execute("SELECT kind,MIN(steps) steps FROM gameplay_events WHERE run_id=? AND (kind LIKE 'achievement.%' OR kind LIKE 'event.practical.%' OR kind LIKE 'event.theoretical.%') GROUP BY kind ORDER BY steps",(run_id,))]
-            events=[dict(r) for r in db.execute("SELECT g.steps,g.slot,g.generation,g.episode,g.seconds,g.kind,g.amount,g.reward FROM gameplay_events g WHERE "+where+" AND (g.kind LIKE 'achievement.%' OR g.kind LIKE 'event.practical.%' OR g.kind LIKE 'event.theoretical.%' OR g.kind LIKE 'observed.recovery.%') ORDER BY g.id DESC LIMIT 100",params)]
+            milestones=[dict(r) for r in db.execute("SELECT kind,MIN(steps) steps FROM gameplay_events WHERE run_id=? AND (kind LIKE 'achievement.%' OR kind LIKE 'event.practical.%' OR kind LIKE 'event.theoretical.%' OR kind LIKE 'gameplay.%') GROUP BY kind ORDER BY steps",(run_id,))]
+            events=[dict(r) for r in db.execute("SELECT g.steps,g.slot,g.generation,g.episode,g.seconds,g.kind,g.amount,g.reward FROM gameplay_events g WHERE "+where+" AND (g.kind LIKE 'achievement.%' OR g.kind LIKE 'event.practical.%' OR g.kind LIKE 'event.theoretical.%' OR g.kind LIKE 'gameplay.%' OR g.kind LIKE 'observed.recovery.%') ORDER BY g.id DESC LIMIT 100",params)]
         # Cumulative counters at actual stored sample boundaries. For episode
         # scopes global action counters cannot be assigned to exact episodes.
         counters=None
