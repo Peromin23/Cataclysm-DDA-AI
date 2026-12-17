@@ -2568,7 +2568,7 @@ void monster::apply_damage( Creature *source, bodypart_id /*bp*/, int dam,
         return;
     }
 #if defined(CDDA_AI_BRIDGE)
-    if( cdda_ai::game_rewards.active() && cdda_ai::game_rewards.config().kill_enabled() &&
+    if( cdda_ai::game_rewards.active() &&
         dam > 0 && source && source->is_avatar() && !ai_first_attack_attitude ) {
         ai_first_attack_attitude = get_avatar().attitude_to( *this );
     }
@@ -3181,7 +3181,7 @@ void monster::die( map *here, Creature *nkiller )
         mounted_player->forced_dismount();
     }
 #if defined(CDDA_AI_BRIDGE)
-    if( cdda_ai::game_rewards.active() && cdda_ai::game_rewards.config().kill_enabled() &&
+    if( cdda_ai::game_rewards.active() &&
         nkiller && nkiller->is_avatar() && !is_hallucination() && !is_fake() &&
         !lifespan_end && !summoner && !has_effect( effect_revived_marker ) ) {
         const auto attitude = ai_first_attack_attitude.value_or( get_avatar().attitude_to( *this ) );
