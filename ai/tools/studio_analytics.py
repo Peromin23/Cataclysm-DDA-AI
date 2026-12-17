@@ -20,6 +20,8 @@ class AnalyticsPanel:
         tabs.add(self.page,text="Навыки и выживание")
         self.runs={}
         self.result=None
+        self.open_replay=None
+        self.busy=False
         self.serial=0
         self.mode=tk.StringVar(value="Последние N действий")
         self.count=tk.StringVar(value="100000")
@@ -52,12 +54,14 @@ class AnalyticsPanel:
         milestones=ttk.Frame(notebook);notebook.add(milestones,text="Достижения")
         self.milestones=self.table(milestones,("Первое событие в сессии","Шаг"),(500,120),9)
         self.events=self.table(milestones,("Последние события диапазона","Шаг","Игра","Эпизод","Игровых ч"),(390,105,65,90,90),8)
+        self.events.bind("<Double-1>",self.open_selected_event)
         behavior=ttk.Frame(notebook);notebook.add(behavior,text="Действия / PPO")
         self.behavior=tk.StringVar()
         ttk.Label(behavior,textvariable=self.behavior,justify="left",wraplength=1050).pack(fill="x")
         self.actions=self.table(behavior,("Клавиша","Кол-во","Доля %"),(150,110,100),11)
         self.rewards=self.table(behavior,("Награда","Значение"),(260,120),7)
         tabs.bind("<<NotebookTabChanged>>",self.on_tab,add="+")
+        self.page.after(10000,self.periodic)
     @staticmethod
     def table(parent,columns,widths,height):
         frame=ttk.Frame(parent);frame.pack(fill="both",expand=True,pady=3)
@@ -70,6 +74,14 @@ class AnalyticsPanel:
         return tree
     def on_tab(self,_):
         if self.tabs.select()==str(self.page):self.refresh()
+    def periodic(self):
+        if self.tabs.select()==str(self.page) and not self.busy:
+            self.refresh()
+        self.page.after(10000,self.periodic)
+    def open_selected_event(self,_):
+        selected=self.events.selection()
+        if self.open_replay and self.result and selected:
+            self.open_replay(dict(self.result["events"][int(selected[0])],run_id=self.result["run_id"]))
     def change_mode(self,_):
         mode=MODES[self.mode.get()]
         self.count.set("20" if mode=="episodes" else "100000")
@@ -84,6 +96,7 @@ class AnalyticsPanel:
             self.status.set(str(exc));return
         selected=self.runs.get(self.session.get())
         self.serial+=1;serial=self.serial
+        self.busy=True
         self.status.set("Чтение статистики…")
         def work():
             runs=list_runs(self.path)
@@ -91,6 +104,7 @@ class AnalyticsPanel:
             return runs,summarize(self.path,run["id"],mode,count) if run else None
         def done(payload):
             if serial!=self.serial:return
+            self.busy=False
             runs,result=payload
             self.runs={datetime.fromtimestamp(r["started"]).strftime("%d.%m %H:%M")+" | "+r["id"][:8]:r["id"] for r in runs}
             self.session_box.configure(values=("Последняя сессия",*self.runs))
@@ -98,7 +112,11 @@ class AnalyticsPanel:
             self.result=result
             if result:self.render()
             else:self.status.set("Нет записанных сессий")
-        self.read("scoped-analytics",work,done,lambda exc:self.status.set(str(exc)) if serial==self.serial else None)
+        def failed(exc):
+            if serial==self.serial:
+                self.busy=False
+                self.status.set(str(exc))
+        self.read("scoped-analytics",work,done,failed)
     def event_label(self,k):
         if k.startswith("achievement."):return "Достижение: "+k.split(".",1)[1]
         if k.startswith("observed.recovery."):return "Восстановление: "+NEEDS.get(k.split(".")[-1],k)
