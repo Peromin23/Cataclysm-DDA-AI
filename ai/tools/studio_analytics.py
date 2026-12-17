@@ -137,7 +137,7 @@ class AnalyticsPanel:
         if c:
             n=c["steps"]
             text=f"По границам сохранённых замеров: {c['start']-base:,}…{c['end']-base:,} | действий: {n:,} | без времени: {fmt(100*c['no_time']/n if n else None)}% | награда: {fmt(c['reward'],3)} | энтропия клавиш: {fmt(c['action_entropy'],3)}"
-            text+="\nПоследний PPO: "+" | ".join(f"{k}: {fmt(c['training'][k],4)}" for k in ("entropy","approx_kl","clip_fraction","value_loss","rollout_reward","grad_norm","explained_variance") if isinstance(c["training"].get(k),(float,int)))
+            text+="\nПоследний PPO: "+" | ".join(f"{k}: {fmt(c['training'][k],4)}" for k in ("entropy","approx_kl","clip_fraction","value_loss","rollout_reward","grad_norm","explained_variance","gru_rms","gru_saturation") if isinstance(c["training"].get(k),(float,int)))
             actions=sorted(c["actions"].items(),key=lambda x:-x[1])
             update_rows(self.actions,[(k,(k,int(v),fmt(v*100/n if n else None)),()) for k,v in actions])
             update_rows(self.rewards,[(k,(self.label(k),fmt(v,3)),()) for k,v in c["rewards"].items()])
