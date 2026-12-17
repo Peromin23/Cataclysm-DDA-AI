@@ -79,7 +79,7 @@ class ReplayRecorder:
             self.best_seconds = seconds
         for event in info.get("reward_events", ()):
             kind = str(event.get("type", ""))
-            if kind.startswith(("event.practical.", "event.theoretical.", "achievement.")):
+            if kind.startswith(("event.practical.", "event.theoretical.", "achievement.", "gameplay.")):
                 tags.append(kind)
         if self.reward_threshold and reward >= self.reward_threshold:
             tags.append("high_reward")
