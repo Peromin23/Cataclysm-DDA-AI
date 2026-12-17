@@ -87,7 +87,7 @@ def summarize(path,run_id,mode="session",count=100000):
                     game_seconds=b.get("game_seconds",0)-a.get("game_seconds",0),
                     reward=b.get("totals",{}).get("total_reward",0)-a.get("totals",{}).get("total_reward",0),
                     rewards=delta_map("rewards"),actions=delta_map("actions"),
-                    training=b.get("training") or {})
+                    training=dict(b.get("training") or {},**b.get("gru",{})))
                 counts=[v for v in counters["actions"].values() if v>0]
                 s=sum(counts)
                 counters["action_entropy"]=-sum(v/s*math.log(v/s) for v in counts) if s else None
