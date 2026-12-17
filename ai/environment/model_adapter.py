@@ -157,6 +157,18 @@ class ModelAdapter:
             tail=tail.float().cpu().numpy().copy()
         return start,tail
 
+    def gru_diagnostics(self):
+        # Called at persistent history sampling frequency, never every action.
+        if not self.recurrent or not self._memory:
+            return {}
+        with self.torch.inference_mode():
+            states=[entry["after"][0] if self.bank_enabled else entry["after"] for entry in self._memory.values()]
+            h=self.torch.cat([s.float().reshape(-1) for s in states])
+            if not h.numel():
+                return {}
+            rms,saturated=self.torch.stack((h.square().mean().sqrt(),(h.abs()>=.95).float().mean())).cpu().tolist()
+            return dict(gru_rms=rms,gru_saturation=saturated)
+
     def memory_diagnostics(self,info,*,include_cells=False):
         if not self.bank_enabled:
             return None
