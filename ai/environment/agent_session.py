@@ -365,8 +365,8 @@ class AgentSession:
                     activity_events=dict(self.activity_events),totals=totals,resources=resources,game_ram_mib=ram,
                     inference_ms=self.inference_ms,game_ms=self.game_ms,processing_ms=self.processing_ms,reset_ms=self.reset_ms,steps_per_second=rate,
                     training=None if self.trainer is None else self.trainer.status(),
-                    memory=memory,
-                    needs=[dict(slot=i+1,step=info['step_id'],episode=info.get('episode_id'),generation=info.get('generation_id'),values=info.get('needs',{}))
+                    memory=memory,gru=getattr(self.model,"gru_diagnostics",lambda:{})(),
+                    needs=[dict(slot=i+1,step=info['step_id'],episode=info.get('episode_id'),generation=info.get('generation_id'),seconds=self.records[i].get('episode_game_seconds',0),values=info.get('needs',{}))
                            for i,info in enumerate(self.infos) if info and info.get('needs')])
 
     def _history_sample(self, force=False, resources=None, ram=None, memory=None):
