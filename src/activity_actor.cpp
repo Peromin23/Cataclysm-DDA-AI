@@ -13739,7 +13739,7 @@ bool pulp_activity_actor::punch_corpse_once( item &corpse, Character &you,
 
 #if defined(CDDA_AI_BRIDGE)
     const bool reward_pulp = you.is_avatar() && cdda_ai::game_rewards.active() &&
-                             cdda_ai::game_rewards.config().pulp_corpse != 0 && corpse.can_revive();
+                             corpse.can_revive();
 #endif
     // Increase damage as we keep smashing ensuring we eventually smash the target.
     corpse.mod_damage( static_cast<int>( corpse_damage ) );
