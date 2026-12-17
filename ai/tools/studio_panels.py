@@ -10,6 +10,7 @@ from tkinter import filedialog, messagebox, ttk
 from environment.history import list_runs, read_run
 from environment.safe_io import read_json,atomic_json
 from studio_widgets import update_rows,scroll_form
+from studio_analytics import AnalyticsPanel
 
 
 _NEED_NAMES = {"health":"Здоровье","hydration":"Вода","nutrition":"Питание","alertness":"Бодрость"}
@@ -205,6 +206,7 @@ class StudioPanels:
         self.history_detail=tk.Text(self.history_tab,height=10,wrap="word",state="disabled")
         self.history_detail.pack(fill="both",expand=True)
         self.history_rows={}
+        self.analytics=AnalyticsPanel(tabs,self.history_path,self._read,reward_label)
         tabs.bind("<<NotebookTabChanged>>", self.on_tab, add="+")
 
     @staticmethod
