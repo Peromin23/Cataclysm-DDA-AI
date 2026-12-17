@@ -118,6 +118,8 @@ class AnalyticsPanel:
                 self.status.set(str(exc))
         self.read("scoped-analytics",work,done,failed)
     def event_label(self,k):
+        if k.startswith("gameplay."):
+            return {"gameplay.sleep":"Сон (начало)","gameplay.drink":"Выпит напиток","gameplay.eat":"Принята пища"}.get(k,k)
         if k.startswith("achievement."):return "Достижение: "+k.split(".",1)[1]
         if k.startswith("observed.recovery."):return "Восстановление: "+NEEDS.get(k.split(".")[-1],k)
         if k.startswith("observed."):return k
