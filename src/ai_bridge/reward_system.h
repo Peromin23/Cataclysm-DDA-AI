@@ -174,7 +174,7 @@ class reward_system
             }
             last_ = now;
             previous_ = s.needs;
-            if( config_.visit_new_tile != 0 && s.position ) {
+            if( s.position ) {
                 remember( visited_, *s.position );
             }
             // Do not reward changes made outside an AI action.
@@ -286,6 +286,11 @@ class reward_system
         void mission( int id, double now ) {
             if( active_ && remember( missions_, id ) ) {
                 event( "event", "activity.complete_mission", 1, config_.complete_mission, now );
+            }
+        }
+        void gameplay( const std::string &id, double now ) {
+            if( active_ ) {
+                event( "event", "gameplay." + id, 1, 0, now );
             }
         }
         void achievement( const std::string &id ) {
