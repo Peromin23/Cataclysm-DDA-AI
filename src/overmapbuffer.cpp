@@ -902,7 +902,8 @@ void overmapbuffer::set_seen( const tripoint_abs_omt &p, om_vision_level seen )
 {
     const overmap_with_local_coords om_loc = get_om_global( p );
 #if defined(CDDA_AI_BRIDGE)
-    if( cdda_ai::game_rewards.active() ) {
+    const auto &reward_cfg = cdda_ai::game_rewards.config();
+    if( cdda_ai::game_rewards.active() || reward_cfg.discover_overmap_tile != 0 || reward_cfg.discover_location != 0 ) {
         const auto previous = om_loc.om->seen( om_loc.local );
         om_loc.om->set_seen( om_loc.local, seen );
         const auto current = om_loc.om->seen( om_loc.local );
