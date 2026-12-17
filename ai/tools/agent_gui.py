@@ -22,7 +22,7 @@ from studio_viewer import FrameViewer
 from studio_perf import PerformancePanel
 from environment.ppo import PPOConfig
 from environment.autonomy import AutonomyConfig, StopRequested
-from environment.replay import load_replay
+from environment.replay import load_replay, replay_catalog
 from environment.evaluation import EvaluationConfig
 from dataclasses import asdict
 from environment.instance_manager import ROOT,load_config
@@ -342,9 +342,10 @@ def main():
         w.grid(row=i,column=1,sticky="w")
         settings_widgets.append((w,"normal"))
     replay_viewer=None
-    def open_replay():
+    def open_replay(path=None):
         nonlocal replay_viewer
-        path=filedialog.askopenfilename(initialdir=checkpoint_dir.get(),filetypes=[("Replay","*.npz")])
+        if path is None:
+            path=filedialog.askopenfilename(initialdir=checkpoint_dir.get(),filetypes=[("Replay","*.npz")])
         if not path:
             return
         if replay_viewer is not None and replay_viewer.alive():
@@ -358,8 +359,63 @@ def main():
                 return frames[i],after,f"Игра {meta['slot']} | эпизод {meta['episode']} | {meta.get('highlight_source','agent_legacy')} {frames.shape[-1]}×{frames.shape[-2]} | "+json.dumps(event,ensure_ascii=False)
             replay_viewer=FrameViewer(root,readers,"replay-frame","Replay | "+", ".join(meta["tags"]),len(frames),load)
         readers.request("replay-load",lambda:load_replay(path),done,lambda exc:messagebox.showerror("Replay",str(exc)))
-    ttk.Button(replay_tab,text="Открыть запись…",command=open_replay).grid(row=5,column=0,sticky="w",padx=8,pady=10)
-    ttk.Label(replay_tab,text="Записи содержат кадры, реально переданные агенту. При краше нового кадра нет.").grid(row=6,column=0,columnspan=2,sticky="w",padx=8)
+    replay_rows = {}
+    replay_filter = tk.StringVar(value="Все")
+    replay_status = tk.StringVar(value="")
+    replay_bar = ttk.Frame(replay_tab)
+    replay_bar.grid(row=5,column=0,columnspan=2,sticky="ew",padx=8,pady=8)
+    def replay_kind(tags):
+        if "death" in tags: return "Смерть"
+        if "crash" in tags: return "Краш"
+        if any(t.startswith(("event.practical.","event.theoretical.")) for t in tags): return "Навык"
+        if "survival_record" in tags: return "Рекорд"
+        if "high_reward" in tags: return "Награда"
+        return "Прочее"
+    replay_table = ttk.Treeview(replay_tab,columns=("date","kind","detail","slot","episode","resolution"),show="headings",height=14,selectmode="browse")
+    for key,label,width in (("date","Дата",140),("kind","Тип",85),("detail","Событие",290),("slot","Игра",55),("episode","Эпизод",100),("resolution","Кадры",140)):
+        replay_table.heading(key,text=label)
+        replay_table.column(key,width=width,stretch=key=="detail")
+    replay_table.grid(row=6,column=0,columnspan=2,sticky="nsew",padx=8)
+    replay_scroll=ttk.Scrollbar(replay_tab,orient="vertical",command=replay_table.yview)
+    replay_scroll.grid(row=6,column=2,sticky="ns")
+    replay_table.configure(yscrollcommand=replay_scroll.set)
+    def render_replay_catalog():
+        selected=replay_table.selection()
+        rows=[]
+        for path,r in replay_rows.items():
+            kind=replay_kind(r["tags"])
+            if replay_filter.get() not in ("Все",kind): continue
+            res=r["resolution"]
+            resolution="×".join(map(str,res)) if isinstance(res,list) else "старый формат"
+            detail=", ".join(r["tags"])
+            if r["cause"]: detail+=" | "+str(r["cause"])
+            rows.append((path,(time.strftime("%d.%m %H:%M:%S",time.localtime(r["stamp"])),kind,detail,r["slot"],r["episode"],str(r["source"])+" "+resolution),()))
+        update_rows(replay_table,rows)
+        replay_status.set(f"Записей: {len(rows)} / {len(replay_rows)}")
+    def refresh_replays():
+        directory=Path(checkpoint_dir.get()).expanduser()/"replays"
+        def done(rows):
+            replay_rows.clear()
+            replay_rows.update((r["path"],r) for r in rows)
+            render_replay_catalog()
+        readers.request("replay-catalog",lambda:replay_catalog(directory),done,lambda exc:replay_status.set(str(exc)))
+    def open_selected_replay():
+        selected=replay_table.selection()
+        if selected and selected[0] in replay_rows:
+            open_replay(selected[0])
+    ttk.Button(replay_bar,text="Обновить",command=refresh_replays).pack(side="left")
+    ttk.Button(replay_bar,text="Смотреть",command=open_selected_replay).pack(side="left",padx=4)
+    ttk.Button(replay_bar,text="Открыть файл…",command=open_replay).pack(side="left",padx=4)
+    replay_combo=ttk.Combobox(replay_bar,textvariable=replay_filter,state="readonly",width=14,values=("Все","Смерть","Краш","Навык","Рекорд","Награда","Прочее"))
+    replay_combo.pack(side="left",padx=4)
+    replay_combo.bind("<<ComboboxSelected>>",lambda _:render_replay_catalog())
+    replay_table.bind("<Double-1>",lambda _:open_selected_replay())
+    ttk.Label(replay_tab,textvariable=replay_status).grid(row=7,column=0,columnspan=2,sticky="w",padx=8)
+    ttk.Label(replay_tab,text="При краше нового кадра нет. Старые записи сохраняют исходное разрешение.").grid(row=8,column=0,columnspan=2,sticky="w",padx=8)
+    def replay_tab_changed(_):
+        if tabs.select()==str(replay_tab_page):
+            refresh_replays()
+    tabs.bind("<<NotebookTabChanged>>",replay_tab_changed,add="+")
     eval_tab_page,eval_tab=scroll_form(tabs)
     tabs.add(eval_tab_page,text="Оценка поколений")
     eval_defaults=asdict(EvaluationConfig())
