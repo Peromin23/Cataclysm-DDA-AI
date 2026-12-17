@@ -26,6 +26,14 @@ CREATE TABLE IF NOT EXISTS events(
  id INTEGER PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id),
  stamp REAL NOT NULL, steps INTEGER NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS events_run ON events(run_id,id);
+CREATE TABLE IF NOT EXISTS gameplay_events(
+ id INTEGER PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id),
+ steps INTEGER NOT NULL, slot INTEGER NOT NULL, generation TEXT NOT NULL,
+ episode TEXT NOT NULL, seconds REAL NOT NULL, kind TEXT NOT NULL,
+ amount REAL NOT NULL, reward REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS gameplay_range ON gameplay_events(run_id,steps);
+CREATE INDEX IF NOT EXISTS gameplay_episode ON gameplay_events(run_id,generation,episode,slot);
+CREATE INDEX IF NOT EXISTS episodes_steps ON episodes(run_id,steps);
 """
 
 def encode(value):
@@ -36,6 +44,7 @@ class RunHistory:
         path=Path(path).expanduser().resolve()
         path.parent.mkdir(parents=True,exist_ok=True)
         self.id=uuid.uuid4().hex
+        self.gameplay_pending=[]
         self.db=sqlite3.connect(path,timeout=1)
         try:
             self.db.execute("PRAGMA journal_mode=WAL")
@@ -51,13 +60,28 @@ class RunHistory:
             self.db.close()
             raise
 
+    def gameplay(self, steps, slot, generation, episode, seconds, events):
+        for event in events:
+            self.gameplay_pending.append((self.id,steps,slot,str(generation),str(episode),
+                float(seconds),str(event["type"]),float(event.get("amount",1)),float(event.get("reward",0))))
+        if len(self.gameplay_pending)>=256:
+            with self.db:
+                self._flush_gameplay()
+
+    def _flush_gameplay(self):
+        if self.gameplay_pending:
+            self.db.executemany("INSERT INTO gameplay_events(run_id,steps,slot,generation,episode,seconds,kind,amount,reward) VALUES(?,?,?,?,?,?,?,?,?)",self.gameplay_pending)
+            self.gameplay_pending.clear()
+
     def sample(self,steps,data):
         with self.db:
+            self._flush_gameplay()
             self.db.execute("INSERT INTO samples(run_id,stamp,steps,data) VALUES(?,?,?,?)",
                             (self.id,time.time(),steps,encode(data)))
 
     def episode(self,steps,e,terminated,truncated):
         with self.db:
+            self._flush_gameplay()
             self.db.execute("""INSERT INTO episodes(run_id,steps,slot,generation,episode,length_steps,
                  seconds,reward,reason,terminated,truncated,diagnostic) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                  (self.id,steps,e["slot"],str(e["generation"]),str(e["episode"]),e["steps"],
@@ -73,6 +97,7 @@ class RunHistory:
     def close(self,status="stopped"):
         try:
             with self.db:
+                self._flush_gameplay()
                 self.db.execute("UPDATE runs SET ended=?,status=? WHERE id=?",(time.time(),status,self.id))
         finally:
             self.db.close()
