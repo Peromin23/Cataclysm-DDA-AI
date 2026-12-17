@@ -1,0 +1,114 @@
+"""Read-only, bounded analytics over session history; never used by the policy."""
+import json
+import math
+import statistics
+from .history import _reader
+
+SURVIVAL_HOURS=(1,6,12,24,48,72,168)
+NEEDS=("health","hydration","nutrition","alertness")
+
+def summarize(path,run_id,mode="session",count=100000):
+    if mode not in ("session","steps","episodes") or type(count) is not int or count<1:
+        raise ValueError("Invalid analytics range")
+    with _reader(path) as db:
+        run=db.execute("SELECT * FROM runs WHERE id=?",(run_id,)).fetchone()
+        if run is None:
+            raise ValueError("Unknown session")
+        base=int(run["base_steps"])
+        last=db.execute("SELECT steps,data FROM samples WHERE run_id=? ORDER BY id DESC LIMIT 1",(run_id,)).fetchone()
+        end=int(last["steps"]) if last else base
+        ep_end=db.execute("SELECT MAX(steps) FROM episodes WHERE run_id=?",(run_id,)).fetchone()[0]
+        end=max(end,ep_end or base)
+        has_events=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gameplay_events'").fetchone() is not None
+        if has_events:
+            ev_end=db.execute("SELECT MAX(steps) FROM gameplay_events WHERE run_id=?",(run_id,)).fetchone()[0]
+            end=max(end,ev_end or base)
+        start=max(base,end-count) if mode=="steps" else base
+        ep_where="run_id=? AND steps>? AND steps<=?"
+        ep_params=(run_id,start,end)
+        if mode=="episodes":
+            # Use identities of the last N completed episodes, not just a
+            # global step interval (multiple games run concurrently).
+            ep_where="id IN (SELECT id FROM episodes WHERE run_id=? ORDER BY id DESC LIMIT ?)"
+            ep_params=(run_id,count)
+        ep_sql="SELECT * FROM episodes WHERE "+ep_where
+        lengths=[]
+        reasons={}
+        eligible=0
+        total=0
+        for row in db.execute(ep_sql,ep_params):
+            total+=1
+            diag=json.loads(row["diagnostic"] or "{}") if "diagnostic" in row.keys() else {}
+            reason=row["reason"]
+            cause=diag.get("cause") or reason
+            label=reason+(": "+cause if cause!=reason else "")
+            reasons[label]=reasons.get(label,0)+1
+            if row["terminated"] and reason!="crash":
+                lengths.append(float(row["seconds"]))
+                eligible+=1
+        life=dict(completed=total,terminal=eligible,mean=statistics.mean(lengths) if lengths else None,
+                  median=statistics.median(lengths) if lengths else None,maximum=max(lengths,default=None),
+                  minimum=min(lengths,default=None),thresholds={str(h):sum(s>=3600*h for s in lengths) for h in SURVIVAL_HOURS},
+                  reasons=reasons)
+        skills=[]
+        milestones=[]
+        events=[]
+        if has_events:
+            where="g.run_id=? AND g.steps>? AND g.steps<=?"
+            params=(run_id,start,end)
+            if mode=="episodes":
+                where="g.run_id=? AND EXISTS (SELECT 1 FROM ("+ep_sql+") e WHERE e.generation=g.generation AND e.episode=g.episode AND e.slot=g.slot)"
+                params=(run_id,*ep_params)
+            # Counts are event amounts (e.g. number of kills); separate
+            # from distinct episode count and reward. No inferred success rate.
+            for row in db.execute("SELECT g.kind,COUNT(*) n,SUM(g.amount) amount,SUM(g.reward) reward,MIN(g.steps) first,MAX(g.steps) last FROM gameplay_events g WHERE "+where+" GROUP BY g.kind ORDER BY g.kind",params):
+                skills.append(dict(row))
+            episode_counts={r["kind"]:r["n"] for r in db.execute("SELECT kind,COUNT(*) n FROM (SELECT DISTINCT g.kind,g.generation,g.episode,g.slot FROM gameplay_events g WHERE "+where+") GROUP BY kind",params)}
+            for row in skills:
+                row["episodes"]=episode_counts.get(row["kind"],0)
+            milestones=[dict(r) for r in db.execute("SELECT kind,MIN(steps) steps FROM gameplay_events WHERE run_id=? AND (kind LIKE 'achievement.%' OR kind LIKE 'event.practical.%' OR kind LIKE 'event.theoretical.%') GROUP BY kind ORDER BY steps",(run_id,))]
+            events=[dict(r) for r in db.execute("SELECT g.steps,g.slot,g.generation,g.episode,g.seconds,g.kind,g.amount,g.reward FROM gameplay_events g WHERE "+where+" AND (g.kind LIKE 'achievement.%' OR g.kind LIKE 'event.practical.%' OR g.kind LIKE 'event.theoretical.%' OR g.kind LIKE 'observed.recovery.%') ORDER BY g.id DESC LIMIT 100",params)]
+        # Cumulative counters at actual stored sample boundaries. For episode
+        # scopes global action counters cannot be assigned to exact episodes.
+        counters=None
+        needs={k:dict(min=None,max=None,mean=None,count=0) for k in NEEDS}
+        if mode!="episodes" and last:
+            first=db.execute("SELECT steps,data FROM samples WHERE run_id=? AND steps<=? ORDER BY id DESC LIMIT 1",(run_id,start)).fetchone()
+            if first is None:
+                first=db.execute("SELECT steps,data FROM samples WHERE run_id=? ORDER BY id LIMIT 1",(run_id,)).fetchone()
+            if first:
+                a,b=json.loads(first["data"]),json.loads(last["data"])
+                n=int(last["steps"])-int(first["steps"])
+                def delta_map(key):
+                    av,bv=a.get(key,{}),b.get(key,{})
+                    return {k:float(bv.get(k,0))-float(av.get(k,0)) for k in set(av)|set(bv)}
+                counters=dict(start=int(first["steps"]),end=int(last["steps"]),steps=n,
+                    no_time=b.get("no_time_steps",0)-a.get("no_time_steps",0),
+                    game_seconds=b.get("game_seconds",0)-a.get("game_seconds",0),
+                    reward=b.get("totals",{}).get("total_reward",0)-a.get("totals",{}).get("total_reward",0),
+                    rewards=delta_map("rewards"),actions=delta_map("actions"),
+                    training=b.get("training") or {})
+                counts=[v for v in counters["actions"].values() if v>0]
+                s=sum(counts)
+                counters["action_entropy"]=-sum(v/s*math.log(v/s) for v in counts) if s else None
+        # Stream samples without building an unbounded in-memory chart.
+        # For episode mode match the recorded generation/episode identity.
+        selected=None
+        if mode=="episodes":
+            selected={(str(r["generation"]),str(r["episode"]),r["slot"]) for r in db.execute(ep_sql,ep_params)}
+        sums={k:0. for k in NEEDS}
+        for sample in db.execute("SELECT data FROM samples WHERE run_id=? AND steps>=? AND steps<=?",(run_id,start,end)):
+            for agent in json.loads(sample["data"]).get("needs",[]):
+                if selected is not None and (str(agent.get("generation")),str(agent.get("episode")),agent.get("slot")) not in selected:
+                    continue
+                for k,v in agent.get("values",{}).items():
+                    if k not in needs or not isinstance(v,(int,float)) or not math.isfinite(v):continue
+                    r=needs[k]
+                    r["min"]=v if r["min"] is None else min(r["min"],v)
+                    r["max"]=v if r["max"] is None else max(r["max"],v)
+                    r["count"]+=1
+                    sums[k]+=v
+        for k,r in needs.items():
+            if r["count"]:r["mean"]=sums[k]/r["count"]
+        return dict(run_id=run_id,mode=mode,start=start,end=end,base=base,life=life,skills=skills,
+                    milestones=milestones,events=events,counters=counters,needs=needs,telemetry_available=has_events)
