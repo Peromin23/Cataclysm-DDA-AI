@@ -180,7 +180,7 @@ class ReplayRecorder:
                     generation=info["generation_id"], capture_profile=info["capture_profile_id"],
                     highlight_source=source, resolution=[w,h], tags=tags,
                     trigger_step=info["step_id"], trigger_frame_missing=not captured,
-                    recorded_at=time.time(), reason=info.get("reason"),
+                    recorded_at=time.time(), run_id=info.get("replay_run_id"), global_step=info.get("replay_global_step"), reason=info.get("reason"),
                     death_cause=info.get("death_cause"), death_detail=info.get("death_detail"),
                     trigger_reward=float(reward), game_seconds=float(seconds),
                     synthetic_terminal=synthetic, events=[e[1] for e in ring])
@@ -214,7 +214,7 @@ class ReplayRecorder:
                     generation=info["generation_id"], capture_profile=info["capture_profile_id"],
                     highlight_source="agent_legacy", tags=tags, events=events,
                      resolution=[int(before[-1].shape[-1]),int(before[-1].shape[-2])],
-                     recorded_at=time.time(), trigger_step=info["step_id"], reason=info.get("reason"),
+                     recorded_at=time.time(), run_id=info.get("replay_run_id"), global_step=info.get("replay_global_step"), trigger_step=info["step_id"], reason=info.get("reason"),
                      death_cause=info.get("death_cause"), death_detail=info.get("death_detail"),
                      trigger_reward=float(reward), game_seconds=float(seconds))
         return self._save(lambda stream: write_delta_npz(stream, frames, metadata=np.asarray(json.dumps(meta,ensure_ascii=False))))
@@ -328,7 +328,7 @@ def replay_catalog(directory):
                              tags=[str(t) for t in tags], slot=meta.get("slot"),
                              episode=meta.get("episode"), source=meta.get("highlight_source","agent_legacy"),
                              resolution=meta.get("resolution"), cause=meta.get("death_cause"),
-                             step=meta.get("trigger_step"), seconds=meta.get("game_seconds")))
+                             step=meta.get("trigger_step"), seconds=meta.get("game_seconds"), generation=meta.get("generation"), run_id=meta.get("run_id"), global_step=meta.get("global_step")))
         except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile):
             continue
     return sorted(rows, key=lambda row: row["stamp"], reverse=True)
