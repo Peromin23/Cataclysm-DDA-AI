@@ -5545,6 +5545,11 @@ void Character::fall_asleep( const time_duration &duration )
     } else {
         add_effect( effect_sleep, duration );
         get_event_bus().send<event_type::character_falls_asleep>( getID(), to_seconds<int>( duration ) );
+#if defined(CDDA_AI_BRIDGE)
+        if( is_avatar() ) {
+            cdda_ai::game_rewards.gameplay( "sleep", to_turn<double>( calendar::turn ) );
+        }
+#endif
     }
 }
 
