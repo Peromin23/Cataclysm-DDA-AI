@@ -956,7 +956,7 @@ class AgentSession:
         if self.history.log is not None and not info.get("synthetic_terminal"):
             # Real game events and observed changes are deliberately separate.
             telemetry = [e for e in events if str(e.get("type","")).startswith(
-                ("achievement.", "activity.", "event.practical.", "event.theoretical."))
+                ("achievement.", "gameplay.", "activity.", "event.practical.", "event.theoretical."))
                 or e.get("type") in ("event.damage", "event.healing", "survival.days")]
             before_needs, after_needs = prev.get("needs",{}), info.get("needs",{})
             for key in ("health","hydration","nutrition","alertness"):
