@@ -368,7 +368,7 @@ def main():
         if "death" in tags: return "Смерть"
         if "crash" in tags: return "Краш"
         if any(t.startswith("achievement.") for t in tags): return "Достижение"
-        if any(t.startswith(("event.practical.","event.theoretical.")) for t in tags): return "Навык"
+        if any(t.startswith(("event.practical.","event.theoretical.","gameplay.")) for t in tags): return "Навык"
         if "survival_record" in tags: return "Рекорд"
         if "high_reward" in tags: return "Награда"
         return "Прочее"
