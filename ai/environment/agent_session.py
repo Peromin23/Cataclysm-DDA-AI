@@ -366,7 +366,7 @@ class AgentSession:
                     inference_ms=self.inference_ms,game_ms=self.game_ms,processing_ms=self.processing_ms,reset_ms=self.reset_ms,steps_per_second=rate,
                     training=None if self.trainer is None else self.trainer.status(),
                     memory=memory,
-                    needs=[dict(slot=i+1,step=info['step_id'],values=info.get('needs',{}))
+                    needs=[dict(slot=i+1,step=info['step_id'],episode=info.get('episode_id'),generation=info.get('generation_id'),values=info.get('needs',{}))
                            for i,info in enumerate(self.infos) if info and info.get('needs')])
 
     def _history_sample(self, force=False, resources=None, ram=None, memory=None):
@@ -953,6 +953,28 @@ class AgentSession:
         self.game_seconds += elapsed
         record["episode_game_seconds"] += elapsed
         record["max_episode_seconds"] = max(record.get("max_episode_seconds",0.0),record["episode_game_seconds"])
+        if self.history.log is not None and not info.get("synthetic_terminal"):
+            # Real game events and observed changes are deliberately separate.
+            telemetry = [e for e in events if str(e.get("type","")).startswith(
+                ("achievement.", "activity.", "event.practical.", "event.theoretical."))
+                or e.get("type") in ("event.damage", "event.healing", "survival.days")]
+            before_needs, after_needs = prev.get("needs",{}), info.get("needs",{})
+            for key in ("health","hydration","nutrition","alertness"):
+                if key not in before_needs or key not in after_needs:
+                    continue
+                a,b=float(before_needs[key]),float(after_needs[key])
+                if b-a>=0.5:
+                    telemetry.append(dict(type="observed.recovery."+key,amount=b-a,reward=0))
+                for threshold in (50,20):
+                    if a>=threshold>b:
+                        telemetry.append(dict(type=f"observed.below.{key}.{threshold}",amount=1,reward=0))
+                    elif a<threshold<=b:
+                        telemetry.append(dict(type=f"observed.above.{key}.{threshold}",amount=1,reward=0))
+            if info.get("omitted_reward_events",0):
+                telemetry.append(dict(type="telemetry.omitted",amount=info["omitted_reward_events"],reward=0))
+            if telemetry:
+                self._history_call("gameplay",self.total_steps,i+1,info["generation_id"],info["episode_id"],
+                                   record["episode_game_seconds"],telemetry)
         if self.recorder is not None:
             try:
                 finished=self.recorder.poll()
