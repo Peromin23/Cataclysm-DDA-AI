@@ -424,6 +424,8 @@ jobs:
           python -u ai/tools/benchmark.py --config build/release-smoke-config.json --profile performance --instances 1 --steps 5 --frame-source ascii --observation-height 480 --visible --scripted --preview-frames --output build/release-smoke/ascii
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -u ai/tools/benchmark.py --config build/release-smoke-config.json --profile performance --instances 1 --steps 5 --frame-source human --observation-height 1080 --offscreen --scripted --preview-frames --output build/release-smoke/full-hd
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -u ai/tools/ci_highlight_smoke.py --exe "$($exe[0].FullName)" --output build/release-smoke/highlight --binary-commit "$env:GITHUB_SHA" --hd-only
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@v4
         if: always()
@@ -431,6 +433,7 @@ jobs:
           name: cdda-ai-release-smoke-${{ github.sha }}
           path: |
             build/release-smoke/**/summary.json
+            build/release-smoke/**/highlight-summary.json
             build/release-smoke/**/preview-*.png
           if-no-files-found: warn
           retention-days: 7
