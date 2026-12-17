@@ -3,6 +3,8 @@
 Dates UTC. Experimental releases; game, agent and installer versions are independent.
 
 ## Unreleased
+- Prepare v0.2.10: scoped session/action/episode analytics, persistent gameplay events, achievement-linked replay catalog, native Full HD highlights and PPO/GRU diagnostics.
+- Short release qualification: exact-revision Windows build, quick regression tests, clean installer check and one-action Full HD highlight smoke; no long PPO training run.
 - Prepare v0.2.7 candidate: rebuild the game and qualify the exact revision before publishing.
 - Studio: normalized checkpoint paths, startup error dialogs, and explicit opt-in resume with changed reward coefficients.
 - Manual play: separate tiled preview, fullscreen toggle (Ctrl+F11), and selectable 720/1080/1440-line native rendering, preserving the observation shape.
