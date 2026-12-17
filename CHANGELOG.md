@@ -3,6 +3,7 @@
 Dates UTC. Experimental releases; game, agent and installer versions are independent.
 
 ## Unreleased
+- Replace dynamic analytics SQL assembly with fixed parameterized queries to satisfy the static security audit; reuse the exact compatible Windows binary from the preceding build.
 - Prepare v0.2.10: scoped session/action/episode analytics, persistent gameplay events, achievement-linked replay catalog, native Full HD highlights and PPO/GRU diagnostics.
 - Short release qualification: exact-revision Windows build, quick regression tests, clean installer check and one-action Full HD highlight smoke; no long PPO training run.
 - Prepare v0.2.7 candidate: rebuild the game and qualify the exact revision before publishing.
