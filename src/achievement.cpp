@@ -1,5 +1,9 @@
 #include "achievement.h"
 
+#if defined(CDDA_AI_BRIDGE)
+#include "ai_bridge/reward_system.h"
+#endif
+
 #include <cstdlib>
 #include <string>
 #include <tuple>
@@ -807,6 +811,9 @@ void achievements_tracker::report_achievement( const achievement *a, achievement
     );
     trackers_.erase( tracker_it );
     if( comp == achievement_completion::completed ) {
+#if defined(CDDA_AI_BRIDGE)
+        cdda_ai::game_rewards.achievement( a->id.str() );
+#endif
         achievement_attained_callback_( a, is_enabled() );
     } else if( comp == achievement_completion::failed ) {
         achievement_failed_callback_( a, is_enabled() );
