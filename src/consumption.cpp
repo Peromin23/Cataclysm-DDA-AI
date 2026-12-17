@@ -1,3 +1,6 @@
+#if defined(CDDA_AI_BRIDGE)
+#include "ai_bridge/reward_system.h"
+#endif
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -1388,6 +1391,15 @@ static bool eat( item &food, Character &you, bool force )
     }
 
     get_event_bus().send<event_type::character_eats_item>( you.getID(), food.typeId() );
+#if defined(CDDA_AI_BRIDGE)
+    if( you.is_avatar() ) {
+        if( drinkable ) {
+            cdda_ai::game_rewards.gameplay( "drink", to_turn<double>( calendar::turn ) );
+        } else if( chew ) {
+            cdda_ai::game_rewards.gameplay( "eat", to_turn<double>( calendar::turn ) );
+        }
+    }
+#endif
 
     if( will_vomit ) {
         you.vomit();
