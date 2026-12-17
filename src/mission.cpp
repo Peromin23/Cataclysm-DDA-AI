@@ -485,7 +485,7 @@ void mission::wrap_up()
 
 #if defined(CDDA_AI_BRIDGE)
     if( status != mission_status::success && player_character.getID() == player_id &&
-        cdda_ai::game_rewards.active() && cdda_ai::game_rewards.config().complete_mission != 0 ) {
+        cdda_ai::game_rewards.active() ) {
         cdda_ai::game_rewards.mission( uid, to_turn<double>( calendar::turn ) );
     }
 #endif
