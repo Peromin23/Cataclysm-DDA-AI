@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 import uuid
+import time
 import zipfile
 import zlib
 
@@ -76,9 +77,13 @@ class ReplayRecorder:
         elif seconds >= max(86400.0, self.best_seconds*2):
             tags.append("survival_record")
             self.best_seconds = seconds
+        for event in info.get("reward_events", ()):
+            kind = str(event.get("type", ""))
+            if kind.startswith(("event.practical.", "event.theoretical.")):
+                tags.append(kind)
         if self.reward_threshold and reward >= self.reward_threshold:
             tags.append("high_reward")
-        return tags
+        return list(dict.fromkeys(tags))
 
     def poll(self):
         if self.pending is not None and self.pending.done():
@@ -175,6 +180,9 @@ class ReplayRecorder:
                     generation=info["generation_id"], capture_profile=info["capture_profile_id"],
                     highlight_source=source, resolution=[w,h], tags=tags,
                     trigger_step=info["step_id"], trigger_frame_missing=not captured,
+                    recorded_at=time.time(), reason=info.get("reason"),
+                    death_cause=info.get("death_cause"), death_detail=info.get("death_detail"),
+                    trigger_reward=float(reward), game_seconds=float(seconds),
                     synthetic_terminal=synthetic, events=[e[1] for e in ring])
         chunks=tuple(e[0][3] for e in ring)
         return self._save(lambda stream: write_highlight_npz(stream, chunks, meta))
@@ -204,7 +212,11 @@ class ReplayRecorder:
             events.append(dict(step=info["step_id"], observation_after_action=True))
         meta = dict(format="cdda-replay-v2",slot=slot+1, episode=info["episode_id"],
                     generation=info["generation_id"], capture_profile=info["capture_profile_id"],
-                    highlight_source="agent_legacy", tags=tags, events=events)
+                    highlight_source="agent_legacy", tags=tags, events=events,
+                     resolution=[int(before[-1].shape[-1]),int(before[-1].shape[-2])],
+                     recorded_at=time.time(), trigger_step=info["step_id"], reason=info.get("reason"),
+                     death_cause=info.get("death_cause"), death_detail=info.get("death_detail"),
+                     trigger_reward=float(reward), game_seconds=float(seconds))
         return self._save(lambda stream: write_delta_npz(stream, frames, metadata=np.asarray(json.dumps(meta,ensure_ascii=False))))
 
 
@@ -279,3 +291,44 @@ def load_replay(path):
     if metadata["format"]=="cdda-replay-v2":
         decode_delta_frames(frames)
     return frames,metadata
+
+
+def replay_catalog(directory):
+    """Read only bounded metadata, never decompress the image arrays."""
+    directory = Path(directory)
+    if not directory.is_dir():
+        return []
+    require_plain(directory)
+    rows = []
+    for path in directory.glob("replay-*.npz"):
+        if linked(path) or not path.is_file():
+            continue
+        try:
+            with zipfile.ZipFile(require_plain(path)) as archive:
+                entry = archive.getinfo("metadata.npy")
+                if entry.file_size > 2*MIB+10000:
+                    raise ValueError("Oversized metadata")
+                with archive.open(entry) as stream:
+                    version = np.lib.format.read_magic(stream)
+                    reader = { (1,0): np.lib.format.read_array_header_1_0,
+                               (2,0): np.lib.format.read_array_header_2_0 }[version]
+                    shape, _, dtype = reader(stream, max_header_size=10000)
+                    if shape != () or dtype.kind != "U" or dtype.itemsize > 2*MIB:
+                        raise ValueError("Invalid metadata")
+                    raw = stream.read(dtype.itemsize+1)
+                    if len(raw) != dtype.itemsize:
+                        raise ValueError("Invalid metadata size")
+                    meta = json.loads(str(np.frombuffer(raw, dtype=dtype)[0]))
+            if not isinstance(meta, dict):
+                raise ValueError("Invalid metadata")
+            tags = meta.get("tags", [])
+            if not isinstance(tags, list):
+                raise ValueError("Invalid tags")
+            rows.append(dict(path=str(path), stamp=path.stat().st_mtime,
+                             tags=[str(t) for t in tags], slot=meta.get("slot"),
+                             episode=meta.get("episode"), source=meta.get("highlight_source","agent_legacy"),
+                             resolution=meta.get("resolution"), cause=meta.get("death_cause"),
+                             step=meta.get("trigger_step"), seconds=meta.get("game_seconds")))
+        except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile):
+            continue
+    return sorted(rows, key=lambda row: row["stamp"], reverse=True)
