@@ -3,10 +3,19 @@
 Dates UTC. Experimental releases; game, agent and installer versions are independent.
 
 ## Unreleased
-- Add optional progressive idle costs, useful action signals, rotating per-slot practice worlds and bounded self-imitation for recurrent PPO. Practice requires the matching game build.
+
+## 0.2.11 — 2026-12-18 (experimental)
+- Studio keeps the first three training slots in ordinary worlds by default. Additional slots rotate through drinking, bandaging, eating and sleeping. The slot threshold, attempt limits and success targets are configurable.
+- Resume restores progress for each practice slot. Evaluation uses ordinary worlds and survival statistics exclude practice outcomes.
+- The training reward preset adds progressive idle penalties and bonuses for useful actions. Bounded self-imitation can reuse successful transitions without human demonstrations. The policy retains full control of Escape.
+- Update the game and Studio together. See the [training guide](ai/docs/USER_GUIDE.md) and [Windows integration results](https://github.com/Peromin23/Cataclysm-DDA-AI/actions/runs/50242276099).
+
+## 0.2.10 — 2026-12-17 (experimental)
 - Replace dynamic analytics SQL assembly with fixed parameterized queries to satisfy the static security audit; reuse the exact compatible Windows binary from the preceding build.
 - Prepare v0.2.10: scoped session/action/episode analytics, persistent gameplay events, achievement-linked replay catalog, native Full HD highlights and PPO/GRU diagnostics.
 - Short release qualification: exact-revision Windows build, quick regression tests, clean installer check and one-action Full HD highlight smoke; no long PPO training run.
+
+## Earlier changes
 - Prepare v0.2.7 candidate: rebuild the game and qualify the exact revision before publishing.
 - Studio: normalized checkpoint paths, startup error dialogs, and explicit opt-in resume with changed reward coefficients.
 - Manual play: separate tiled preview, fullscreen toggle (Ctrl+F11), and selectable 720/1080/1440-line native rendering, preserving the observation shape.
