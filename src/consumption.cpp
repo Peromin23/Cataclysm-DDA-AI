@@ -1228,6 +1228,13 @@ static bool eat( item &food, Character &you, bool force )
     } else if( spoiled && saprophage ) {
         you.add_msg_if_player( m_good, _( "Mmm, this %s tastes delicious…" ), food.tname() );
     }
+#if defined(CDDA_AI_BRIDGE)
+    const int old_water = units::to_milliliter( you.stomach.get_water() );
+    const int old_kcal = you.stomach.get_calories();
+    const bool thirsty = you.get_thirst() - old_water / 5 >= 80;
+    const bool hungry = ( you.get_hunger() >= 40 || you.get_kcal_percent() < 0.95f ) &&
+                        !you.stomach.holds_a_meal( you );
+#endif
     if( !you.consume_effects( food ) ) {
         return false;
     }
@@ -1393,6 +1400,17 @@ static bool eat( item &food, Character &you, bool force )
     get_event_bus().send<event_type::character_eats_item>( you.getID(), food.typeId() );
 #if defined(CDDA_AI_BRIDGE)
     if( you.is_avatar() ) {
+        if( !will_vomit && !spoiled ) {
+            const double now = to_turn<double>( calendar::turn );
+            const int ml = units::to_milliliter( you.stomach.get_water() ) - old_water;
+            const int kcal = you.stomach.get_calories() - old_kcal;
+            if( drinkable && thirsty && ml > 0 ) {
+                cdda_ai::game_rewards.useful( "drink", ml / 250.0, now );
+            }
+            if( chew && hungry && kcal > 0 ) {
+                cdda_ai::game_rewards.useful( "eat", kcal / 200.0, now );
+            }
+        }
         if( drinkable ) {
             cdda_ai::game_rewards.gameplay( "drink", to_turn<double>( calendar::turn ) );
         } else if( chew ) {

@@ -19,6 +19,7 @@ from .memory_budget import estimate_memory, check_memory
 from .instance_manager import InstanceManager, InstanceLost, ROOT
 from .model_adapter import ModelAdapter
 from .ppo import PPOConfig, PPOTrainer
+from .practice import Practice, Curriculum, achievements, LABELS
 from .checkpoint import CheckpointManager, architecture, atomic_torch_save, compatibility
 from .autonomy import Autonomy, AutonomyConfig, StopRequested, scale_target
 from .replay import ReplayRecorder
@@ -75,6 +76,7 @@ class AgentSession:
         self.settings_status = ""
         self.autonomy = None
         self.recorder = None
+        self.curriculum = None
         self.evaluation = None
         self.eval_config = None
         self.eval_history = deque(maxlen=2000)
@@ -201,8 +203,14 @@ class AgentSession:
             if not math.isfinite(self.crash_penalty) or self.crash_penalty > 0:
                 raise ValueError("Invalid crash penalty")
             self.last_transitions = {}
+            practice = Practice(**cfg.get("practice", {})) if ppo_config else Practice()
+            saved_practice = None
+            self.curriculum = None
             if resume and isinstance(self.model, ModelAdapter):
-                saved=CheckpointManager.read(resume,self.model.torch)["metadata"]
+                payload = CheckpointManager.read(resume, self.model.torch)
+                saved = payload["metadata"]
+                saved_practice = payload["statistics"].get("practice")
+                del payload
                 expected=dict(factory=factory,architecture=architecture(factory,(inference_options or {}).get('model_options')),manifest_hash=load_manifest()[2],observation_shape=list(self.observation_shape),rewards=rewards)
                 saved=compatibility(saved,True); expected=compatibility(expected,True)
                 changed=[k for k,v in expected.items() if saved.get(k)!=v and not (k=='rewards' and allow_reward_mismatch)]
@@ -211,7 +219,13 @@ class AgentSession:
                     changed.append('capture_profiles')
                 if changed:
                     raise ValueError('Checkpoint несовместим до запуска игр: '+', '.join(changed)+'. Выберите новую модель или совместимые веса.')
+            if practice.enabled:
+                self.curriculum = Curriculum(practice, saved_practice)
+                manager.curriculum = self.curriculum
+            if practice.replay_coef and not getattr(self.model, "recurrent", False):
+                raise ValueError("Повторы успехов требуют модель GRU")
             if ppo_config is not None and isinstance(manager, InstanceManager):
+                self.model.success_bytes = practice.replay_mib * 1024**2 if practice.replay_coef else 0
                 replay = replay_options or {}
                 frames = replay.get("frames",32) if replay.get("enabled",True) else 0
                 if type(frames) is not int or not 0<=frames<=256:
@@ -243,6 +257,9 @@ class AgentSession:
                                     executable=str(cfg.get("executable","")))
             if ppo_config is not None:
                 self.trainer = PPOTrainer(self.model, ppo_config, n, seed)
+                if practice.replay_coef:
+                    from .success_replay import SuccessReplay
+                    self.trainer.success = SuccessReplay(practice)
             self.observations = [None] * n
             self.infos = [None] * n
             self.records = [dict(steps=0, episodes=0, crashes=0, total_reward=0.0, max_episode_seconds=0.0) for _ in range(n)]
@@ -320,7 +337,7 @@ class AgentSession:
                     metadata=dict(factory=factory,architecture=architecture(factory,(inference_options or {}).get("model_options")),
                                   device=self.device,inference_options=inference_options or {},
                                   ppo=None if ppo_config is None else asdict(ppo_config),
-                                  rewards=rewards,seed=seed,slots=n,manifest_hash=load_manifest()[2],
+                                  practice=asdict(practice), rewards=rewards,seed=seed,slots=n,manifest_hash=load_manifest()[2],
                                   capture_profiles=sorted(set(x["capture_profile_id"] for x in self.infos)),
                                   environment={k:cfg.get(k) for k in ("frame_source","observation_height","seed_mode","seed","offscreen","fixed_layout","character_config","keep_worlds")},
                                   resume=str(resume) if resume else None,weights=str(checkpoint) if checkpoint else None,
@@ -374,7 +391,8 @@ class AgentSession:
                             resources=resources,ram=ram,memory=memory)
 
     def _checkpoint_statistics(self):
-        return dict(total_steps=self.total_steps, no_time_steps=self.no_time_steps,
+        return dict(practice=self.curriculum.state() if self.curriculum else None,
+                    total_steps=self.total_steps, no_time_steps=self.no_time_steps,
                     game_seconds=self.game_seconds, action_counts=dict(self.action_counts),
                     reward_totals=dict(self.reward_totals), activity_totals=dict(self.activity_totals),
                     activity_events=dict(self.activity_events), episode_history=list(self.episode_history),
@@ -441,7 +459,12 @@ class AgentSession:
         self.trainer.discard()
         # Rebuild Adam and AMP scaler: a failed unscale/step may leave an
         # internal scaler stage that loading its public state_dict cannot reset.
+        success = getattr(self.trainer, "success", None)
         self.trainer = PPOTrainer(self.model, self.trainer.config, len(self.records))
+        if success is not None:
+            for i in range(len(self.records)):
+                success.reset(i)
+            self.trainer.success = success
         self.trainer.configure_expert(self.expert_paths,self.checkpoints.metadata["capture_profiles"])
         if self.model.device.type == "cuda":
             self.model.torch.cuda.empty_cache()
@@ -477,7 +500,7 @@ class AgentSession:
         try:
             if self.evaluation is None:
                 cfg = dict(self.manager.config)
-                cfg.update(instance_count=c.slots, base_port=cfg["base_port"]+len(self.records),
+                cfg.update(practice={}, instance_count=c.slots, base_port=cfg["base_port"]+len(self.records),
                            instances_directory=Path(cfg["instances_directory"])/"evaluation",
                            seed_mode="sequence", seed=c.seed, keep_worlds=False)
                 # Isolate evaluation worlds and policy. Model initialization seeds
@@ -660,6 +683,8 @@ class AgentSession:
                     for i, rec in enumerate(self.records[count:], count):
                         self.archived_slot_totals.update({k:rec[k] for k in
                             ("steps", "episodes", "crashes", "total_reward")})
+                        if getattr(self.trainer, "success", None) is not None:
+                            self.trainer.success.reset(i)
                         if self.recorder is not None:
                             self.recorder.reset(i)
                     del self.records[count:]
@@ -853,6 +878,13 @@ class AgentSession:
                 or info["input_source"] != "initial"
                 or not initial_history(obs)):
             raise ValueError("Invalid initial observation/FIFO")
+        if getattr(self.trainer, "success", None) is not None:
+            self.trainer.success.reset(i)
+        task = None
+        if self.curriculum and self.curriculum.assignment(i):
+            task = self.curriculum.confirm(i, self.manager.slots[i].directory)
+            self._event(f"#{i+1} {LABELS[task['skill']]} · уровень {task['level']+1} · старт {task['placed']+1}")
+        self.records[i]["practice"] = task
         self._manual_preview(obs, info, highlight)
         self.observations[i], self.infos[i] = obs, dict(info,previous_action=-1)
         self.records[i].update(episode_reward=0.0, reward=None, action=None,
@@ -885,6 +917,16 @@ class AgentSession:
             raise ValueError("Invalid completed transition")
         if self.policy=="manual" and self.demo_root is not None and not info.get("synthetic_terminal"):
             self._record_demo(old[-1],prev,action,row)
+        task = self.records[i].get("practice")
+        success = False
+        if task and not (terminated or truncated):
+            success = task["skill"] in achievements(info, prev)
+            if success or info["step_id"] >= self.curriculum.config.steps:
+                # A true time limit bootstraps the final image. A solved task ends
+                # at the goal without borrowing value from a different world.
+                terminated, truncated = success, not success
+                info["reason"] = "practice_success" if success else "practice_timeout"
+                row = obs, reward, terminated, truncated, info
         if self.trainer is not None:
             self.trainer.record(i, old, prev, row, action, value, log_prob)
         if not info.get("synthetic_terminal"):
@@ -987,7 +1029,7 @@ class AgentSession:
                 finished=self.recorder.poll()
                 if finished:
                     self._event('Replay: '+finished)
-                replay_info=dict(info,replay_run_id=self.history.log.id if self.history.log is not None else None,
+                replay_info=dict(info,practice=task,replay_run_id=self.history.log.id if self.history.log is not None else None,
                                  replay_global_step=self.total_steps)
                 saved = self.recorder.record(i, old, (obs,reward,terminated,truncated,replay_info), action, self.actions[int(action)]["name"], record["episode_game_seconds"], highlight=highlight)
                 if saved:
@@ -1008,6 +1050,13 @@ class AgentSession:
             if reason == "death":
                 diagnostic = dict(cause=info.get("death_cause") or "unknown",
                                   message=info.get("death_detail") or "")
+            if task:
+                diagnostic["practice"] = dict(task, success=success)
+                if reason != "crash":
+                    if not reason.startswith("practice_"):
+                        reason = "practice_" + reason
+                    self.curriculum.finish(i, success, task["placed"])
+                    self.curriculum.publish(i, self.manager.slots[i].directory)
             diagnostic.update(behavior=dict(actions=record.get("episode_actions",{}),
                                             no_time=record.get("episode_no_time",0),
                                             idle_max=record.get("episode_idle_max",0),
@@ -1158,6 +1207,9 @@ class AgentSession:
             try:
                 if self._transition(i, row, actions[i], values[i], probs[i]):
                     terminal_slots.append(i)
+                if row[4].get("reason") in ("practice_success", "practice_timeout"):
+                    solved = row[4]["reason"] == "practice_success"
+                    row = row[0], row[1], solved, not solved, row[4]
                 self.last_transitions[i] = row
             except Exception as exc:
                 failures[i] = exc
@@ -1352,6 +1404,7 @@ class AgentSession:
                     inference_ms=self.inference_ms, game_ms=self.game_ms, processing_ms=self.processing_ms, reset_ms=self.reset_ms,
                     replay_dropped=0 if self.recorder is None else self.recorder.dropped,
                     events=list(self.events),
+                    practice=self.curriculum.summary(len(rows)) if self.curriculum else [],
                     training=None if self.trainer is None else dict(self.trainer.status(),
                         checkpoint=None if self.checkpoints is None else self.checkpoints.last_path,
                         checkpoint_error=self.checkpoint_error,

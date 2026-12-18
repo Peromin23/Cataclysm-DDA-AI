@@ -361,6 +361,7 @@ class InstanceManager:
                            None if c["seed_mode"] == "random" else
                            c["seed"] + (i if c["seed_mode"] == "sequence" else 0))
                       for i in range(c["instance_count"])]
+        self.curriculum = None
         self._popen, self._port_check, self._env_factory = popen, port_check, env_factory
         self._lock = threading.RLock()
         self._stop = threading.Event()
@@ -431,6 +432,9 @@ class InstanceManager:
         if slot.seed is not None:
             args += ["--ai-episode-seed", str(slot.seed)]
         child_env = dict(os.environ, CDDA_AI_TOKEN=token, CDDA_AI_REWARDS=str(c["reward_config"]))
+        child_env.pop("CDDA_AI_PRACTICE", None)
+        if self.curriculum and self.curriculum.publish(slot.index, directory):
+            child_env["CDDA_AI_PRACTICE"] = "1"
         child_env.pop("CDDA_AI_MANUAL_PREVIEW_HEIGHT", None)
         child_env["CDDA_AI_OBSERVATION_HEIGHT"] = str(c["observation_height"])
         child_env["CDDA_AI_TIMING"] = "1" if c["diagnostic_timing"] else "0"

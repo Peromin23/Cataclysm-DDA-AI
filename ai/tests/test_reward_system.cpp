@@ -211,5 +211,40 @@ int main() {
         rejected = true;
     }
     assert( rejected );
+    reward_config staged;
+    staged.idle_grace_steps = 30;
+    staged.idle_penalty = -0.01;
+    staged.idle_limit = -0.05;
+    staged.useful_bonus = 3;
+    reward_system practice;
+    practice.configure( staged );
+    for( int i = 1; i <= 500; ++i ) {
+        practice.start( 0, pos );
+        eq( practice.finish( 0, pos, false ).total,
+            i <= 30 ? 0 : i <= 100 ? -0.01 : i <= 300 ? -0.03 : -0.05 );
+    }
+    practice.start( 0, pos );
+    practice.useful( "drink", .5, 0 );
+    practice.useful( "drink", 1, 0 );
+    practice.useful( "medicine", 1, 0 );
+    const auto successful = practice.finish( 1, pos, false );
+    eq( successful.details.at( "gameplay.useful_drink" ), 1.5 );
+    eq( successful.details.at( "gameplay.useful_medicine" ), 3 );
+    assert( successful.details.count( "event.idle" ) == 0 );
+    practice.start( 1, pos );
+    eq( practice.finish( 1, pos, false ).total, 0 );
+    practice.begin( 1, pos );
+    practice.start( 1, pos );
+    practice.useful( "drink", 2, 1 );
+    eq( practice.finish( 1, pos, false ).total, 3 );
+    reward_snapshot sleeper;
+    sleeper.needs[3] = 40;
+    practice.start( 1, sleeper );
+    sleeper.asleep = true;
+    practice.sample( 100, sleeper );
+    sleeper.asleep = false;
+    sleeper.needs[3] = 60;
+    const auto rest = practice.finish( 3601, sleeper, false );
+    eq( rest.details.at( "gameplay.useful_sleep" ), 3 );
     std::cout << "reward core tests passed\n";
 }

@@ -51,7 +51,7 @@ def summarize(path,run_id,mode="session",count=100000):
             cause=diag.get("cause") or reason
             label=reason+(": "+cause if cause!=reason else "")
             reasons[label]=reasons.get(label,0)+1
-            if row["terminated"] and reason!="crash":
+            if row["terminated"] and reason!="crash" and not reason.startswith("practice_"):
                 lengths.append(float(row["seconds"]))
                 eligible+=1
         life=dict(completed=total,terminal=eligible,mean=statistics.mean(lengths) if lengths else None,

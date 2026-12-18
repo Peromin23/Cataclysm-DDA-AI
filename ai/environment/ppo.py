@@ -235,6 +235,7 @@ class PPOTrainer:
         self.metrics = {}
         self.failed = False
         self.early_update = False
+        self.success = None
         self.expert_items=[]
         self.expert_stream=None
 
@@ -266,6 +267,8 @@ class PPOTrainer:
             else:
                 bank=self.adapter.transition_bank(info,before=start,after=not row[2])
         self.buffer.add(*args,memory=memory,bank=bank)
+        if self.success is not None:
+            self.success.observe(self.buffer, args[2], args[3][4])
 
     def discard(self):
         self.buffer.clear()
@@ -281,11 +284,12 @@ class PPOTrainer:
             logits, values = self.model(x)
         return logits.float(), values.float().reshape(-1)
 
-    def _recurrent_forward(self, windows, hidden, bank=None, previous_actions=None):
+    def _recurrent_forward(self, windows, hidden, bank=None, previous_actions=None, *, source=None):
         torch = self.torch
         from torch.utils.checkpoint import checkpoint
         # Exact identity dedup within this graph only; no stale CNN features.
         # External encoders can have batch-dependent/stochastic layers.
+        source = self.buffer if source is None else source
         ids = [w[-1] for w in windows]
         unique = list(dict.fromkeys(ids)) if getattr(self.model, "deterministic_frame_encoder", False) else ids
         positions = {v:i for i,v in enumerate(unique)}
@@ -307,7 +311,7 @@ class PPOTrainer:
                             enabled=self.adapter.precision!="fp32"):
             parts=[]
             for start in range(0,len(unique),self.config.microbatch):
-                chunk=torch.from_numpy(self.buffer.latest_pixels([(i,) for i in unique[start:start+self.config.microbatch]]))
+                chunk=torch.from_numpy(source.latest_pixels([(i,) for i in unique[start:start+self.config.microbatch]]))
                 parts.append(checkpoint(encode_cpu,chunk,use_reentrant=False)
                              if torch.is_grad_enabled() else encode_cpu(chunk))
             z=torch.cat(parts,dim=0)
@@ -449,6 +453,7 @@ class PPOTrainer:
             if cfg.bc_coef and self.expert_stream is None:
                 from .behavior_cloning import expert_batches
                 self.expert_stream=expert_batches(self.adapter,self.expert_items,min(cfg.sequence_length,cfg.minibatch),cfg.microbatch)
+            replay_loss = None
             for epoch in range(1,cfg.epochs+1):
                 for segments in self._minibatches(rows):
                     check_cancel()
@@ -486,6 +491,14 @@ class PPOTrainer:
                         self.scaler.scale(cfg.bc_coef*expert_loss).backward()
                         expert_sum+=expert_loss.detach().to(torch.float64)
                         del expert_loss
+                    if self.success is not None and optimizer_steps == 0 and not skipped_steps:
+                        aux = self.success.loss(self)
+                        if aux is not None:
+                            if not torch.isfinite(aux):
+                                raise ValueError("Nonfinite success replay loss")
+                            self.scaler.scale(self.success.coef * aux).backward()
+                            replay_loss = float(aux.detach().item())
+                            del aux
                     self.scaler.unscale_(self.optimizer)
                     if self.bank_enabled:
                         # Pre-clipping gradient L2 per optimizer step; aggregate on device.
@@ -522,6 +535,8 @@ class PPOTrainer:
                                 rollout_reward=float(np.mean([r.reward for r in rows])),
                                 rollout_frame_reuses=self.buffer.frame_reuses,
                                 training_frame_reuses=self.training_frame_reuses)
+            if replay_loss is not None:
+                self.metrics["success_loss"] = replay_loss
             if cfg.bc_coef:
                 self.metrics["bc_loss"]=float((expert_sum/(optimizer_steps+skipped_steps)).item())
             if bank_grad_sum is not None:
@@ -542,4 +557,5 @@ class PPOTrainer:
                     target=len(self.buffer.rows) if self.early_update else self.slots*self.config.horizon, buffer_bytes=self.buffer.nbytes,
                     buffer_device_bytes=self.buffer.device_nbytes,
                     updates=self.updates, trained_steps=self.trained_steps,
+                    success_replay=self.success.status() if self.success is not None else None,
                     failed=self.failed, **self.metrics)

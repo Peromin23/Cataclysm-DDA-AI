@@ -18,6 +18,8 @@ _REWARD_NAMES = {
     "state":"Состояние", "change":"Изменение потребностей", "event":"События", "survival":"Выживание",
     "survival.time":"Время жизни", "survival.days":"Полные сутки",
     "event.damage":"Урон", "event.healing":"Лечение", "event.death":"Смерть", "event.crash":"Вылет",
+    "gameplay.useful_drink":"Утоление жажды", "gameplay.useful_eat":"Утоление голода",
+    "gameplay.useful_medicine":"Перевязка раны", "gameplay.useful_sleep":"Восстановление во сне",
     "event.blocked":"Запрещённое действие", "event.idle":"Бездействие",
     "activity.kill_hostile":"Убийство врага", "activity.kill_neutral":"Убийство нейтрального",
     "activity.kill_friendly":"Убийство дружественного", "activity.pulp_corpse":"Обезвреживание трупа",
@@ -113,7 +115,9 @@ class StudioPanels:
                   "day_bonus":"Сутки", "damage":"Урон / HP", "healing":"Лечение / HP",
                   "death":"Смерть", "crash":"Вылет", "practical":"Практический навык",
                   "theoretical":"Теоретический навык", "blocked":"Запрещённое действие",
-                  "idle_grace_steps":"Порог бездействия", "idle_penalty":"Штраф бездействия"}
+                  "idle_grace_steps":"Порог бездействия", "idle_penalty":"Штраф бездействия",
+                  "idle_limit":"Предельный штраф (0 — постоянный)",
+                  "useful_bonus":"Бонус за полезное действие (0–10)"}
         self.activity_defaults = {"kill_hostile":2,"kill_neutral":0.1,"kill_friendly":-10,"pulp_corpse":0.5,"visit_new_tile":0.005,"discover_new_tile":0.001,"discover_overmap_tile":0.1,"discover_location":0.5,"craft_new_recipe":0.3,"acquire_useful_item":0.05,"complete_mission":5}
         activity_labels = {
             "kill_hostile": "Убийство враждебного существа",
@@ -137,9 +141,16 @@ class StudioPanels:
             widget = ttk.Entry(form, textvariable=var, width=16)
             widget.grid(row=row, column=col*2+1, sticky="w", padx=8, pady=4)
             settings_widgets.append((widget, "normal"))
+        def practice_preset():
+            for key, value in dict(idle_grace_steps=30, idle_penalty=-0.01,
+                                   idle_limit=-0.05, useful_bonus=3).items():
+                self.reward_fields[key].set(str(value))
+        ttk.Label(rewards, wraplength=920, text="После порога первые 70 действий получают обычный штраф, "
+                  "следующие 200 — средний между обычным и предельным, далее — предельный. Бонус за "
+                  "полезное действие начисляется не чаще раза в игровой час для каждого навыка.").pack(anchor="w")
         bar = ttk.Frame(rewards)
         bar.pack(fill="x")
-        for label, fn in (("Перечитать", self.reload_rewards), ("Сохранить", self.save_rewards)):
+        for label, fn in (("Перечитать", self.reload_rewards), ("Учебный профиль", practice_preset), ("Сохранить", self.save_rewards)):
             widget = ttk.Button(bar, text=label, command=fn)
             widget.pack(side="left", padx=4)
             settings_widgets.append((widget, "normal"))
@@ -236,7 +247,7 @@ class StudioPanels:
         try:
             path = self.resolve_reward_path()
             data = read_json(path)
-            defaults = {"crash":-100, "idle_grace_steps":100, "idle_penalty":-.001}
+            defaults = {"idle_limit":0, "useful_bonus":0, "crash":-100, "idle_grace_steps":100, "idle_penalty":-.001}
             defaults.update(dict.fromkeys(self.activity_defaults, 0))
             for key, var in self.reward_fields.items():
                 var.set(str(data.get(key, defaults.get(key, ""))))
@@ -252,12 +263,19 @@ class StudioPanels:
             updated = read_json(self.reward_path)
             for key, var in self.reward_fields.items():
                 value = int(var.get()) if key == "idle_grace_steps" else float(var.get())
-                negative = key in ("damage", "death", "crash", "blocked", "idle_penalty")
+                negative = key in ("damage", "death", "crash", "blocked", "idle_penalty", "idle_limit")
                 if not math.isfinite(value) or (abs(value) > 10000 if key in self.activity_defaults else (value > 0 if negative else value < 0)):
                     raise ValueError(f"Недопустимый коэффициент: {key}")
                 if key == "idle_grace_steps" and value > 2**64-1:
                     raise ValueError("Слишком большой порог")
+                if key not in updated and value == 0 and key in ("idle_limit", "useful_bonus"):
+                    continue
                 updated[key] = value
+            limit = updated.get("idle_limit", 0)
+            if limit and (limit > updated["idle_penalty"] or not updated["idle_penalty"]):
+                raise ValueError("Для нарастания задайте оба штрафа. Предельный должен быть сильнее.")
+            if updated.get("useful_bonus", 0) > 10:
+                raise ValueError("Максимальный бонус за полезное действие равен 10")
             if updated["healing"] > -updated["damage"]:
                 raise ValueError("Награда за лечение превышает штраф за урон")
             atomic_json(self.reward_path,updated)

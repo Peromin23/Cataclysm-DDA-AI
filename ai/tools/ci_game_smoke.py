@@ -175,6 +175,33 @@ def run_trial(exe, root, name, profile, source, hidden, count, steps, model=Fals
     return result
 
 
+def practice_trial(exe, output):
+    """Use one real process to check initial conditions and all four reset paths."""
+    sys.path.insert(0, str(ROOT / "ai"))
+    from environment.instance_manager import InstanceManager
+    from environment.practice import Curriculum, Practice, SKILLS
+    cfg = dict(executable=str(exe), instance_count=1, offscreen=True, fixed_layout=True,
+               instances_directory=str(output / "practice"), keep_worlds=False)
+    plan = Curriculum(Practice(enabled=True, normal_slots=0, successes=1))
+    manager = InstanceManager(cfg)
+    manager.curriculum = plan
+    trials = []
+    with manager:
+        directory = manager.slots[0].directory
+        for skill, need, threshold in zip(SKILLS, ("hydration", "health", "nutrition", "alertness"),
+                                          (60, 100, 95, 60)):
+            _, info = manager.vector_env.reset_at(0)
+            task = plan.confirm(0, directory)
+            value = info["needs"][need]
+            if task["skill"] != skill or value >= threshold or task["placed"] != task["level"]:
+                raise RuntimeError(f"Unexpected practice start {task}, {need}={value}")
+            trials.append(dict(task=task, need=need, value=value))
+            # Advance the scheduler only. Never supply invented transitions to training.
+            plan.finish(0, True, task["placed"])
+            plan.publish(0, directory)
+    return dict(status="passed", starts=trials)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--exe", required=True, type=Path)
@@ -227,6 +254,13 @@ def main():
                                                        model=args.model_smoke)
                 except Exception as exc:
                     report["trials"][name] = dict(status="failed", error=str(exc), traceback=traceback.format_exc())
+            save()
+        if (not args.model_smoke and args.binary_commit == os.environ.get("GITHUB_SHA")
+                and report["trials"]["hidden-ascii"]["status"] == "passed"):
+            try:
+                report["trials"]["practice"] = practice_trial(exe, output)
+            except Exception as exc:
+                report["trials"]["practice"] = dict(status="failed", error=str(exc), traceback=traceback.format_exc())
             save()
     finally:
         save()

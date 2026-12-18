@@ -71,10 +71,10 @@ class ReplayRecorder:
         tags = []
         if terminated or truncated:
             tags.append(str(reason))
-            if seconds > self.best_seconds:
+            if not info.get("practice") and seconds > self.best_seconds:
                 tags.append("survival_record")
                 self.best_seconds = seconds
-        elif seconds >= max(86400.0, self.best_seconds*2):
+        elif not info.get("practice") and seconds >= max(86400.0, self.best_seconds*2):
             tags.append("survival_record")
             self.best_seconds = seconds
         for event in info.get("reward_events", ()):

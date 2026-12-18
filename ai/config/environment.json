@@ -1,6 +1,7 @@
 {
   "executable": "cataclysm-tiles.exe",
   "instance_count": 4,
+  "practice": {},
   "base_port": 15001,
   "instances_directory": "instances",
   "frame_source": "ascii",

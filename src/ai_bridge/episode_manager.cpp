@@ -2,6 +2,7 @@
 #include "episode_storage.h"
 #include "input_controller.h"
 #include "input_trace.h"
+#include "practice.h"
 #include <cstdlib>
 #include <set>
 
@@ -226,6 +227,7 @@ bool create_world( const episode_storage &storage, std::uint64_t number,
     generation_stage( "start_game" );
     const bool started = managed_game_start::start( *g );
     if( started ) {
+        prepare_practice( fs::u8path( PATH_INFO::user_dir() ), number );
         generation_stage( "world_started" );
     }
     return started;

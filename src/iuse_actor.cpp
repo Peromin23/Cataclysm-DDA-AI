@@ -1,4 +1,7 @@
 #include "iuse_actor.h"
+#if defined(CDDA_AI_BRIDGE)
+#include "ai_bridge/reward_system.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -3812,6 +3815,11 @@ int heal_actor::finish_using( Character &healer, Character &patient, item &it,
     float practice_amount = limb_power * 3.0f;
     const int dam = get_heal_value( healer, healed );
     const int cur_hp = patient.get_part_hp_cur( healed );
+#if defined(CDDA_AI_BRIDGE)
+    const bool fresh_dressing = healer.is_avatar() && patient.is_avatar() && cur_hp > 0 &&
+                                cur_hp < patient.get_part_hp_max( healed ) &&
+                                !patient.has_effect( effect_bandaged, healed );
+#endif
 
     if( ( cur_hp >= 1 ) && ( dam > 0 ) ) { // Prevent first-aid from mending limbs
         patient.heal( healed, dam );
@@ -3924,6 +3932,11 @@ int heal_actor::finish_using( Character &healer, Character &patient, item &it,
         patient.set_part_damage_bandaged( healed,
                                           patient.get_part_hp_max( healed ) - patient.get_part_hp_cur( healed ) );
         practice_amount += 2 * bandages_intensity;
+#if defined(CDDA_AI_BRIDGE)
+        if( fresh_dressing && patient.has_effect( effect_bandaged, healed ) ) {
+            cdda_ai::game_rewards.useful( "medicine", 1, to_turn<double>( calendar::turn ) );
+        }
+#endif
     }
     if( disinfectant_power > 0 ) {
         int disinfectant_intensity = std::max( 1, get_disinfected_level( healer ) );

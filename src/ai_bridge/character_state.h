@@ -11,6 +11,7 @@ namespace cdda_ai
 inline reward_snapshot read_character_state() {
     const auto &u = get_avatar();
     reward_snapshot s;
+    s.asleep = u.in_sleep_state();
     double hp = 0, maximum = 0, vital = 1;
     bool has_vital = false;
     for( const bodypart_id &bp : u.get_all_body_parts( get_body_part_flags::only_main ) ) {

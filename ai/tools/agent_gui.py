@@ -21,6 +21,7 @@ from studio_settings import load_settings, save_settings, forecast
 from studio_viewer import FrameViewer
 from studio_perf import PerformancePanel
 from environment.ppo import PPOConfig
+from environment.practice import Practice
 from environment.autonomy import AutonomyConfig, StopRequested
 from environment.replay import load_replay, replay_catalog
 from environment.evaluation import EvaluationConfig
@@ -194,6 +195,47 @@ def main():
     nav=ttk.Frame(root,padding=(8,4));nav.pack(fill="x")
     tabs.pack(fill="both", expand=True, padx=8, pady=4)
     panels = StudioPanels(tabs, ROOT, config, status, settings_widgets, readers=readers)
+    practice_page, practice_form = scroll_form(tabs)
+    tabs.add(practice_page, text="Учебные сценарии")
+    practice_vars = {}
+    practice_defaults = asdict(Practice(enabled=True, replay_coef=0.03))
+    practice_status = tk.StringVar(value="Расписание появится после запуска обучения.")
+    for row, (key, label) in enumerate((
+        ("enabled", "Автоматически распределять учебные миры в режиме training"),
+        ("normal_slots", "Первые N экземпляров играют в обычных мирах"),
+        ("successes", "Успешных эпизодов для перехода к следующему заданию"),
+        ("steps", "Максимум действий за учебный эпизод"),
+        ("attempts", "Неудач подряд до временной смены задания"),
+        ("replay_coef", "Вес обучения на своих успехах (0–0,2, отключить — 0)"),
+        ("replay_mib", "Лимит памяти для примеров, МиБ (16–512)"),
+    )):
+        if key == "enabled":
+            var = tk.BooleanVar(value=True)
+            w = ttk.Checkbutton(practice_form, text=label, variable=var)
+            w.grid(row=row, column=0, columnspan=2, sticky="w", pady=8)
+        else:
+            var = tk.StringVar(value=str(practice_defaults[key]))
+            ttk.Label(practice_form, text=label).grid(row=row, column=0, sticky="w", pady=5, padx=4)
+            w = ttk.Entry(practice_form, textvariable=var, width=12)
+            w.grid(row=row, column=1, sticky="w", padx=12)
+        practice_vars[key] = var
+        settings_widgets.append((w, "normal"))
+    for row, text in enumerate((
+        "Питьё → перевязка → еда → сон. Лишние экземпляры начинают с разных заданий. "
+        "Сложность растёт при следующем возвращении к освоенному заданию.",
+        "Повторы используют успешные действия из всех миров. Буфер хранится до остановки сессии. "
+        "Учебный прогресс сохраняется в чекпоинте. Оценка проходит в обычных мирах.",
+        "Для учебных миров нужен обновлённый EXE. Нарастающий штраф и бонус за полезное действие "
+        "можно включить отдельно в настройках наград. Изменения применяются при новом запуске."
+    ), 8):
+        ttk.Label(practice_form, text=text, wraplength=800, justify="left").grid(
+            row=row, column=0, columnspan=3, sticky="w", pady=6)
+    ttk.Label(practice_form, textvariable=practice_status, wraplength=900, justify="left").grid(
+        row=11, column=0, columnspan=3, sticky="w", pady=10)
+
+    def practice_settings():
+        return asdict(Practice(**{k: type(v)(practice_vars[k].get()) for k, v in practice_defaults.items()}))
+
     model_tab_page,model_tab=scroll_form(tabs)
     tabs.add(model_tab_page,text="Нейросеть")
     model_vars = {}
@@ -542,6 +584,7 @@ def main():
             cfg = read_json(config.get())
             cfg.update(executable=exe.get(), instance_count=int(count.get()), base_port=int(port.get()),
                        frame_source=source.get(), observation_height=480 if source.get()=="ascii" else int(observation_resolution.get()[:-1]), offscreen=hidden.get(), keep_worlds=keep.get())
+            cfg["practice"] = practice_settings() if policy.get() == "training" else {}
             cfg["manual_preview_height"] = 0
             if policy.get()=="manual":
                 # A visible game provides human highlight frames while the selected
@@ -665,6 +708,7 @@ def main():
 
     def experiment_settings():
         cfg=read_json(config.get())
+        cfg["practice"] = practice_settings()
         cfg.update(executable=exe.get(),instance_count=int(count.get()),base_port=int(port.get()),frame_source=source.get(),observation_height=480 if source.get()=="ascii" else int(observation_resolution.get()[:-1]),offscreen=hidden.get(),keep_worlds=False)
         if hidden.get() or cfg['observation_height']!=480:cfg['fixed_layout']=True
         cfg={k:str(v) if isinstance(v,Path) else v for k,v in load_config(cfg).items()}
@@ -841,6 +885,12 @@ def main():
                     reward=f"{s.get('session_reward',0):+.3f}")
         for key,value in values.items():
             if metric_vars[key].get()!=value:metric_vars[key].set(value)
+        schedule = list(s.get("practice", []))
+        repeats = (s.get("training") or {}).get("success_replay")
+        if repeats:
+            schedule.append(f"В буфере {repeats['clips']} примеров · использовано {repeats['trained']} раз · "
+                            f"{repeats['bytes']/1048576:.1f} МиБ")
+        practice_status.set("\n".join(schedule) or "Учебные сценарии и повторы сейчас не используются.")
         panels.update(s, rate, ram)
         demos.snapshot(s)
         if s.get('history_error'):
@@ -947,6 +997,7 @@ def main():
         last_snapshot = previous = photo = None
         last_sample = rate = 0.0
         graph_points.clear()
+        practice_status.set("Расписание появится после запуска обучения.")
         panels.clear()
         train_progress.configure(value=0)
         phase_bar.configure(maximum=1,value=0)
@@ -977,7 +1028,7 @@ def main():
                       checkpoint_interval=checkpoint_interval,checkpoint_keep=checkpoint_keep,
                       bc_resume=demos.resume_path,cleanup_keep=library.keep,cleanup_days=library.days,
                       cleanup_world_days=library.world_days,cleanup_auto=library.auto)
-    for prefix,values in (("model",model_vars),("ppo",ppo_vars),("auto",auto_vars),("replay",replay_vars),("eval",eval_vars),("bc",demos.vars)):
+    for prefix,values in (("practice",practice_vars),("model",model_vars),("ppo",ppo_vars),("auto",auto_vars),("replay",replay_vars),("eval",eval_vars),("bc",demos.vars)):
         setting_vars.update({prefix+"."+k:v for k,v in values.items()})
 
     def persist_settings():
@@ -1037,7 +1088,7 @@ def main():
         if not force and now-last_budget<.5:
             return
         last_budget=now
-        key=tuple(v.get() for v in [count,policy,source,observation_resolution,*ppo_vars.values(),*model_vars.values(),*replay_vars.values(),*eval_vars.values()])
+        key=tuple(v.get() for v in [count,policy,source,observation_resolution,*ppo_vars.values(),*model_vars.values(),*replay_vars.values(),*eval_vars.values(),*practice_vars.values()])
         # Available system RAM changes even when parameters do not.
         if key==budget_key and not force:
             return
@@ -1049,6 +1100,11 @@ def main():
             replay={k:type(v)(replay_vars[k].get()) for k,v in replay_defaults.items()} if mode=="training" else {}
             eval_slots=int(eval_vars["slots"].get()) if mode=="training" and int(eval_vars["interval"].get()) else 0
             b=forecast(n,mode,train,model_options(),replay,eval_slots,480 if source.get()=="ascii" else int(observation_resolution.get()[:-1]))
+            if mode == "training":
+                plan = practice_settings()
+                if plan["replay_coef"]:
+                    for field in ("typical_bytes", "upper_buffer_bytes"):
+                        b[field] += plan["replay_mib"] * 1024**2
             typical=b["typical_bytes"]/1048576
             upper=b["upper_buffer_bytes"]/1048576
             # This game RSS is an observed short Windows test, not a limit.

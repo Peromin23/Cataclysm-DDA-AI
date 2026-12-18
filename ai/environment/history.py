@@ -191,7 +191,7 @@ def list_runs(path,limit=200):
         rows=db.execute("""SELECT r.*, (SELECT data FROM samples WHERE run_id=r.id ORDER BY id DESC LIMIT 1) AS latest,
             COALESCE((SELECT steps FROM samples WHERE run_id=r.id ORDER BY id DESC LIMIT 1),r.base_steps) AS latest_steps,
             (SELECT COUNT(*) FROM episodes WHERE run_id=r.id) AS completed,
-            (SELECT AVG(seconds) FROM episodes WHERE run_id=r.id AND terminated=1 AND reason!='crash') AS mean_life,
+            (SELECT AVG(seconds) FROM episodes WHERE run_id=r.id AND terminated=1 AND reason!='crash' AND reason NOT GLOB 'practice_*') AS mean_life,
             (SELECT COUNT(*) FROM episodes WHERE run_id=r.id AND reason='crash') AS crashes
             FROM runs r ORDER BY started DESC LIMIT ?""",(limit,)).fetchall()
         return [dict(dict(r),metadata=json.loads(r["metadata"]),latest=json.loads(r["latest"] or "{}")) for r in rows]
@@ -221,7 +221,7 @@ def read_run(path,run_id,limit=500):
         # Rolling average of the last 20 observed terminal non-crash lives.
         curve=[dict(x) for x in db.execute("""SELECT steps,mean_seconds FROM (
               SELECT id,steps,AVG(seconds) OVER (ORDER BY id ROWS BETWEEN 19 PRECEDING AND CURRENT ROW) mean_seconds
-              FROM episodes WHERE run_id=? AND terminated=1 AND reason!='crash')
+              FROM episodes WHERE run_id=? AND terminated=1 AND reason!='crash' AND reason NOT GLOB 'practice_*')
               ORDER BY id DESC LIMIT ?""",(run_id,limit))]
         curve.reverse()
         reasons=[dict(x) for x in db.execute("SELECT reason,COUNT(*) count FROM episodes WHERE run_id=? GROUP BY reason",(run_id,))]

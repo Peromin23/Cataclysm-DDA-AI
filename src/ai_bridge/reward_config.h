@@ -38,6 +38,8 @@ inline reward_config read_reward_config( const std::filesystem::path &path ) {
             c.idle_grace_steps = v.get<std::uint64_t>();
         }
         c.idle_penalty = j.value( "idle_penalty", c.idle_penalty );
+        c.idle_limit = j.value( "idle_limit", 0.0 );
+        c.useful_bonus = j.value( "useful_bonus", 0.0 );
         c.kill_hostile = j.value( "kill_hostile", c.kill_hostile );
         c.kill_neutral = j.value( "kill_neutral", c.kill_neutral );
         c.kill_friendly = j.value( "kill_friendly", c.kill_friendly );

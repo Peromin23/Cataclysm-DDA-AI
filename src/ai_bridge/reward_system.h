@@ -31,6 +31,19 @@ struct reward_config {
     double damage = -.5, healing = .1, death = -100, practical = 2, theoretical = 1, blocked = -.1;
     std::uint64_t idle_grace_steps = 100;
     double idle_penalty = -.001;
+    // Zero retains the original flat penalty beyond the grace period.
+    double idle_limit = 0, useful_bonus = 0;
+    double idle_cost( std::uint64_t steps ) const {
+        if( steps <= idle_grace_steps ) {
+            return 0;
+        }
+        if( idle_limit == 0 || idle_penalty == 0 ) {
+            return idle_penalty;
+        }
+        const auto excess = steps - idle_grace_steps;
+        return excess <= 70 ? idle_penalty :
+               excess <= 270 ? ( idle_penalty + idle_limit ) / 2 : idle_limit;
+    }
     double kill_hostile = 0, kill_neutral = 0, kill_friendly = 0, pulp_corpse = 0;
     double visit_new_tile = 0, discover_new_tile = 0, discover_overmap_tile = 0;
     double discover_location = 0, craft_new_recipe = 0, acquire_useful_item = 0, complete_mission = 0;
@@ -66,6 +79,10 @@ struct reward_config {
             if( !std::isfinite( x ) || std::abs( x ) > 10000 ) {
                 throw std::invalid_argument( "invalid activity reward coefficient" );
             }
+        }
+        if( !std::isfinite( idle_limit ) || ( idle_limit != 0 && idle_limit > idle_penalty ) ||
+            !std::isfinite( useful_bonus ) || useful_bonus < 0 || useful_bonus > 10 ) {
+            throw std::invalid_argument( "invalid practice rewards" );
         }
         if( healing > -damage ) {
             throw std::invalid_argument( "healing reward exceeds damage cost" );
@@ -109,6 +126,7 @@ struct reward_snapshot {
     need_values needs = { 100, 100, 100, 100 };
     std::map<std::string, std::pair<int, int>> skills;
     std::optional<reward_tile> position;
+    bool asleep = false;
 };
 class reward_system
 {
@@ -152,6 +170,7 @@ class reward_system
             last_ = now;
             age_ = 0;
             idle_steps_ = 0;
+            next_bonus_.clear();
             previous_ = s.needs;
             peaks_ = s.skills;
             if( s.position ) {
@@ -165,6 +184,8 @@ class reward_system
             step_ = reward_result{};
             blocked_step_ = false;
             step_advanced_ = false;
+            slept_ = s.asleep;
+            initial_alertness_ = s.needs[3];
             local_discoveries_ = overmap_discoveries_ = location_discoveries_ = 0;
             if( now > last_ ) {
                 idle_steps_ = 0;
@@ -193,6 +214,7 @@ class reward_system
             if( !active_ || !std::isfinite( now ) || now < last_ ) {
                 return;
             }
+            slept_ = slept_ || s.asleep;
             const double dt = now - last_;
             step_advanced_ = step_advanced_ || dt > 0;
             if( config_.visit_new_tile != 0 && s.position && remember( visited_, *s.position ) ) {
@@ -288,6 +310,18 @@ class reward_system
                 event( "event", "activity.complete_mission", 1, config_.complete_mission, now );
             }
         }
+        // A confirmed useful action is visible to the trainer even with the bonus disabled.
+        void useful( const std::string &skill, double fraction, double now ) {
+            if( !active_ || !( fraction > 0 ) || !std::isfinite( fraction ) ) {
+                return;
+            }
+            const double amount = std::min( fraction, 1.0 );
+            const bool pay = next_bonus_.count( skill ) == 0 || now >= next_bonus_.at( skill );
+            event( "event", "gameplay.useful_" + skill, amount, pay ? config_.useful_bonus : 0, now );
+            if( pay ) {
+                next_bonus_[skill] = now + 3600;
+            }
+        }
         void gameplay( const std::string &id, double now ) {
             if( active_ ) {
                 event( "event", "gameplay." + id, 1, 0, now );
@@ -310,14 +344,17 @@ class reward_system
                 return {};
             }
             sample( now, s );
+            if( !died && step_advanced_ && slept_ && s.needs[3] - initial_alertness_ >= 5 ) {
+                useful( "sleep", ( s.needs[3] - initial_alertness_ ) / 20.0, now );
+            }
             if( step_advanced_ ) {
                 idle_steps_ = 0;
             } else if( !died && std::isfinite( now ) && now >= last_ ) {
-                if( idle_steps_ <= config_.idle_grace_steps && idle_steps_ != std::numeric_limits<std::uint64_t>::max() ) {
+                if( idle_steps_ != std::numeric_limits<std::uint64_t>::max() ) {
                     ++idle_steps_;
                 }
                 if( idle_steps_ > config_.idle_grace_steps && config_.idle_penalty != 0 ) {
-                    event( "event", "event.idle", 1, config_.idle_penalty, now );
+                    event( "event", "event.idle", 1, config_.idle_cost( idle_steps_ ), now );
                 }
             }
             if( died && !dead_ ) {
@@ -372,11 +409,13 @@ class reward_system
         std::string death_cause_, death_detail_;
         reward_config config_;
         reward_result step_;
+        std::map<std::string, double> next_bonus_;
         std::map<std::string, double> totals_, detail_totals_;
         std::map<std::string, std::pair<int, int>> peaks_;
         need_values previous_ = {};
         bool active_ = false, initialized_ = false, dead_ = false, blocked_step_ = false;
-        bool step_advanced_ = false;
+        bool step_advanced_ = false, slept_ = false;
+        double initial_alertness_ = 0;
         std::uint64_t idle_steps_ = 0;
         double last_ = 0, age_ = 0;
 };
