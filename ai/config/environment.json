@@ -11,7 +11,7 @@
   "auto_restart_episode": true,
   "restart_on_crash": true,
   "keep_worlds": true,
-  "seed_mode": "sequence",
+  "seed_mode": "random",
   "seed": 12345,
   "character_profile": "ai/config/character.json",
   "startup_timeout_sec": 300,

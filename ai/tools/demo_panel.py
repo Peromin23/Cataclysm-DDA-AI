@@ -189,8 +189,11 @@ class DemoPanel:
             self.rgb=s.get("manual_rgb")
             if self.fullscreen is not None or self.tabs.select()==str(self.tab):
                 self.draw_screen()
+            size = "" if self.rgb is None else f" | Экран {self.rgb.shape[1]}×{self.rgb.shape[0]}"
+            if s.get("rgb") is not None:
+                size += f" | Вход сети {s['rgb'].shape[1]}×{s['rgb'].shape[0]}"
             self.record_text.set(("Запись: " if d.get("recording") else "Не записывается: ")+
-                                 str(d.get("steps",0))+" действий"+(" | "+d["error"] if d.get("error") else ""))
+                                 str(d.get("steps",0))+" действий"+size+(" | "+d["error"] if d.get("error") else ""))
         elif self.manual_active:
             self.clear()
 

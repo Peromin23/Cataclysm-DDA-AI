@@ -38,6 +38,16 @@ inline int observation_width() noexcept
 {
     return observation_height() == 480 ? 640 : observation_height() * 16 / 9;
 }
+// Keep the full 45-row interface at both widescreen resolutions.
+// The 480p profile has a separate fixed 80x40 source grid.
+inline constexpr int wide_cell_width( int height ) noexcept
+{
+    return height == 720 ? 10 : 16;
+}
+inline constexpr int wide_cell_height( int height ) noexcept
+{
+    return height == 720 ? 16 : 24;
+}
 inline std::size_t observation_bytes() noexcept
 {
     return static_cast<std::size_t>( observation_width() ) * observation_height() * 3;

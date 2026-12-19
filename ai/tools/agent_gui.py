@@ -77,6 +77,7 @@ def main():
     port = tk.StringVar(value="15001")
     source = tk.StringVar(value="human")
     observation_resolution = tk.StringVar(value="1080p")
+    random_worlds = tk.BooleanVar(value=True)
     manual_resolution = tk.StringVar(value="1080p")
     hidden = tk.BooleanVar(value=True)
     keep = tk.BooleanVar(value=True)
@@ -160,12 +161,14 @@ def main():
     entry("Устройство", device, 1, 3, choices=("auto", "cpu", "cuda", "cuda:0"))
     entry("Seed агента", seed, 2, 3)
     entry("Графика ручной игры", manual_resolution, 3, 3, choices=("720p", "1080p", "1440p"))
-    ttk.Label(settings,text="Отдельное окно ручной игры (manual).",wraplength=310).grid(row=4,column=3,columnspan=3,sticky="w",padx=4)
+    world_toggle = ttk.Checkbutton(settings, text="Новый случайный сид каждого мира", variable=random_worlds)
+    world_toggle.grid(row=4,column=3,columnspan=3,sticky="w",padx=4)
+    settings_widgets.append((world_toggle, "normal"))
     for col, text, var in [(0, "Скрытые окна игры", hidden), (3, "Сохранять игровые миры", keep)]:
         w = ttk.Checkbutton(settings, text=text, variable=var)
         w.grid(row=6, column=col, columnspan=3, sticky="w", padx=4)
         settings_widgets.append((w, "normal"))
-    ttk.Label(settings, text="model — инференс; training — PPO; manual — ручная игра (окно игры видимо, источник кадров задаёт формат записи); random — случайные действия.",wraplength=650).grid(row=7, column=0, columnspan=6, sticky="w",pady=6)
+    ttk.Label(settings, text="Случайные миры применяются в training и manual. Без галочки сид повторяется для каждого экземпляра. Для оценки поколений используется тестовый сид.",wraplength=650).grid(row=7, column=0, columnspan=6, sticky="w",pady=6)
     budget_text=tk.StringVar(value='Прогноз RAM будет рассчитан по конфигурации')
     ttk.Label(launch_form,textvariable=budget_text,wraplength=820,justify='left').pack(fill='x',padx=8,pady=8)
     profile_bar=ttk.Frame(launch_form)
@@ -524,8 +527,10 @@ def main():
     log = tk.Text(left, height=7, wrap="word", state="disabled")
     log.pack(fill="both", expand=True)
     ttk.Label(right, textvariable=preview_caption, wraplength=480).pack(fill="x")
-    preview = ttk.Label(right, anchor="center")
-    preview.pack(fill="both", expand=True)
+    preview_host = ttk.Frame(right, width=320, height=180)
+    preview_host.pack(fill="both", expand=True)
+    preview = ttk.Label(preview_host, anchor="center", padding=0)
+    preview.place(relwidth=1, relheight=1)
     bar = ttk.Frame(right)
     bar.pack(fill="x")
     ttk.Checkbutton(bar, text="Показывать кадры", variable=preview_enabled).pack(side="left")
@@ -584,6 +589,12 @@ def main():
             cfg = read_json(config.get())
             cfg.update(executable=exe.get(), instance_count=int(count.get()), base_port=int(port.get()),
                        frame_source=source.get(), observation_height=480 if source.get()=="ascii" else int(observation_resolution.get()[:-1]), offscreen=hidden.get(), keep_worlds=keep.get())
+            if policy.get() in ("training", "manual"):
+                if random_worlds.get():
+                    cfg["seed_mode"] = "random"
+                elif cfg.get("seed_mode") == "random":
+                    cfg["seed_mode"] = "sequence"
+                    cfg.setdefault("seed", 12345)
             cfg["practice"] = practice_settings() if policy.get() == "training" else {}
             cfg["manual_preview_height"] = 0
             if policy.get()=="manual":
@@ -933,7 +944,7 @@ def main():
                             f"эпизод {r['episode_id']}, шаг {r['step_id']} | {r['capture_profile']}"+actual_size
                             + (" | последнее доступное наблюдение" if r["fault"] else ""))
         if tabs.select()==str(instances) and preview_enabled.get() and s['rgb'] is not None:
-            w,h=max(1,right.winfo_width()-12),max(1,preview.winfo_height())
+            w,h=max(1,preview.winfo_width()-4),max(1,preview.winfo_height()-4)
             key=(w,h,s['selected'],s['history'],r['generation_id'],r['episode_id'],r['step_id'])
             if photo is None or preview_key!=key:
                 im=Image.fromarray(s['rgb'])
@@ -1022,7 +1033,7 @@ def main():
     # Only UI choices are persisted; the launcher's managed EXE/config remain
     # authoritative after an application update.
     settings_path=Path(os.environ.get("CDDA_AI_DATA_DIR",str(ROOT)))/"studio-settings.json"
-    setting_vars=dict(count=count,port=port,source=source,observation_resolution=observation_resolution,manual_resolution=manual_resolution,hidden=hidden,keep=keep,policy=policy,device=device,
+    setting_vars=dict(random_worlds=random_worlds,count=count,port=port,source=source,observation_resolution=observation_resolution,manual_resolution=manual_resolution,hidden=hidden,keep=keep,policy=policy,device=device,
                       weights=weights,seed=seed,preview=preview_enabled,resume=resume_path,checkpoint_dir=checkpoint_dir,
                        auto_resume_path=auto_resume_path,auto_resume_rewards=auto_resume_rewards,
                       checkpoint_interval=checkpoint_interval,checkpoint_keep=checkpoint_keep,

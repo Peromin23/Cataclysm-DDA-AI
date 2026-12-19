@@ -143,6 +143,11 @@ captured_frame frame_capture::read_game_target( SDL_Renderer &renderer, int widt
     if( !read ) {
         fail( "read game render target" );
     }
+    // SDL can intersect the requested rectangle with the current viewport.
+    // Never convert a partial surface as a full-size RGB buffer.
+    if( read->w != width || read->h != height ) {
+        throw std::runtime_error( "Incomplete AI render target readback" );
+    }
     if( highlight ) {
         // A highlight is optional. Its failure must not invalidate agent pixels.
         try {

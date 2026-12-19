@@ -750,9 +750,9 @@ static void WinCreate()
 #if defined(CDDA_AI_BRIDGE)
     if( cdda_ai::fixed_ui_layout_enabled() ) {
         TERMINAL_WIDTH = cdda_ai::high_resolution_observation() ?
-                         cdda_ai::observation_width() / 16 : cdda_ai::ascii_scene::cols;
+                         cdda_ai::observation_width() / cdda_ai::wide_cell_width( cdda_ai::observation_height() ) : cdda_ai::ascii_scene::cols;
         TERMINAL_HEIGHT = cdda_ai::high_resolution_observation() ?
-                          cdda_ai::observation_height() / 24 : cdda_ai::ascii_scene::rows;
+                          cdda_ai::observation_height() / cdda_ai::wide_cell_height( cdda_ai::observation_height() ) : cdda_ai::ascii_scene::rows;
     }
 #endif
 #endif
@@ -6998,9 +6998,9 @@ static void init_term_size_and_scaling_factor()
 #if defined(CDDA_AI_BRIDGE)
     if( cdda_ai::fixed_ui_layout_enabled() ) {
         TERMINAL_WIDTH = cdda_ai::high_resolution_observation() ?
-                         cdda_ai::observation_width() / 16 : cdda_ai::ascii_scene::cols;
+                         cdda_ai::observation_width() / cdda_ai::wide_cell_width( cdda_ai::observation_height() ) : cdda_ai::ascii_scene::cols;
         TERMINAL_HEIGHT = cdda_ai::high_resolution_observation() ?
-                          cdda_ai::observation_height() / 24 : cdda_ai::ascii_scene::rows;
+                          cdda_ai::observation_height() / cdda_ai::wide_cell_height( cdda_ai::observation_height() ) : cdda_ai::ascii_scene::rows;
         return;
     }
 #endif
@@ -7153,8 +7153,8 @@ void catacurses::init_interface()
         fl.fontwidth = manual_height == 1440 ? 24 : manual_height == 1080 ? 18 : cdda_ai::fixed_source_cell_width;
         fl.fontheight = manual_height == 1440 ? 36 : manual_height == 1080 ? 27 : cdda_ai::fixed_source_cell_height;
         if( cdda_ai::high_resolution_observation() ) {
-            fl.fontwidth = 16;
-            fl.fontheight = 24;
+            fl.fontwidth = cdda_ai::wide_cell_width( cdda_ai::observation_height() );
+            fl.fontheight = cdda_ai::wide_cell_height( cdda_ai::observation_height() );
         }
         // Bundled monospace font with Unicode fallback, vertical headroom,
         // and antialiasing. Oversized glyphs are fitted, not clipped.
