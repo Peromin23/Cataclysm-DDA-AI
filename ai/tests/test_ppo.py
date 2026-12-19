@@ -209,6 +209,23 @@ class OptimizerTests(unittest.TestCase):
         self.assertGreater(metrics["bank_grad_norm"],0.)
         self.assertFalse(trainer.buffer.rows)
 
+    def test_stop_before_optimizer_can_still_save_completed_updates(self):
+        import torch
+        from threading import Event
+        from environment.autonomy import StopRequested
+        adapter=SimpleNamespace(torch=torch,model=torch.nn.Linear(2,1),device=torch.device("cpu"),
+                                precision="fp32",clear_cache=lambda:None)
+        trainer=PPOTrainer(adapter,PPOConfig(horizon=1),1)
+        trainer.updates=3
+        trainer.buffer.rows.append(object())
+        cancel=Event()
+        cancel.set()
+        with self.assertRaises(StopRequested):
+            trainer.update(cancel=cancel)
+        self.assertFalse(trainer.failed)
+        self.assertEqual(trainer.updates,3)
+        self.assertFalse(trainer.buffer.rows)
+
     def test_cancel_partial_update_never_checkpointable(self):
         import torch
         from threading import Event

@@ -117,6 +117,10 @@ def check_port(port):
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         if os.name == "nt":
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        else:
+            # Match the ZeroMQ listener when an exited child's connections
+            # are still in TIME_WAIT. An active listener still blocks bind.
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind(("127.0.0.1", port))
 
 
@@ -649,7 +653,8 @@ class InstanceManager:
                 if s.attempts >= self.config["max_restart_attempts"]:
                     raise self._lost(s)
                 if not self._restart(s):
-                    raise self._lost(s)
+                    raise InstanceLost(s.index, s.crash_generation or s.generation_id,
+                                       s.failure, s.crash_exit_code, s.crash_directory or s.directory)
             # If startup fails while process remains alive, do not pretend it
             # is ready; the operator may explicitly force a new process.
             try:

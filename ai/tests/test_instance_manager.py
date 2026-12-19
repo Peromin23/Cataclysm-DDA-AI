@@ -231,6 +231,46 @@ class ManagerTests(unittest.TestCase):
             self.assertEqual(len(session.records), 2)
             self.assertEqual(session.checkpoints.metadata["slots"], 2)
 
+    def test_practice_resize_requires_ack_before_committing_new_slots(self):
+        from environment.agent_session import AgentSession
+        from environment.practice import Curriculum, Practice
+
+        class InitialEnv(FakeEnv):
+            def reset(self):
+                obs, info = super().reset()
+                info.update(instance_id=str(self.index), capture_profile_id="fake",
+                            step_id=0, input_source="initial")
+                return obs, info
+
+        rewards = self.root / "rewards.json"
+        rewards.write_text("{}", encoding="utf-8")
+        def factory(config):
+            return InstanceManager(dict(self.config, reward_config=str(rewards)), root=self.root,
+                                   popen=self.popen, port_check=lambda port: None, env_factory=InitialEnv)
+        session = AgentSession(manager_factory=factory)
+        session.start({}, policy="random")
+        self.addCleanup(session.close)
+        manager = session.manager
+        peers = list(manager.slots)
+        session.curriculum = manager.curriculum = Curriculum(Practice(enabled=True, normal_slots=2))
+        self.assertIn("не подтвердила", session.request_settings(count=3))
+        self.assertEqual(manager.slots, peers)
+        self.assertEqual(len(session.infos), 2)
+        self.assertEqual(len(session.records), 2)
+        self.assertTrue(session.ready)
+        self.assertTrue(self.processes[-1].terminated)
+
+        def acknowledge(args, **kwargs):
+            directory = Path(args[args.index("--userdir")+1])
+            (directory/"practice-ready.json").write_text(json.dumps(
+                dict(skill="drink", level=0, placed=0)), encoding="utf-8")
+            return self.popen(args, **kwargs)
+        manager._popen = acknowledge
+        session.request_settings(count=3)
+        self.assertTrue(session.ready)
+        self.assertEqual(session.records[2]["practice"]["skill"], "drink")
+        self.assertEqual(manager.slots[:2], peers)
+
     def test_autoscale_hysteresis_and_bounds(self):
         from environment.autonomy import AutonomyConfig, scale_target
         mib = 1048576
@@ -445,6 +485,21 @@ class ManagerTests(unittest.TestCase):
             sock.listen()
             with self.assertRaises(OSError):
                 check_port(sock.getsockname()[1])
+
+    @unittest.skipIf(sys.platform == "win32", "Windows uses exclusive address binding")
+    def test_port_reusable_after_server_closes_first(self):
+        with socket.socket() as listener:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            addr = listener.getsockname()
+            with self.assertRaises(OSError):
+                check_port(addr[1])
+            with socket.create_connection(addr, timeout=2) as client:
+                connection, _ = listener.accept()
+                connection.close()
+                self.assertEqual(client.recv(1), b"")
+        check_port(addr[1])
 
     def test_real_owned_subprocesses_are_stopped(self):
         # A harmless sleeping Python child substitutes for the game executable.

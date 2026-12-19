@@ -9,6 +9,7 @@ import secrets
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 
 import zmq
@@ -20,6 +21,39 @@ from environment.protocol import BridgeClient
 def check(condition, message):
     if not condition:
         raise AssertionError(message)
+
+
+def check_crash_recovery(harness):
+    from environment.agent_session import AgentSession
+    from environment.instance_manager import InstanceManager
+
+    def launch(args, **kwargs):
+        return subprocess.Popen([str(harness), args[args.index("--ai-port") + 1]], **kwargs)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        session = AgentSession(manager_factory=lambda config: InstanceManager(config, popen=launch))
+        try:
+            session.start(dict(executable=str(harness), instance_count=1, base_port=port,
+                               instances_directory=tmp, startup_timeout_sec=10,
+                               step_timeout_sec=10), policy="random")
+            session.step()
+            generation = session.infos[0]["generation_id"]
+            child = session.manager.slots[0].process
+            child.kill()
+            child.wait(timeout=5)
+            row = session.step()[0]
+            check(row[2] and row[-1]["reason"] == "crash", "crash terminal")
+            check(session.ready and session.infos[0]["step_id"] == 0, "fresh initial frame")
+            check(session.infos[0]["generation_id"] != generation, "new generation on same port")
+            session.step()
+            check(session.records[0]["crashes"] == 1 and session.total_steps == 3,
+                  "one crash and one new action after restart")
+        finally:
+            session.close()
+    print("bridge crash recovery passed")
 
 
 def main():
@@ -91,6 +125,8 @@ def main():
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
+
+    check_crash_recovery(harness)
 
 
 if __name__ == "__main__":

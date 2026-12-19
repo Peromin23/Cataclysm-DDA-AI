@@ -36,6 +36,21 @@ class AutonomyTests(unittest.TestCase):
             with self.assertRaises(StopRequested):
                 a.guard(s,force=True)
 
+    def test_checkpoint_retry_keeps_live_rollout(self):
+        from environment.agent_session import AgentSession
+        session=AgentSession()
+        session.autonomy=Autonomy(AutonomyConfig(min_disk_mib=0,min_ram_mib=0),0,0)
+        session.trainer=SimpleNamespace(updates=4,failed=False)
+        session.checkpoints=SimpleNamespace(directory=Path(__file__).parent)
+        session.checkpoint_error="storage temporarily unavailable"
+        with patch.object(session,"rollback") as rollback, patch.object(session,"step") as step, \
+                patch.object(session.checkpoints,"save",create=True,return_value="saved.pt") as save:
+            self.assertEqual(session.supervised_step(),{})
+            self.assertFalse(session.checkpoint_error)
+            save.assert_called_once()
+            rollback.assert_not_called()
+            step.assert_not_called()
+
     def test_supervised_recovery_does_not_repeat_unknown_action(self):
         from environment.agent_session import AgentSession
         session=AgentSession()

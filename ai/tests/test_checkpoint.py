@@ -65,6 +65,30 @@ class CheckpointTests(unittest.TestCase):
             self.assertEqual(trainer.buffer.rows,["in progress"])
             self.assertFalse(trainer.failed)
 
+    def test_changed_demos_reject_rollback_before_discard(self):
+        import torch
+        from unittest.mock import patch
+        from environment.agent_session import AgentSession
+        adapter=SimpleNamespace(torch=torch,model=torch.nn.Linear(2,1),device=torch.device("cpu"),
+                                precision="fp32",clear_cache=lambda:None)
+        session=AgentSession()
+        session.model=adapter
+        session.expert_paths=["demo"]
+        session.records=[{}]
+        trainer=session.trainer=PPOTrainer(adapter,PPOConfig(),1)
+        trainer.buffer.rows.append("in progress")
+        with tempfile.TemporaryDirectory() as tmp:
+            session.checkpoints=CheckpointManager(tmp,dict(capture_profiles=["fake"],
+                expert_dataset=[dict(path="demo",sha256="a"*64)]))
+            path=session.checkpoints.save(trainer,np.random.default_rng(),{})
+            def changed(candidate, paths, profiles):
+                candidate.expert_items=[("demo",{})]
+                return [dict(path="demo",sha256="b"*64)]
+            with patch.object(PPOTrainer,"configure_expert",changed), self.assertRaisesRegex(ValueError,"изменена"):
+                session.rollback(path)
+            self.assertIs(session.trainer,trainer)
+            self.assertEqual(trainer.buffer.rows,["in progress"])
+
     def test_roundtrip_and_rotation(self):
         import torch
         def trainer():

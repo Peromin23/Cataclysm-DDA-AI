@@ -317,6 +317,20 @@ class SessionTests(unittest.TestCase):
         self.assertEqual([x["step_id"] for x in self.s.infos],[1,2])
         self.assertEqual(self.s.total_steps,3)
 
+    def test_restart_failure_keeps_confirmed_transitions(self):
+        from unittest.mock import Mock, patch
+        self.s.manager.fail = 0
+        self.s.manager.crash = True
+        trainer = self.s.trainer = Mock(failed=False, success=None)
+        self.addCleanup(setattr, self.s, "trainer", None)
+        with patch.object(self.s.manager, "recover_at", side_effect=OSError("busy port")):
+            with self.assertRaises(VectorError):
+                self.s.step()
+        self.assertEqual(self.s.records[0]["crashes"], 1)
+        self.assertEqual(trainer.record.call_count, 2)
+        trainer.discard.assert_not_called()
+        self.assertEqual(self.s.faults, {0: "busy port"})
+
     def test_crash_penalty_and_automatic_recovery(self):
         self.s.manager.fail = 0
         self.s.manager.crash = True

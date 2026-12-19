@@ -470,17 +470,23 @@ class AgentSession:
         if not target:
             raise RuntimeError("No valid checkpoint")
         prepared = self.checkpoints.prepare_restore(target, self.trainer, portable=True)
+        # Rebuild Adam and the AMP scaler, but only retire the live trainer
+        # once the external recordings have also passed validation.
+        candidate = PPOTrainer(self.model, self.trainer.config, len(self.records))
+        metadata = self.checkpoints.metadata
+        expert = candidate.configure_expert(self.expert_paths, metadata["capture_profiles"])
+        if expert or metadata.get("expert_dataset"):
+            from .behavior_cloning import match_recordings
+            candidate.expert_items, _ = match_recordings(candidate.expert_items, expert,
+                                                          metadata.get("expert_dataset", []))
         self._close_evaluation()
         self.trainer.discard()
-        # Rebuild Adam and AMP scaler: a failed unscale/step may leave an
-        # internal scaler stage that loading its public state_dict cannot reset.
         success = getattr(self.trainer, "success", None)
-        self.trainer = PPOTrainer(self.model, self.trainer.config, len(self.records))
+        self.trainer = candidate
         if success is not None:
             for i in range(len(self.records)):
                 success.reset(i)
             self.trainer.success = success
-        self.trainer.configure_expert(self.expert_paths,self.checkpoints.metadata["capture_profiles"])
         if self.model.device.type == "cuda":
             self.model.torch.cuda.empty_cache()
         try:
@@ -686,11 +692,16 @@ class AgentSession:
                 else:
                     budget = check_memory(budget, reserve)
             profiles = set(self.model_card_metadata.get("capture_profiles", []))
+            confirmed = {}
             def validate(i, obs, info):
                 if (obs.shape != self.observation_shape or obs.dtype != np.uint8 or info["step_id"] != 0
                         or info["input_source"] != "initial" or not initial_history(obs)
                         or info["capture_profile_id"] not in profiles):
                     raise ValueError("Invalid new initial observation or capture profile")
+                # An older game may not acknowledge practice requests. Validate
+                # while resize can still remove all new children atomically.
+                if self.curriculum and self.curriculum.assignment(i):
+                    confirmed[i] = self.curriculum.confirm(i, self.manager.slots[i].directory)
             if count != old:
                 self._notify("worlds")
                 rows = self.manager.resize(count, validate)
@@ -713,7 +724,7 @@ class AgentSession:
                                                  total_reward=0.0, max_episode_seconds=0.0))
                         self.observations.append(None)
                         self.infos.append(None)
-                        self._initial(i, *rows[i])
+                        self._initial(i, *rows[i], confirmed_task=confirmed.get(i))
             if self.trainer is not None:
                 self.trainer.slots = count
                 if (cfg.microbatch, cfg.sequence_length, cfg.minibatch) != (
@@ -812,6 +823,7 @@ class AgentSession:
         try:
             if self.checkpoint_error:
                 self.save_checkpoint()
+                return {}
             elif self.trainer.failed:
                 raise RuntimeError("Previous PPO update failed")
             elif self.faults:
@@ -890,7 +902,7 @@ class AgentSession:
         if str(info.get("capture_profile_id", "")).startswith("human-"):
             self.manual_rgb = obs[-1].transpose(1,2,0).copy()
 
-    def _initial(self, i, obs, info):
+    def _initial(self, i, obs, info, *, confirmed_task=None):
         # Initial capture is not an accepted action and does not enter the clip.
         highlight = info.pop("_highlight", None)
         self._finish_demo("new_episode")
@@ -906,7 +918,7 @@ class AgentSession:
             self.trainer.success.reset(i)
         task = None
         if self.curriculum and self.curriculum.assignment(i):
-            task = self.curriculum.confirm(i, self.manager.slots[i].directory)
+            task = confirmed_task or self.curriculum.confirm(i, self.manager.slots[i].directory)
             self._event(f"#{i+1} {LABELS[task['skill']]} · уровень {task['level']+1} · старт {task['placed']+1}")
         self.records[i]["practice"] = task
         self._manual_preview(obs, info, highlight)
@@ -1268,13 +1280,17 @@ class AgentSession:
                     self._finish_demo("crash")
                     row = self._crash_transition(i, exc, actions[i], values[i], probs[i])
                     self.last_transitions[i] = row
+                except Exception as record_error:
+                    failures[i] = record_error
+                    invalid_transition=True
+                    continue
+                try:
                     self._notify("game_reset",slots=[i+1])
                     self.recover(i, automatic=True)
                     del failures[i]
                 except Exception as recovery_error:
+                    # The terminal and all peer transitions are already complete.
                     failures[i] = recovery_error
-                    # Synthetic transition may have failed part-way through recording.
-                    invalid_transition=True
         if terminal_slots:
             self._notify('rollout')
         if max(self.game_ms,self.processing_ms,self.reset_ms)>=1000 or failures:

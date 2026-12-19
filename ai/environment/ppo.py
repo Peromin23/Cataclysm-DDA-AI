@@ -425,9 +425,12 @@ class PPOTrainer:
         gru = getattr(getattr(self.model, "temporal", None), "gru", None)
         if self.recurrent and isinstance(gru, torch.nn.GRU) and gru.dropout == 0:
             gru.train()
+        optimizer_started = False
         def check_cancel():
             if cancel is not None and cancel.is_set():
-                raise StopRequested("PPO прерван; частичное обновление отброшено, последний checkpoint сохранён")
+                if optimizer_started:
+                    raise StopRequested("PPO прерван во время обновления. Доступен предыдущий checkpoint.")
+                raise StopRequested("PPO остановлен до изменения весов.")
         def notify(**data):
             if progress is not None:
                 progress(dict(phase="ppo", update=self.updates+1, epochs=cfg.epochs,
@@ -511,6 +514,7 @@ class PPOTrainer:
                     norm=torch.nn.utils.clip_grad_norm_(self.model.parameters(),cfg.max_grad_norm,error_if_nonfinite=not amp)
                     valid=torch.isfinite(norm)
                     grad_stats+=torch.stack((torch.where(valid,norm,torch.zeros_like(norm)),valid.to(norm.dtype))).detach().to(torch.float64)
+                    optimizer_started = True
                     self.scaler.step(self.optimizer)
                     self.scaler.update()
                     if amp and self.scaler.get_scale()<old_scale:
@@ -541,9 +545,10 @@ class PPOTrainer:
                 self.metrics["bc_loss"]=float((expert_sum/(optimizer_steps+skipped_steps)).item())
             if bank_grad_sum is not None:
                 self.metrics["bank_grad_norm"]=float((bank_grad_sum/(optimizer_steps+skipped_steps)).item())
-        except BaseException:
-            # Partial optimizer updates cannot be safely retried using this rollout.
-            self.failed = True
+        except BaseException as exc:
+            # A stop before the first optimizer step leaves the last completed
+            # update checkpointable even when the save interval is > 1.
+            self.failed = optimizer_started or not isinstance(exc, StopRequested)
             self.expert_stream=None
             raise
         finally:
