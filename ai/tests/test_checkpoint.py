@@ -25,6 +25,46 @@ class RewardCompatibilityTests(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec("torch"),"optional torch")
 class CheckpointTests(unittest.TestCase):
+    def test_rotation_keeps_manual_files_and_latest_on_timestamp_ties(self):
+        import torch
+        from unittest.mock import patch
+        adapter=SimpleNamespace(torch=torch,model=torch.nn.Linear(2,1),device=torch.device("cpu"),
+                                precision="fp32",clear_cache=lambda:None)
+        trainer=PPOTrainer(adapter,PPOConfig(),1)
+        with tempfile.TemporaryDirectory() as tmp:
+            manual=Path(tmp)/"update-manual.pt"
+            manual.write_bytes(b"keep")
+            cm=CheckpointManager(tmp,{},keep=1)
+            rng=np.random.default_rng()
+            with patch("environment.checkpoint.uuid.uuid4",side_effect=[
+                    SimpleNamespace(hex="ffffffff"),SimpleNamespace(hex="00000000")]):
+                first=cm.save(trainer,rng,{})
+                import os
+                os.utime(first,(2000000000,2000000000))
+                last=cm.save(trainer,rng,{})
+            self.assertEqual(manual.read_bytes(),b"keep")
+            self.assertFalse(Path(first).exists())
+            self.assertTrue(Path(last).exists())
+
+    def test_bad_rollback_preserves_live_rollout(self):
+        import torch
+        from environment.agent_session import AgentSession
+        adapter=SimpleNamespace(torch=torch,model=torch.nn.Linear(2,1),device=torch.device("cpu"),
+                                precision="fp32",clear_cache=lambda:None)
+        session=AgentSession()
+        session.model=adapter
+        trainer=session.trainer=PPOTrainer(adapter,PPOConfig(),1)
+        trainer.buffer.rows.append("in progress")
+        with tempfile.TemporaryDirectory() as tmp:
+            session.checkpoints=CheckpointManager(tmp,{"manifest":"current"})
+            old=CheckpointManager(tmp,{"manifest":"other"})
+            path=old.save(trainer,np.random.default_rng(),{})
+            with self.assertRaisesRegex(ValueError,"metadata mismatch"):
+                session.rollback(path)
+            self.assertIs(session.trainer,trainer)
+            self.assertEqual(trainer.buffer.rows,["in progress"])
+            self.assertFalse(trainer.failed)
+
     def test_roundtrip_and_rotation(self):
         import torch
         def trainer():

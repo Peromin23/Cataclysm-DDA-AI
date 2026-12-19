@@ -19,6 +19,8 @@ struct captured_frame {
     // Identifies the scene as well as the fixed transport format.
     // Test/diagnostic scenes must use a separate ID.
     std::string profile_id;
+    int width = capture_profile::width;
+    int height = capture_profile::height;
 };
 
 // Low-level offscreen backend. Owns an SDL surface and a separate software

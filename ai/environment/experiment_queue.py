@@ -133,7 +133,7 @@ class ExperimentQueue:
                 auto.update(max_steps=0,max_updates=0,max_hours=0)
                 opts.update(policy="training",checkpoint_directory=str(directory/"checkpoints"),
                             autonomy_options=auto,evaluation_options=dict(interval=0))
-                s.start(cfg,**opts)
+                s.start(cfg, stop_event=cancel, **opts)
                 target_steps=job["updates"]*len(s.records)*s.trainer.config.horizon
                 job["target_steps"]=target_steps
                 idle=0
@@ -161,10 +161,10 @@ class ExperimentQueue:
                 if cancel.is_set():
                     raise InterruptedError("Cancelled")
                 ec=EvaluationConfig(interval=0,slots=1,steps=job["eval_steps"],seed=job["eval_seed"])
-                ecfg=dict(cfg,instances_directory=str(directory/"evaluation"),instance_count=1,
+                ecfg=dict(cfg,practice={},instances_directory=str(directory/"evaluation"),instance_count=1,
                           seed_mode="fixed",seed=ec.seed,keep_worlds=False)
                 e=session_factory()
-                e.start(ecfg,policy="model",device=opts.get("device","auto"),seed=ec.seed,
+                e.start(ecfg,stop_event=cancel,policy="model",device=opts.get("device","auto"),seed=ec.seed,
                         inference_options=opts.get("inference_options"),deterministic_actions=True)
                 e.model.model.load_state_dict(state,strict=True)
                 e.model.clear_cache()
@@ -174,10 +174,10 @@ class ExperimentQueue:
                     e.step()
                     if progress:
                         progress(dict(id=job["id"],name=job["name"],phase="evaluation",updates=i+1,target=ec.steps,steps=e.total_steps))
-                job["evaluation"]=summarize(e,job["updates"],ec)
+                job["evaluation"]=summarize(e,job["actual_updates"],ec)
                 job["status"]="completed" if job["actual_updates"]==job["updates"] else "budget_exhausted"
             except (InterruptedError,StopRequested) as exc:
-                job["status"]="cancelled" if isinstance(exc,InterruptedError) else "failed"
+                job["status"]="cancelled" if cancel.is_set() or isinstance(exc,InterruptedError) else "failed"
                 job["error"]=str(exc)
                 if s is not None and getattr(s,"manager",None) is not None:
                     try:

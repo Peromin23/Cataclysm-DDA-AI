@@ -68,6 +68,7 @@ class LibraryTests(unittest.TestCase):
             def detach(self):return self
             def cpu(self):return self
             def clone(self):return self
+        launches=[]
         class Fake:
             def __init__(self):
                 self.total_steps=0;self.game_seconds=0.
@@ -75,7 +76,7 @@ class LibraryTests(unittest.TestCase):
                 net=SimpleNamespace(state_dict=lambda:{"x":Tensor()},load_state_dict=lambda *a,**k:None)
                 self.model=SimpleNamespace(model=net,clear_cache=lambda:None)
                 self.trainer=SimpleNamespace(updates=0,trained_steps=0,config=SimpleNamespace(horizon=2))
-            def start(self,cfg,**opts):pass
+            def start(self,cfg,**opts):launches.append((cfg,opts))
             def supervised_step(self):
                 self.total_steps+=2;self.trainer.trained_steps+=2;self.trainer.updates+=1
             def export_weights(self,path):return str(path)
@@ -86,12 +87,14 @@ class LibraryTests(unittest.TestCase):
                 self.records[0].update(episode_steps=self.total_steps,max_episode_seconds=self.game_seconds)
         with tempfile.TemporaryDirectory() as tmp:
             q=ExperimentQueue(tmp)
-            q.add("A",dict(config={"instance_count":1},training_options={"horizon":2}),2,3,7)
+            q.add("A",dict(config={"instance_count":1,"practice":{"enabled":True}},training_options={"horizon":2}),2,3,7)
             result=q.run(Event(),session_factory=Fake)
             self.assertEqual(result[0]["status"],"completed")
             self.assertEqual(result[0]["steps"],4)
             self.assertEqual(result[0]["evaluation"]["mean_observed_survival_seconds"],30)
             self.assertEqual(result[0]["evaluation"]["seed"],7)
+            self.assertEqual(launches[1][0]["practice"],{})
+            self.assertIs(launches[0][1]["stop_event"],launches[1][1]["stop_event"])
 
     def test_queue_persistence(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -111,6 +111,31 @@ class SessionTests(unittest.TestCase):
             self.assertEqual(row["peak_reward"]["reward"], .25)
             self.assertEqual(len(row["recent_rewards"]), 1)
 
+    def test_session_close_drains_replay_once_even_when_writer_failed(self):
+        from unittest.mock import Mock
+        writer=self.s.recorder=Mock()
+        writer.close.side_effect=OSError("disk full")
+        manager=self.s.manager
+        self.s.stop_recording()
+        writer.close.assert_not_called()
+        self.s.close()
+        self.s.close()
+        writer.close.assert_called_once()
+        self.assertTrue(manager.closed)
+        self.assertTrue(any("disk full" in s for s in self.s.events))
+
+    def test_failed_optimizer_stop_preserves_last_good_path(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            prior=Path(tmp)/"prior.pt"
+            prior.write_bytes(b"previous")
+            self.s.trainer=SimpleNamespace(failed=True)
+            self.s.checkpoints=SimpleNamespace(metadata={},last_path=str(prior))
+            result=self.s.stop()
+            self.assertTrue(result["previous_checkpoint"])
+            self.assertEqual(result["checkpoint"],str(prior))
+            self.assertEqual(prior.read_bytes(),b"previous")
+
     def test_stop_returns_only_saved_checkpoint(self):
         from types import SimpleNamespace
         from unittest.mock import patch

@@ -23,6 +23,29 @@ int main( int argc, char **argv )
         ~quit() { SDL_Quit(); }
     } cleanup;
 
+    if( high_resolution_observation() ) {
+        const int w = observation_width();
+        const int h = observation_height();
+        check( argc == 2 && h / wide_cell_height( h ) == 45, "wide layout height" );
+        check( w % wide_cell_width( h ) == 0, "wide layout width" );
+        std::unique_ptr<SDL_Surface, decltype( &SDL_DestroySurface )> surface(
+            SDL_CreateSurface( w, h, SDL_PIXELFORMAT_RGBA32 ), &SDL_DestroySurface );
+        check( bool( surface ), "wide surface" );
+        std::unique_ptr<SDL_Renderer, decltype( &SDL_DestroyRenderer )> renderer(
+            SDL_CreateSoftwareRenderer( surface.get() ), &SDL_DestroyRenderer );
+        check( renderer && SDL_SetRenderDrawColor( renderer.get(), 1, 2, 3, 255 ) &&
+               SDL_RenderClear( renderer.get() ) &&
+               SDL_SetRenderDrawColor( renderer.get(), 4, 5, 6, 255 ) &&
+               SDL_RenderPoint( renderer.get(), w - 1, h - 1 ), "wide draw" );
+        const auto frame = frame_capture::read_game_target( *renderer, w, h );
+        check( frame.width == w && frame.height == h && frame.rgb.size() == observation_bytes() &&
+               frame.rgb.front() == 1 && frame.rgb.back() == 6, "wide edges" );
+        frame_capture::save_bmp( frame, std::filesystem::path( argv[1] ) );
+        std::unique_ptr<SDL_Surface, decltype( &SDL_DestroySurface )> bmp(
+            SDL_LoadBMP( argv[1] ), &SDL_DestroySurface );
+        check( bmp && bmp->w == w && bmp->h == h, "wide BMP dimensions" );
+        return 0;
+    }
     frame_capture first;
     frame_capture second;
     const auto draw = []( SDL_Renderer &renderer ) {

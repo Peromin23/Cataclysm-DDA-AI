@@ -17,13 +17,13 @@ from environment.agent_session import AgentSession
 from environment.safe_io import DataRootLease, read_json, atomic_json
 from studio_runtime import Controller, Latest, ReadTasks, start_with_snapshot
 from studio_widgets import GroupedNotebook, scroll_form, update_rows
-from studio_settings import load_settings, save_settings, forecast
+from studio_settings import load_settings, save_settings, forecast, apply_world_mode
 from studio_viewer import FrameViewer
 from studio_perf import PerformancePanel
 from environment.ppo import PPOConfig
 from environment.practice import Practice
 from environment.autonomy import AutonomyConfig, StopRequested
-from environment.replay import load_replay, replay_catalog
+from environment.replay import load_replay, session_replays
 from environment.evaluation import EvaluationConfig
 from dataclasses import asdict
 from environment.instance_manager import ROOT,load_config
@@ -46,7 +46,7 @@ def main():
         root.destroy()
         return
     root.title("CDDA AI Studio | Управление агентом")
-    root.geometry("1320x880")
+    root.geometry(f"{min(1320,root.winfo_screenwidth()-24)}x{min(880,root.winfo_screenheight()-90)}")
     root.minsize(1000, 680)
     session = AgentSession()
     controller=Controller()
@@ -109,6 +109,7 @@ def main():
         port.set(str(data.get("base_port", 15001)))
         source.set(data.get("frame_source", "ascii"))
         observation_resolution.set(str(data.get("observation_height",480))+"p")
+        random_worlds.set(data.get("seed_mode","random") == "random")
         hidden.set(data.get("offscreen", True))
         keep.set(data.get("keep_worlds", True))
 
@@ -152,7 +153,8 @@ def main():
 
     entry("Конфигурация", config, 0, 0, 45, browse_types=[("JSON", "*.json")], callback=read_config)
     entry("EXE игры", exe, 1, 0, 45, browse_types=[("Исполняемый файл", "*.exe"), ("Все файлы", "*")])
-    entry("Веса / checkpoint", weights, 2, 0, 45, browse_types=[("PyTorch", "*.pt *.pth"), ("Все файлы", "*")])
+    entry("Веса / checkpoint", weights, 2, 0, 45, browse_types=[("PyTorch", "*.pt *.pth"), ("Все файлы", "*")],
+          callback=lambda _:clear_resume())
     entry("Экземпляров", count, 3, 0)
     entry("Первый порт", port, 4, 0)
     entry("Источник кадров", source, 5, 0, choices=("ascii", "human"))
@@ -310,7 +312,10 @@ def main():
     def choose_resume():
         current = resume_path.get().strip()
         directory = Path(current).parent if current else Path(checkpoint_dir.get().strip())
-        browse(resume_path,[("Checkpoint","*.pt *.pth"),("Все файлы","*")],initialdir=directory)
+        def select_checkpoint(_):
+            clear_resume()
+            weights.set("")
+        browse(resume_path,[("Checkpoint","*.pt *.pth"),("Все файлы","*")],select_checkpoint,initialdir=directory)
     w=ttk.Button(train_tab,text="…",command=choose_resume)
     w.grid(row=10,column=3,sticky="w")
     settings_widgets.append((w,"normal"))
@@ -400,7 +405,8 @@ def main():
             frames,meta=result
             def load(i):
                 event=meta["events"][i]
-                after=frames[i+1] if (meta.get("format") != "cdda-replay-v3" and i+1<len(frames) and not event.get("synthetic_terminal")) else None
+                # Modern highlights store post-action frames. Compare adjacent captures.
+                after=frames[i+1] if i+1<len(frames) and not event.get("synthetic_terminal") else None
                 return frames[i],after,f"Игра {meta['slot']} | эпизод {meta['episode']} | {meta.get('highlight_source','agent_legacy')} {frames.shape[-1]}×{frames.shape[-2]} | "+json.dumps(event,ensure_ascii=False)
             replay_viewer=FrameViewer(root,readers,"replay-frame","Replay | "+", ".join(meta["tags"]),len(frames),load)
         readers.request("replay-load",lambda:load_replay(path),done,lambda exc:messagebox.showerror("Replay",str(exc)))
@@ -410,8 +416,9 @@ def main():
     replay_bar = ttk.Frame(replay_tab)
     replay_bar.grid(row=5,column=0,columnspan=2,sticky="ew",padx=8,pady=8)
     def replay_kind(tags):
-        if "death" in tags: return "Смерть"
+        if "death" in tags or "practice_death" in tags: return "Смерть"
         if "crash" in tags: return "Краш"
+        if "practice_success" in tags: return "Навык"
         if any(t.startswith("achievement.") for t in tags): return "Достижение"
         if any(t.startswith(("event.practical.","event.theoretical.","gameplay.")) for t in tags): return "Навык"
         if "survival_record" in tags: return "Рекорд"
@@ -426,7 +433,6 @@ def main():
     replay_scroll.grid(row=6,column=2,sticky="ns")
     replay_table.configure(yscrollcommand=replay_scroll.set)
     def render_replay_catalog():
-        selected=replay_table.selection()
         rows=[]
         for path,r in replay_rows.items():
             kind=replay_kind(r["tags"])
@@ -440,12 +446,12 @@ def main():
         update_rows(replay_table,rows)
         replay_status.set(f"Записей: {len(rows)} / {len(replay_rows)}")
     def refresh_replays():
-        directory=Path(checkpoint_dir.get()).expanduser()/"replays"
+        directory=Path(checkpoint_dir.get().strip() or ROOT/"checkpoints").expanduser()
         def done(rows):
             replay_rows.clear()
             replay_rows.update((r["path"],r) for r in rows)
             render_replay_catalog()
-        readers.request("replay-catalog",lambda:replay_catalog(directory),done,lambda exc:replay_status.set(str(exc)))
+        readers.request("replay-catalog",lambda:session_replays(directory, library.root/"experiments"),done,lambda exc:replay_status.set(str(exc)))
     def open_selected_replay():
         selected=replay_table.selection()
         if selected and selected[0] in replay_rows:
@@ -460,7 +466,7 @@ def main():
     ttk.Label(replay_tab,textvariable=replay_status).grid(row=7,column=0,columnspan=2,sticky="w",padx=8)
     ttk.Label(replay_tab,text="При краше нового кадра нет. Старые записи сохраняют исходное разрешение.").grid(row=8,column=0,columnspan=2,sticky="w",padx=8)
     def open_event_replay(event):
-        directory=Path(checkpoint_dir.get()).expanduser()/"replays"
+        directory=Path(checkpoint_dir.get().strip() or ROOT/"checkpoints").expanduser()
         def done(rows):
             match=next((r for r in rows if r.get("run_id")==event["run_id"]
                 and r.get("global_step")==event["steps"] and str(r.get("generation"))==str(event["generation"])
@@ -469,7 +475,7 @@ def main():
                 open_replay(match["path"])
             else:
                 messagebox.showinfo("Запись события","Реплей не записан или удалён по лимиту хранения.")
-        readers.request("event-replay",lambda:replay_catalog(directory),done,lambda exc:messagebox.showerror("Replay",str(exc)))
+        readers.request("event-replay",lambda:session_replays(directory, library.root/"experiments"),done,lambda exc:messagebox.showerror("Replay",str(exc)))
     panels.analytics.open_replay=open_event_replay
     def replay_tab_changed(_):
         if tabs.select()==str(replay_tab_page):
@@ -590,11 +596,7 @@ def main():
             cfg.update(executable=exe.get(), instance_count=int(count.get()), base_port=int(port.get()),
                        frame_source=source.get(), observation_height=480 if source.get()=="ascii" else int(observation_resolution.get()[:-1]), offscreen=hidden.get(), keep_worlds=keep.get())
             if policy.get() in ("training", "manual"):
-                if random_worlds.get():
-                    cfg["seed_mode"] = "random"
-                elif cfg.get("seed_mode") == "random":
-                    cfg["seed_mode"] = "sequence"
-                    cfg.setdefault("seed", 12345)
+                apply_world_mode(cfg,random_worlds.get())
             cfg["practice"] = practice_settings() if policy.get() == "training" else {}
             cfg["manual_preview_height"] = 0
             if policy.get()=="manual":
@@ -706,7 +708,9 @@ def main():
                 return
             paths,out,bc_config=req
             resume_bc=demos.resume_path.get().strip() or None
-            checkpoint=None if resume_bc else weights.get().strip() or None
+            checkpoint=weights.get().strip() or None
+            if resume_bc and checkpoint:
+                raise ValueError("Оставьте один источник: начальные веса или продолжение BC.")
             bc_cancel.clear()
             submit("bc",train_bc,paths,out,config=bc_config,device=device.get(),checkpoint=checkpoint,
                    model_options=model_options(),precision=model_vars["precision"].get(),cancel=bc_cancel,progress=bc_progress.put,resume=resume_bc)
@@ -715,11 +719,12 @@ def main():
 
     demos=DemoPanel(tabs,Path(os.environ.get("CDDA_AI_DATA_DIR",str(ROOT)))/"demos",
                     manual_action,begin_record,end_record,begin_bc,cancel_bc,submit,
-                    lambda:library.queue.protected_demos(),readers=readers)
+                    lambda:library.queue.protected_demos(),readers=readers,weights=weights)
 
     def experiment_settings():
         cfg=read_json(config.get())
         cfg["practice"] = practice_settings()
+        apply_world_mode(cfg,random_worlds.get())
         cfg.update(executable=exe.get(),instance_count=int(count.get()),base_port=int(port.get()),frame_source=source.get(),observation_height=480 if source.get()=="ascii" else int(observation_resolution.get()[:-1]),offscreen=hidden.get(),keep_worlds=False)
         if hidden.get() or cfg['observation_height']!=480:cfg['fixed_layout']=True
         cfg={k:str(v) if isinstance(v,Path) else v for k,v in load_config(cfg).items()}
@@ -732,9 +737,14 @@ def main():
                     autonomy_options={k:type(v)(auto_vars[k].get()) for k,v in auto_defaults.items()},
                     replay_options={k:type(v)(replay_vars[k].get()) for k,v in replay_defaults.items()})
 
-    def apply_model(info,resume=False):
+    def clear_resume():
+        resume_path.set("")
         auto_resume_path.set("")
         auto_resume_rewards.set("")
+        allow_reward_mismatch.set(False)
+        demos.resume_path.set("")
+
+    def apply_model(info,resume=False):
         if resume and info.get('kind') not in ('PPO checkpoint','BC checkpoint'):
             raise ValueError('Выберите контрольную точку PPO или BC')
         meta=info.get('metadata')
@@ -745,8 +755,15 @@ def main():
             if meta.get('factory')!='cdda_agent:create_model':raise ValueError('Неподдерживаемая модель')
             a=meta['architecture']
             if a.get('cnn_feature_size',256)!=256 or a.get('gru_num_layers',1)!=1:raise ValueError('Архитектура не поддерживается настройками Studio')
-            if meta.get("frame_source") in ("ascii","human"):
-                source.set(meta["frame_source"])
+            profiles=meta.get("capture_profiles",[])
+            frame_source=meta.get("frame_source")
+            if not frame_source and len(profiles)==1:
+                if profiles[0].startswith("human-"):
+                    frame_source="human"
+                elif profiles[0].startswith(("cdda-ascii-","ascii-")):
+                    frame_source="ascii"
+            if frame_source in ("ascii","human"):
+                source.set(frame_source)
             if meta.get("observation_shape") and meta["observation_shape"][-2] in (480,720,1080):
                 observation_resolution.set(str(meta["observation_shape"][-2])+"p")
             model_vars['pool'].set('x'.join(map(str,a.get('adaptive_pool_size',[4,4]))))
@@ -755,16 +772,21 @@ def main():
             model_vars['multiscale'].set(bool(a.get('multiscale',False)))
             for k,default in (('memory_enabled',False),('memory_slots',512),('memory_dimension',256),('memory_read_heads',1)):
                 model_vars[k].set(bool(a.get(k,default)) if k=='memory_enabled' else str(a.get(k,default)))
+        clear_resume()
         if info.get('kind')=='BC checkpoint':
+            weights.set("")
             demos.resume_path.set(info['path'])
+            if info.get("precision") in ("fp32","fp16","bf16"):
+                model_vars["precision"].set(info["precision"])
             bc=info.get('bc_config',{})
             for k,v in bc.items():
                 if k in demos.vars:demos.vars[k].set(str(v))
                 elif k=='seed':seed.set(str(v))
             demos.vars['epochs'].set(str(max(int(demos.vars['epochs'].get()),info.get('epoch',0)+1)))
             wanted=[r['path'] for group in info.get('dataset',{}).values() for r in group]
-            demos.refresh(selection=wanted)
             tabs.select(demos.tab)
+            demos.refresh(selection=wanted)
+            demos.train_text.set(f"BC — завершено эпох: {info['epoch']}. Проверьте записи и общее число эпох.")
         elif resume:
             if info.get('kind')!='PPO checkpoint':raise ValueError('Это не PPO checkpoint')
             weights.set('');resume_path.set(info['path']);policy.set('training')
@@ -864,7 +886,6 @@ def main():
 
     def draw(s):
         nonlocal photo, previous, rate, last_snapshot, last_sample, manual_wait_frame, preview_key, last_active_count
-        old_rgb=None if last_snapshot is None else last_snapshot.get('rgb')
         manual_wait_frame=False
         last_snapshot = s
         last_sample = time.monotonic()
@@ -892,7 +913,8 @@ def main():
         values=dict(rate=f"{rate:.2f}",steps=str(s["total_steps"]),ppo=str((s.get("training") or {}).get("updates","—")),
                     ram=f"{(ram+(s['agent_rss_mib'] or 0))/1024:.2f} ГиБ",
                     vram="—" if s["cuda_used_mib"] is None else f"{s['cuda_used_mib']/1024:.2f} ГиБ",
-                    crashes=str(sum(r.get("crashes",0) for r in s["rows"])),
+                    crashes=str(sum(r.get("crashes",0) for r in s["rows"])+
+                                s.get("statistics",{}).get("archived_slot_totals",{}).get("crashes",0)),
                     reward=f"{s.get('session_reward',0):+.3f}")
         for key,value in values.items():
             if metric_vars[key].get()!=value:metric_vars[key].set(value)
@@ -940,7 +962,8 @@ def main():
             table.selection_set(table.get_children()[0])
         r = s["rows"][s["selected"]]
         actual_size="" if s.get("rgb") is None else f" | {s['rgb'].shape[1]}×{s['rgb'].shape[0]}"
-        preview_caption.set(f"#{r['index']+1} | полученный FIFO {s['history']}/9 | "
+        world_seed = "" if r.get("seed") is None else f"сид {r['seed']} | "
+        preview_caption.set(f"#{r['index']+1} | FIFO {s['history']}/9 | " + world_seed +
                             f"эпизод {r['episode_id']}, шаг {r['step_id']} | {r['capture_profile']}"+actual_size
                             + (" | последнее доступное наблюдение" if r["fault"] else ""))
         if tabs.select()==str(instances) and preview_enabled.get() and s['rgb'] is not None:
@@ -1081,7 +1104,8 @@ def main():
         w.pack(side="left",padx=3)
         settings_widgets.append((w,"normal"))
     def new_model():
-        weights.set("");resume_path.set("");auto_resume_path.set("");auto_resume_rewards.set("")
+        clear_resume()
+        weights.set("")
         status.set("Новая модель: веса и оптимизатор с нуля")
         persist_settings()
     w=ttk.Button(profile_bar,text="Новая модель (без весов)",command=new_model)
@@ -1238,17 +1262,21 @@ def main():
                     library.refresh_jobs();library.refresh_models();status.set("Очередь завершена")
                 elif controller.kind=='performance':
                     perf.finished(result);status.set('Benchmark: '+result.get('status','—'))
-                elif controller.kind in ("model_info","model_resume"):
-                    apply_model(result,resume=controller.kind=="model_resume")
+                elif controller.kind in ("model_info","model_resume","bc_resume_info"):
+                    if controller.kind=="bc_resume_info" and result.get("kind")!="BC checkpoint":
+                        raise ValueError("Для продолжения BC выберите файл .bc-resume.pt")
+                    apply_model(result,resume=controller.kind!="model_info")
                 elif controller.kind in ("demo_import","demo_export","demo_annotate","demo_delete"):
                     demos.refresh();status.set("Операция с демонстрациями завершена")
                 elif controller.kind in ("model_import","resource_cleanup","resource_delete"):
                     library.refresh_models();library.refresh_resources();status.set("Операция завершена")
                 elif controller.kind=="bc":
                     demos.train_text.set("Готово: "+result["weights"]+f" | эпоха {result['selected_epoch']}")
+                    clear_resume()
                     weights.set(result["weights"])
-                    demos.resume_path.set("")
-                    status.set("BC завершено; веса выбраны для следующего запуска")
+                    persist_settings()
+                    library.refresh_models()
+                    status.set("BC завершено. Веса выбраны. Для PPO выберите режим training.")
                 elif controller.kind=="manual_step":
                     last_sample=0
                 elif controller.kind == "close":
@@ -1258,13 +1286,17 @@ def main():
                     status.set("Остановлено")
                     if result and result.get("checkpoint"):
                         saved = result["checkpoint"]
+                        clear_resume()
                         weights.set("")
                         resume_path.set(saved)
                         auto_resume_path.set(saved)
                         allow_reward_mismatch.set(False)
                         auto_resume_rewards.set(json.dumps(result.get("rewards", {}), ensure_ascii=False))
                         persist_settings()
-                        status.set("Остановлено. Для следующего запуска выбран checkpoint: "+saved)
+                        if result.get("previous_checkpoint"):
+                            status.set("Обновление PPO прервано. Выбран предыдущий checkpoint: "+saved)
+                        else:
+                            status.set("Остановлено. Для следующего запуска выбран checkpoint: "+saved)
                     if library.auto.get() and not controller.closing:
                         library.clean(automatic=True)
                 elif controller.kind in ("live_settings", "cancel_settings"):
@@ -1296,7 +1328,7 @@ def main():
                 report_error("Запуск" if controller.kind=="start" else controller.kind, exc, modal=controller.kind=="start" and not controller.closing)
                 if controller.kind in ("live_settings", "cancel_settings"):
                     hot_status.set(str(exc))
-                if controller.kind=="bc":
+                if controller.kind in ("bc","bc_resume_info","model_info"):
                     demos.train_text.set(str(exc))
                 if controller.kind=='performance':
                     perf.message.set(str(exc))
@@ -1388,6 +1420,13 @@ def main():
         read_config(config.get(), initial=True)
         if not args.ui_check:
             load_settings(settings_path,setting_vars)
+            # Old Studio could save conflicting selections after completing BC.
+            if weights.get().strip() and resume_path.get() and resume_path.get()==auto_resume_path.get():
+                resume_path.set("")
+                auto_resume_path.set("")
+                auto_resume_rewards.set("")
+            if demos.resume_path.get() and weights.get():
+                weights.set("")
         refresh_budget(force=True)
         panels.reload_rewards()
         if not args.ui_check:
@@ -1438,6 +1477,18 @@ def main():
         demos.toggle_fullscreen();root.update();demos.clear()
         if demos.fullscreen is not None or demos.rgb is not None:
             raise RuntimeError("Manual fullscreen cleanup failed")
+        root.geometry("1000x680")
+        root.update()
+        for widget in (demos.table, demos.train, demos.screen, demos.fullscreen_button):
+            if not widget.winfo_ismapped() or widget.winfo_height()<20:
+                raise RuntimeError("Недоступный элемент вкладки демонстраций: "+str(widget))
+        resume_path.set("previous.pt")
+        auto_resume_path.set("previous.pt")
+        demos.resume_path.set("cancelled.bc-resume.pt")
+        apply_model(dict(kind="Legacy weights",path="trained.pt"))
+        if any(v.get() for v in (resume_path,auto_resume_path,demos.resume_path)) or demos.weights.get()!="trained.pt":
+            raise RuntimeError("Конфликт начальных весов и восстановления")
+        new_model()
         apply_profile('cpu')
         if count.get()!='1' or policy.get()!='training':raise RuntimeError('CPU preset failed')
         if errors:raise RuntimeError("GUI smoke: "+"; ".join(errors))

@@ -22,7 +22,7 @@ class FrameViewer:
         self.index=0
         self.win=tk.Toplevel(parent)
         self.win.title(title)
-        self.win.geometry("1000x720")
+        self.win.geometry(f"{min(1000,self.win.winfo_screenwidth()-24)}x{min(720,self.win.winfo_screenheight()-90)}")
         self.win.protocol("WM_DELETE_WINDOW",self.close)
         self.caption=tk.StringVar(value="Загрузка…")
         ttk.Label(self.win,textvariable=self.caption,wraplength=920).pack(fill='x',padx=8,pady=4)
@@ -62,6 +62,7 @@ class FrameViewer:
             if timer is not None:
                 self.win.after_cancel(timer)
         self.loaded=None
+        self.photo=None
         self.loader=None
         self.win.destroy()
 
@@ -82,6 +83,9 @@ class FrameViewer:
         if not self.alive():
             return
         i=max(0,min(self.count-1,int(float(value))))
+        if self.timer is not None:
+            self.win.after_cancel(self.timer)
+            self.timer=None
         self.index=i
         self.serial+=1
         serial=self.serial

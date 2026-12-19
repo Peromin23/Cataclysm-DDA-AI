@@ -6,7 +6,7 @@ from pathlib import Path
 import time
 import numpy as np
 
-from .demonstrations import iter_chunks,split_demos,atomic_json
+from .demonstrations import iter_chunks,split_demos,atomic_json,demo_group
 from .env import load_manifest
 from .checkpoint import atomic_torch_save,architecture,load_weights,validate_model_state,validate_optimizer
 from .model_adapter import ModelAdapter
@@ -109,7 +109,7 @@ def _epoch(adapter,items,config,optimizer=None,scaler=None,cancel=None,progress=
 
 BC_FORMAT="cdda-bc-checkpoint-v1"
 
-def dataset_signature(items):
+def dataset_signature(items, cancel=None):
     # Hash actual contents, not paths or timestamps. Resume cannot silently use
     # a modified training set. Stream files to bound memory.
     result=[]
@@ -118,9 +118,44 @@ def dataset_signature(items):
         for name in ["metadata.json"]+[c["file"] for c in meta["chunks"]]:
             with (Path(path)/name).open("rb") as stream:
                 for block in iter(lambda:stream.read(1024*1024),b""):
+                    _check_cancel(cancel)
                     h.update(block)
         result.append(dict(path=str(path),sha256=h.hexdigest()))
     return result
+
+def match_recordings(items, signatures, expected):
+    """Match by file contents with multiplicity. Paths remain local provenance."""
+    from collections import defaultdict, deque
+    available = defaultdict(deque)
+    for item, entry in zip(items, signatures, strict=True):
+        available[entry["sha256"]].append((item, entry))
+    ordered, current = [], []
+    for saved in expected:
+        matches = available[saved["sha256"]]
+        if not matches:
+            raise ValueError("BC resume: запись отсутствует или изменена — " + saved["path"])
+        item, entry = matches.popleft()
+        ordered.append(item)
+        current.append(entry)
+    if any(available.values()) or not ordered:
+        raise ValueError("BC resume: набор записей отличается от сохранённого")
+    return ordered, current
+
+
+def _resume_split(items, dataset, cancel):
+    """Recover the exact saved split/order, even after moving a data directory."""
+    count = len(dataset["train"])
+    if not count:
+        raise ValueError("BC resume: пустой обучающий набор")
+    ordered, entries = match_recordings(items, dataset_signature(items, cancel),
+                                        dataset["train"] + dataset["validation"])
+    parts = dict(train=ordered[:count], validation=ordered[count:])
+    signature = dict(train=entries[:count], validation=entries[count:])
+    groups = {demo_group(m) for _, m in parts["train"]}
+    if any(demo_group(m) in groups for _, m in parts["validation"]):
+        raise ValueError("BC resume: один мир попал в обучение и валидацию")
+    return parts["train"], parts["validation"], signature
+
 
 def expert_batches(adapter,items,sequence_length,microbatch):
     """Cyclic, chronological supervised batches with detached recurrent state.
@@ -159,11 +194,21 @@ def train(paths,output,*,config=None,device="auto",checkpoint=None,model_options
     if output.exists() or report_path.exists():
         raise FileExistsError("Choose a new weights filename")
     resume_path=output.with_suffix(output.suffix+".bc-resume.pt")
-    if resume_path.exists() and not resume:
-        raise FileExistsError("BC checkpoint exists; resume or choose a new output")
+    if resume_path.exists() and (not resume or not resume_path.samefile(resume)):
+        raise FileExistsError("У файла уже есть другая контрольная точка BC. Выберите новое имя.")
     if resume and checkpoint:
         raise ValueError("Choose BC resume or initial weights, not both")
-    train_items,valid_items=split_demos(paths,config.validation_fraction,config.seed)
+    _check_cancel(cancel)
+    train_items,valid_items=split_demos(paths,0 if resume else config.validation_fraction,config.seed)
+    if resume:
+        import torch
+        saved = load_weights(torch, resume)
+        if not isinstance(saved, dict) or saved.get("format") != BC_FORMAT:
+            raise ValueError("Для продолжения BC нужен файл .bc-resume.pt. Готовые веса выбираются отдельно.")
+        train_items,valid_items,signature = _resume_split(train_items, saved["settings"]["dataset"], cancel)
+    else:
+        signature = dict(train=dataset_signature(train_items, cancel),
+                         validation=dataset_signature(valid_items, cancel))
     train_steps=sum(m["steps"] for _,m in train_items)
     valid_steps=sum(m["steps"] for _,m in valid_items)
     _check_cancel(cancel)
@@ -187,14 +232,17 @@ def train(paths,output,*,config=None,device="auto",checkpoint=None,model_options
     best=None
     best_state=None
     done=0
-    signature=dict(train=dataset_signature(train_items),validation=dataset_signature(valid_items))
     settings=dict(architecture=report["architecture"],manifest_hash=digest,capture_profile=report["capture_profile"],
                   action_input="previous-action-residual-v1",config={k:v for k,v in asdict(config).items() if k!="epochs"},dataset=signature,
                   precision=precision)
     if resume:
-        saved=load_weights(torch,resume)
-        if saved.get("format")!=BC_FORMAT or saved.get("settings")!=settings:
-            raise ValueError("BC resume configuration/dataset mismatch")
+        old = saved["settings"]
+        differences = [k for k in settings.keys() | old.keys()
+                       if k not in ("config","dataset") and settings.get(k) != old.get(k)]
+        differences += [k for k in settings["config"].keys() | old["config"].keys()
+                        if settings["config"].get(k) != old["config"].get(k)]
+        if differences:
+            raise ValueError("BC resume: отличаются параметры — " + ", ".join(sorted(differences)))
         done=int(saved["epoch"])
         if not 0<=done<=config.epochs:
             raise ValueError("Invalid completed epoch count")
@@ -210,9 +258,13 @@ def train(paths,output,*,config=None,device="auto",checkpoint=None,model_options
         if adapter.device.type=="cuda" and saved.get("cuda_rng") and len(saved["cuda_rng"])==torch.cuda.device_count():
             torch.cuda.set_rng_state_all(saved["cuda_rng"])
         best,best_state=saved["best"],saved["best_state"]
-        report=saved["report"]
-        report["config"]=asdict(config)
-        report["resumed_from"]=str(resume)
+        if (done and best_state is None) or len(saved["report"]["epochs"]) != done:
+            raise ValueError("Повреждена история эпох BC")
+        report.update(epochs=saved["report"]["epochs"], initialized_from=saved["report"].get("initialized_from"),
+                      resumed_from=str(resume))
+        if done:
+            report["selected_epoch"] = saved["report"]["selected_epoch"]
+        del saved
     started=time.monotonic()
     def save_epoch(epoch):
         atomic_torch_save(torch,dict(format=BC_FORMAT,settings=settings,epoch=epoch,
@@ -221,10 +273,11 @@ def train(paths,output,*,config=None,device="auto",checkpoint=None,model_options
             cuda_rng=torch.cuda.get_rng_state_all() if adapter.device.type=="cuda" else [],
             best=best,best_state=best_state,report=report),resume_path)
     # A cancelled/failed partial epoch is replayed from its last committed boundary.
+    _check_cancel(cancel)
     save_epoch(done)
     for epoch in range(done+1,config.epochs+1):
         order=[train_items[i] for i in rng.permutation(len(train_items))]
-        def notify(phase,count,total):
+        def notify(phase,count,total,epoch=epoch):
             if progress:
                 progress(dict(epoch=epoch,epochs=config.epochs,phase=phase,steps=count,total=total))
         notify("train",0,train_steps)
@@ -250,7 +303,11 @@ def train(paths,output,*,config=None,device="auto",checkpoint=None,model_options
     atomic_torch_save(torch,best_state,output)
     atomic_json(report_path,report)
     from .library import write_model_card
+    from .frame_buffer import HISTORY
+    meta = train_items[0][1]
     write_model_card(output,dict(factory=factory,architecture=report["architecture"],manifest_hash=digest,
+                                observation_shape=[HISTORY, *meta["frame_shape"]],
+                                frame_source=meta.get("settings",{}).get("frame_source"),
                                 capture_profiles=[report["capture_profile"]]),kind="BC weights",
                      parent=report.get("initialized_from"),steps=report["train_steps"],epoch=report["selected_epoch"])
     resume_path.unlink(missing_ok=True)

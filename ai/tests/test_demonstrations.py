@@ -110,6 +110,36 @@ class BCTests(unittest.TestCase):
             self.assertGreater(result["bc_loss"],0)
             self.assertEqual(trainer.trained_steps,2)
 
+    def test_ppo_resume_after_moving_expert_recordings(self):
+        from environment.agent_session import AgentSession
+        from test_agent_session import FakeManager
+        class Manager(FakeManager):
+            def info(self, i):
+                return dict(super().info(i), capture_profile_id="p")
+        with tempfile.TemporaryDirectory() as tmp:
+            a,b=recording(tmp,1,1,n=1),recording(tmp,2,2,n=1)
+            session=AgentSession(manager_factory=Manager)
+            opts=dict(policy="training", device="cpu",checkpoint_directory=tmp,
+                      training_options=dict(bc_coef=.1,horizon=1,minibatch=2,epochs=1),
+                      autonomy_options=dict(min_ram_mib=0,min_disk_mib=0),
+                      replay_options=dict(enabled=False),
+                      inference_options=dict(model_options=dict(cnn_feature_size=8,gru_hidden_size=8,
+                                                                  adaptive_pool_size=(1,1))))
+            try:
+                session.start({},**opts,demonstration_paths=[a,b])
+                session.step()
+                cp=session.stop()["checkpoint"]
+                moved=a.rename(Path(tmp)/"moved")
+                session.start({},**opts,demonstration_paths=[b,moved],resume=cp)
+                self.assertEqual(session.trainer.updates,1)
+                self.assertEqual([p for p,_ in session.trainer.expert_items],[moved,b])
+                session.step()
+                self.assertEqual(session.trainer.updates,2)
+                session.rollback(cp)
+                self.assertEqual(session.trainer.updates,1)
+            finally:
+                session.close()
+
     def test_epoch_resume(self):
         from threading import Event
         with tempfile.TemporaryDirectory() as tmp:
@@ -126,7 +156,25 @@ class BCTests(unittest.TestCase):
             cp=out.with_suffix(".pt.bc-resume.pt")
             self.assertTrue(cp.is_file())
             self.assertFalse(out.is_file())
-            result=train([a,b],out,config=cfg,device="cpu",model_options=options,resume=str(cp))
+            from environment.library import model_info
+            details=model_info(cp)
+            self.assertEqual(details["bc_config"]["epochs"],2)
+            self.assertEqual(details["precision"],"fp32")
+            moved=a.rename(Path(tmp)/"relocated")
+            with self.assertRaisesRegex(ValueError,"запись отсутствует"):
+                train([moved],out,config=cfg,device="cpu",model_options=options,resume=str(cp))
+            from dataclasses import replace
+            with self.assertRaisesRegex(ValueError,"learning_rate"):
+                train([b,moved],out,config=replace(cfg,learning_rate=.01),device="cpu",model_options=options,resume=str(cp))
+            result=train([b,moved],out,config=cfg,device="cpu",model_options=options,resume=str(cp))
+            self.assertIn(str(moved),result["train"]+result["validation"])
+            self.assertEqual(model_info(out)["metadata"]["observation_shape"],[10,*FRAME_SHAPE])
+            import torch
+            uninterrupted=Path(tmp)/"baseline.pt"
+            train([moved,b],uninterrupted,config=cfg,device="cpu",model_options=options)
+            reference=torch.load(uninterrupted,weights_only=True)
+            for name,tensor in torch.load(out,weights_only=True).items():
+                torch.testing.assert_close(tensor,reference[name],rtol=0,atol=0)
             self.assertEqual([x["epoch"] for x in result["epochs"]],[1,2])
             self.assertFalse(cp.exists())
             self.assertTrue(out.is_file())

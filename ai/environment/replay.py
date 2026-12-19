@@ -293,6 +293,34 @@ def load_replay(path):
     return frames,metadata
 
 
+def session_replays(checkpoints, experiments=None):
+    """Include older flat layouts and each session, without walking game saves."""
+    def runs(root):
+        yield root / "replays"
+        if root.is_dir():
+            require_plain(root)
+            for child in root.iterdir():
+                if not linked(child) and child.is_dir():
+                    yield child / "replays"
+
+    def folders():
+        yield from runs(Path(checkpoints))
+        if experiments is not None and Path(experiments).is_dir():
+            for job in require_plain(experiments).iterdir():
+                if not linked(job) and job.is_dir():
+                    yield from runs(job / "checkpoints")
+
+    rows = {}
+    for folder in folders():
+        try:
+            for row in replay_catalog(folder):
+                rows[row["path"]] = row
+        except (OSError,ValueError):
+            # A retired or linked session should not hide other recordings.
+            continue
+    return sorted(rows.values(),key=lambda row: row["stamp"],reverse=True)
+
+
 def replay_catalog(directory):
     """Read only bounded metadata, never decompress the image arrays."""
     directory = Path(directory)
@@ -301,9 +329,9 @@ def replay_catalog(directory):
     require_plain(directory)
     rows = []
     for path in directory.glob("replay-*.npz"):
-        if linked(path) or not path.is_file():
-            continue
         try:
+            if linked(path) or not path.is_file():
+                continue
             with zipfile.ZipFile(require_plain(path)) as archive:
                 entry = archive.getinfo("metadata.npy")
                 if entry.file_size > 2*MIB+10000:

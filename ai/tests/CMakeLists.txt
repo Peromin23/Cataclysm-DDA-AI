@@ -18,11 +18,19 @@ target_compile_features(test_frame_pixels PRIVATE cxx_std_17)
 add_test(NAME frame_pixels COMMAND test_frame_pixels)
 option(FRAME_CAPTURE_TEST "Build the SDL3-only offscreen capture fixture" OFF)
 if(FRAME_CAPTURE_TEST)
+    # SDL_ttf also references SDL3::Headers in this directory scope.
+    find_package(SDL3 3.4.0 CONFIG REQUIRED)
     add_subdirectory(../../src/ai_bridge/capture capture)
     add_executable(test_frame_capture test_frame_capture.cpp)
     target_link_libraries(test_frame_capture PRIVATE cdda_ai_capture)
     add_test(NAME frame_capture_sdl COMMAND test_frame_capture
              "${CMAKE_CURRENT_BINARY_DIR}/capture-fixture.bmp")
+    foreach(height 720 1080)
+        add_test(NAME frame_capture_sdl_${height} COMMAND test_frame_capture
+                 "${CMAKE_CURRENT_BINARY_DIR}/capture-fixture-${height}.bmp")
+        set_tests_properties(frame_capture_sdl_${height} PROPERTIES
+                             ENVIRONMENT "CDDA_AI_OBSERVATION_HEIGHT=${height}")
+    endforeach()
     find_package(SDL3_ttf CONFIG REQUIRED)
     add_executable(test_glyph_sdl test_glyph_sdl.cpp)
     target_link_libraries(test_glyph_sdl PRIVATE cdda_ai_capture)

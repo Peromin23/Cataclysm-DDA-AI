@@ -24,6 +24,15 @@ def save_settings(path,variables):
     atomic_json(path,dict(version=1,values={key:var.get() for key,var in variables.items()}))
 
 
+def apply_world_mode(config, random_worlds):
+    """Use one launch policy for interactive and queued training."""
+    if random_worlds:
+        config["seed_mode"] = "random"
+    elif config.get("seed_mode", "random") == "random":
+        config.update(seed_mode="sequence")
+        config.setdefault("seed", 12345)
+
+
 def forecast(slots,policy,ppo,model,replay,evaluation_slots=0, observation_height=480):
     if type(slots) is not int or not 1<=slots<=128:
         raise ValueError("Количество игр должно быть от 1 до 128")

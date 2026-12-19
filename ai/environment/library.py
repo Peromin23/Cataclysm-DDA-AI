@@ -46,7 +46,9 @@ def model_info(path):
         s=payload["settings"]
         return dict(path=str(path),kind="BC checkpoint",metadata=dict(factory=FACTORY,architecture=s["architecture"],
                     manifest_hash=s["manifest_hash"],capture_profiles=[s["capture_profile"]]),
-                    epoch=payload["epoch"],format=fmt,bc_config=s["config"],dataset=s["dataset"])
+                    epoch=payload["epoch"],format=fmt,bc_config=dict(s["config"],
+                    epochs=payload.get("report",{}).get("config",{}).get("epochs",payload["epoch"]+1)),
+                    precision=s.get("precision"),dataset=s["dataset"])
     if not payload or not all(isinstance(k,str) and torch.is_tensor(v) for k,v in payload.items()):
         raise ValueError("Unsupported tensor weights")
     side=card_path(path)

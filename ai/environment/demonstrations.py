@@ -234,6 +234,14 @@ def iter_chunks(path,meta=None):
         yield d
 
 
+def demo_group(meta):
+    """Segments sharing a seed or a known episode must stay together."""
+    if meta.get("seed") is not None:
+        return ("seed", str(meta["seed"]))
+    ident = meta["identity"]
+    return ("episode", ident["instance_id"], ident["generation_id"], ident["episode_id"])
+
+
 def split_demos(paths,validation_fraction,seed):
     if not 0<=validation_fraction<1:
         raise ValueError("Validation fraction must be in [0,1)")
@@ -249,12 +257,8 @@ def split_demos(paths,validation_fraction,seed):
         m=read_meta(path)
         if not m["steps"]:
             raise ValueError(f"Empty demonstration: {path}")
-        profiles.add(m["identity"]["capture_profile_id"])
-        # Keep segments from the same world seed together where known.
-        ident=m["identity"]
-        key=("seed",str(m["seed"])) if m.get("seed") is not None else (
-            "episode",ident["instance_id"],ident["generation_id"],ident["episode_id"])
-        groups.setdefault(key,[]).append((path,m))
+        profiles.add((m["identity"]["capture_profile_id"], tuple(m["frame_shape"])))
+        groups.setdefault(demo_group(m),[]).append((path,m))
         items.append((path,m))
     if not items or len(profiles)!=1:
         raise ValueError("Select nonempty demonstrations with one capture profile")

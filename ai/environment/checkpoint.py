@@ -44,6 +44,9 @@ def compatibility(metadata, portable=False):
     if portable:
         for key in ("device_type","precision","slots"):
             result.pop(key,None)
+        for entry in result.get("expert_dataset", []):
+            if isinstance(entry,dict) and re.fullmatch(r"[a-f0-9]{64}", entry.get("sha256","")):
+                entry.pop("path",None)
     return result
 
 
@@ -94,16 +97,19 @@ def validate_optimizer(torch,optimizer,state):
         if not math.isfinite(old["lr"]) or old["lr"]<=0:
             raise ValueError("Invalid optimizer learning rate")
     for idx,values in state["state"].items():
-        if idx not in expected or not isinstance(values,dict):
-            raise ValueError("Invalid optimizer state")
+        if (type(idx) is not int or idx not in expected or not isinstance(values,dict)
+                or not {"step", "exp_avg", "exp_avg_sq"} <= values.keys()):
+            raise ValueError("Incomplete optimizer state")
         for key,t in values.items():
             if key not in ("step","exp_avg","exp_avg_sq","max_exp_avg_sq") or not torch.is_tensor(t) or t.layout!=torch.strided or not torch.isfinite(t).all():
                 raise ValueError("Invalid optimizer tensor")
             if key=="step":
-                if t.numel()!=1 or t.item()<0:
+                if t.numel()!=1 or t.item()<0 or not float(t.item()).is_integer():
                     raise ValueError("Invalid optimizer step")
             elif t.shape!=expected[idx].shape or t.dtype!=expected[idx].dtype:
                 raise ValueError("Invalid optimizer moment shape/dtype")
+            elif key in ("exp_avg_sq","max_exp_avg_sq") and (t < 0).any():
+                raise ValueError("Negative optimizer second moment")
 
 def atomic_torch_save(torch, payload, path):
     path = Path(path).absolute()
@@ -167,16 +173,24 @@ class CheckpointManager:
         self.last_path = str(path)
         if automatic:
             # Only automatic checkpoint names in this run's dedicated directory.
-            files = sorted(self.directory.glob("update-*.pt"),
+            # Filesystems can assign equal timestamps to consecutive saves.
+            # Always retain this publication and never prune a named manual export.
+            files = sorted((p for p in path.parent.glob("update-*.pt")
+                            if p != path and re.fullmatch(r"update-\d{12}-[0-9a-f]{8}\.pt", p.name)
+                            and p.is_file() and not p.is_symlink()),
                            key=lambda x: (x.stat().st_mtime_ns, x.name), reverse=True)
-            for stale in files[self.keep:]:
-                if stale.resolve() != path:
-                    stale.unlink()
+            for stale in files[self.keep-1:]:
+                stale.unlink(missing_ok=True)
         return str(path)
 
     def restore(self, path, trainer, session_rng, *, portable=False, allow_reward_mismatch=False):
         if trainer.buffer.rows:
             raise RuntimeError("Restore requires an empty rollout")
+        prepared = self.prepare_restore(path, trainer, portable, allow_reward_mismatch)
+        return self.apply_restore(prepared, trainer, session_rng)
+
+    def prepare_restore(self, path, trainer, portable=False, allow_reward_mismatch=False):
+        """Check the file before a live rollback drops the current rollout or optimizer."""
         torch = trainer.torch
         data = self.read(path, torch)
         saved_meta = compatibility(data["metadata"], portable)
@@ -205,6 +219,22 @@ class CheckpointManager:
             raise ValueError("Checkpoint CUDA RNG device count mismatch")
         validate_model_state(torch,trainer.model,data["model"])
         validate_optimizer(torch,trainer.optimizer,data["optimizer"])
+        if not isinstance(data["statistics"],dict) or not isinstance(data["metrics"],dict):
+            raise ValueError("Invalid training statistics")
+        random.Random().setstate(rng["python"])
+        legacy = rng["numpy_legacy"]
+        np.random.RandomState().set_state((legacy[0],np.asarray(legacy[1],dtype=np.uint32),*legacy[2:]))
+        for key in ("session","shuffle"):
+            np.random.default_rng().bit_generator.state = rng[key]
+        torch.Generator().set_state(rng["torch_cpu"])
+        return data, str(Path(path).resolve()), portable, matching_cuda, reward_override
+
+    def apply_restore(self, prepared, trainer, session_rng):
+        if trainer.buffer.rows:
+            raise RuntimeError("Restore requires an empty rollout")
+        data, path, portable, matching_cuda, reward_override = prepared
+        torch, rng = trainer.torch, data["rng"]
+        cuda = trainer.adapter.device.type == "cuda"
         trainer.model.load_state_dict(data["model"], strict=True)
         trainer.optimizer.load_state_dict(data["optimizer"])
         # PyTorch moves Adam moment tensors to each parameter's device.

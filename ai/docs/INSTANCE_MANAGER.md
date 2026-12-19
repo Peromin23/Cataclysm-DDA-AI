@@ -12,12 +12,13 @@ Pillow is optional, only for preview. psutil provides CPU and RSS telemetry
 in ai/config/environment.json. Relative paths resolve from repository root
 (or the explicit root constructor parameter). JSON overrides merge with defaults.
 Default selected configuration: four slots, loopback ports 15001–15004,
-ASCII frames, auto managed episodes/restart, keep worlds, fixed per-slot seeds
-12345–12348. Sequence mode assigns a different fixed seed to each slot;
-subsequent episode resets and process restarts reuse that slot's seed.
-Use random for new random seeds each world. Fixed mode uses the same fixed
-seed for all slots. Defaults now include offscreen=true, fixed_layout=true,
-sound=false; see [OFFSCREEN.md](OFFSCREEN.md). Set offscreen=false to start
+ASCII frames, auto managed episodes/restart, keep worlds and a random seed for
+each world. To reproduce the earlier per-slot behavior use `"seed_mode": "sequence"`
+with `"seed": 12345`. Slots 1–4 then use 12345–12348 and reuse those seeds on
+reset and restart. Fixed mode uses the same seed for all slots. Studio honors
+the random-world checkbox for manual play, training and queued experiments.
+Evaluation always uses its configured seed. Defaults include offscreen=true,
+fixed_layout=true and sound=false. See [OFFSCREEN.md](OFFSCREEN.md). Set offscreen=false to start
 with visible windows. Fixed layout is required for runtime show/hide.
 
 The manager exclusively owns its subprocesses, not all CDDA processes on the

@@ -1,11 +1,14 @@
 """Studio demonstration controls. GUI owns widgets; worker owns game/training."""
 import json
 from pathlib import Path
+from bisect import bisect_right
+from dataclasses import replace
 import tkinter as tk
 from tkinter import ttk,filedialog,messagebox,simpledialog
 from datetime import datetime
 from PIL import Image,ImageTk
-from environment.demonstrations import list_demos,read_meta,iter_chunks
+from environment.demonstrations import list_demos,read_meta,iter_chunks,demo_group
+from environment.library import model_info
 from environment.env import load_manifest
 from environment.behavior_cloning import BCConfig
 from environment.library import export_demos,import_demos,annotate_demo,demo_annotation,delete_demo
@@ -17,12 +20,47 @@ from studio_viewer import FrameViewer
 import numpy as np
 
 
+def demo_loader(path, meta, actions):
+    """Stream forward only once. Rewind on backward seek to retain boundary checks."""
+    offsets = []
+    total = 0
+    for chunk in meta["chunks"]:
+        offsets.append(total)
+        total += chunk["count"]
+    stream = None
+    current = -1
+    data = None
+
+    def load(step):
+        nonlocal stream, current, data
+        if not 0 <= step < total:
+            raise IndexError(step)
+        i = bisect_right(offsets, step) - 1
+        if stream is None or i < current:
+            stream, current, data = iter_chunks(path, meta), -1, None
+        try:
+            while current < i:
+                data = None
+                data = next(stream)
+                current += 1
+        except Exception:
+            stream, current, data = None, -1, None
+            raise
+        k = step - offsets[i]
+        name = actions[int(data["actions"][k])]["name"]
+        return (data["frames"][k].copy(), data["frames"][k+1].copy(),
+                f"Клавиша {name} | reward {data['rewards'][k]:+.3f}")
+    return load
+
+
 class DemoPanel:
-    def __init__(self,tabs,root_dir,on_action,on_record,on_stop_record,on_train,on_cancel,submit=None,protected_demos=None,readers=None):
+    def __init__(self,tabs,root_dir,on_action,on_record,on_stop_record,on_train,on_cancel,submit=None,protected_demos=None,readers=None,weights=None):
         self.root_dir=Path(root_dir)
         self.submit=submit
         self.readers=readers
         self.annotations={}
+        self.pending_selection=None
+        self.weights=weights if weights is not None else tk.StringVar()
         self.preview_window=None
         self.last_render=None
         self.fullscreen=None
@@ -48,9 +86,9 @@ class DemoPanel:
         ttk.Button(bar,text="Обновить список",command=self.refresh).pack(side="left",padx=4)
         ttk.Label(bar,textvariable=self.record_text,wraplength=750).pack(side="left",padx=8)
         panes=ttk.Panedwindow(self.tab,orient="horizontal")
-        panes.pack(fill="both",expand=True,pady=4)
-        play=ttk.Frame(panes)
-        library=ttk.Frame(panes)
+        # Pack after the footer so the expanding canvas cannot hide training controls.
+        play=ttk.Frame(panes,width=480)
+        library=ttk.Frame(panes,width=440)
         panes.add(play,weight=3)
         panes.add(library,weight=2)
         play_bar=ttk.Frame(play)
@@ -59,7 +97,7 @@ class DemoPanel:
         self.fullscreen_button=ttk.Button(play_bar,text="На весь экран (Ctrl+F11)",
                                           command=self.toggle_fullscreen,state="disabled")
         self.fullscreen_button.pack(side="right",padx=4)
-        self.screen=tk.Canvas(play,background="#222222",takefocus=True,highlightthickness=2,
+        self.screen=tk.Canvas(play,width=420,height=180,background="#222222",takefocus=True,highlightthickness=2,
                               highlightcolor="#32976d",highlightbackground="#999999")
         self.screen.pack(fill="both",expand=True)
         self.screen.bind("<Button-1>",lambda _:self.screen.focus_set())
@@ -75,9 +113,9 @@ class DemoPanel:
         for k,title,width in zip(cols,("Запись","Шаги","Профиль","Завершение"),(145,65,90,110)):
             self.table.heading(k,text=title)
             self.table.column(k,width=width)
-        y=ttk.Scrollbar(library,orient='vertical',command=self.table.yview);y.pack(side='right',fill='y')
+        y=ttk.Scrollbar(library,orient='vertical',command=self.table.yview)
         self.table.configure(yscrollcommand=y.set)
-        self.table.pack(fill="both",expand=True)
+        # Reserve space for the actions below the table first.
         self.table.bind("<<TreeviewSelect>>",lambda _:self.selection_info())
         self.details=tk.StringVar(value="Выберите записи (Ctrl/Shift)")
         ttk.Label(library,textvariable=self.details,wraplength=480).pack(fill="x")
@@ -86,7 +124,11 @@ class DemoPanel:
         tools=ttk.Frame(library);tools.pack(fill='x')
         for label,fn in (('Импорт',self.import_archive),('Экспорт',self.export_archive),('Описание',self.annotate),('Удалить',self.delete)):
             b=ttk.Button(tools,text=label,command=fn);b.pack(side='left',padx=2);self.manage_buttons.append(b)
-        form=ttk.Frame(self.tab)
+        y.pack(side="right",fill="y")
+        self.table.pack(fill="both",expand=True)
+        self.training=ttk.Frame(self.tab)
+        self.training.pack(side="bottom",fill="x")
+        form=ttk.Frame(self.training)
         form.pack(fill="x",pady=4)
         self.vars={}
         defaults=BCConfig()
@@ -98,13 +140,21 @@ class DemoPanel:
             ttk.Label(form,text=label).grid(row=i//3,column=(i%3)*2,sticky="w",padx=4)
             var=tk.StringVar(value=str(value))
             self.vars[key]=var
-            ttk.Entry(form,textvariable=var,width=12).grid(row=i//3,column=(i%3)*2+1,padx=4,pady=3)
-        resume_bar=ttk.Frame(self.tab);resume_bar.pack(fill='x')
+            field=ttk.Entry(form,textvariable=var,width=12)
+            field.grid(row=i//3,column=(i%3)*2+1,padx=4,pady=3)
+            self.manage_buttons.append(field)
+        resume_bar=ttk.Frame(self.training);resume_bar.pack(fill='x')
         self.resume_path=tk.StringVar()
-        ttk.Label(resume_bar,text='BC resume (необязательно)').pack(side='left')
-        ttk.Entry(resume_bar,textvariable=self.resume_path,width=55).pack(side='left',padx=4)
-        b=ttk.Button(resume_bar,text='…',command=self.choose_resume);b.pack(side='left');self.manage_buttons.append(b)
-        footer=ttk.Frame(self.tab)
+        for label, var, choose in (("Начальные веса", self.weights, self.choose_weights),
+                                   ("Продолжить BC", self.resume_path, self.choose_resume)):
+            ttk.Label(resume_bar,text=label).pack(side="left",padx=3)
+            field=ttk.Entry(resume_bar,textvariable=var,width=22,state="readonly")
+            field.pack(side="left",fill="x",expand=True)
+            for title, command in (("…",choose), ("×",lambda v=var:v.set(""))):
+                b=ttk.Button(resume_bar,text=title,width=3,command=command)
+                b.pack(side="left",padx=1)
+                self.manage_buttons.append(b)
+        footer=ttk.Frame(self.training)
         footer.pack(fill="x")
         self.train=ttk.Button(footer,text="Обучить на выбранных записях",command=on_train)
         self.train.pack(side="left")
@@ -112,7 +162,9 @@ class DemoPanel:
         self.cancel.pack(side="left",padx=4)
         self.progress=ttk.Progressbar(footer,maximum=1,value=0)
         self.progress.pack(side="left",fill="x",expand=True,padx=8)
-        ttk.Label(self.tab,textvariable=self.train_text,wraplength=1100).pack(fill="x")
+        ttk.Label(self.training,textvariable=self.train_text,wraplength=940).pack(fill="x")
+        self.panes=panes
+        panes.pack(fill="both",expand=True,pady=4)
         tabs.bind("<<NotebookTabChanged>>",self.tab_changed,add="+")
 
     def tab_changed(self,_):
@@ -183,6 +235,7 @@ class DemoPanel:
         d=s.get("demonstration",{})
         if s["policy"]=="manual":
             if not self.manual_active:
+                self.training.pack_forget()
                 self.last_render=None
             self.manual_active=True
             self.fullscreen_button.configure(state="normal")
@@ -221,6 +274,8 @@ class DemoPanel:
 
     def clear(self):
         self.close_fullscreen(restore=False)
+        if self.manual_active:
+            self.training.pack(side="bottom",fill="x",before=self.panes)
         self.fullscreen_button.configure(state="disabled")
         self.rgb=None
         self.manual_active=False
@@ -230,6 +285,9 @@ class DemoPanel:
         self.record_text.set("Выберите manual и запустите игру")
 
     def refresh(self,selection=None):
+        if selection is not None:
+            # A tab-change refresh can supersede an in-flight model selection.
+            self.pending_selection = list(selection)
         def scan():
             rows={m["path"]:m for m in list_demos(self.root_dir)}
             return rows,{p:demo_annotation(p) for p in rows}
@@ -237,9 +295,12 @@ class DemoPanel:
             self.rows,self.annotations=result
             update_rows(self.table,[(p,(self.annotations[p].get("title") or datetime.fromtimestamp(m["created"]).strftime("%Y-%m-%d %H:%M:%S"),
                 m["steps"],m["identity"]["capture_profile_id"],m.get("end_reason") or "незавершена"),()) for p,m in self.rows.items()])
-            if selection is not None:
-                self.table.selection_set([p for p in selection if p in self.rows])
+            wanted,self.pending_selection = self.pending_selection,None
+            if wanted is not None:
+                self.table.selection_set([p for p in wanted if p in self.rows])
             self.selection_info()
+            if wanted and any(p not in self.rows for p in wanted):
+                self.details.set("Часть записей не найдена. Выберите перенесённые записи вручную.")
         def failed(exc):self.details.set("Ошибка списка: "+str(exc))
         if self.readers is not None:
             self.readers.request("demos",scan,done,failed)
@@ -253,12 +314,21 @@ class DemoPanel:
         if len(selected)==1:
             a=self.annotations.get(selected[0]["path"],{})
             suffix=" | "+a.get("description","")+" | "+", ".join(a.get("tags",[]))
+        groups = len({demo_group(m) for m in selected})
+        if len(selected)==1 and selected[0].get("seed") is not None:
+            suffix=f" | сид {selected[0]['seed']}"+suffix
         self.details.set(f"Выбрано: {len(selected)} | действий: {sum(m['steps'] for m in selected)} | "
-                         "Для валидации нужны разные эпизоды/seed."+suffix)
+                         f"независимых миров: {groups}"+suffix[:100])
+
+    def choose_weights(self):
+        p=filedialog.askopenfilename(parent=self.tab,title="Начальные веса для обучения",
+                                     filetypes=[("PyTorch","*.pt *.pth")])
+        if p:
+            self.submit("model_info",model_info,p)
 
     def choose_resume(self):
         p=filedialog.askopenfilename(filetypes=[("BC checkpoint","*.bc-resume.pt"),("PyTorch","*.pt")])
-        if p:self.resume_path.set(p)
+        if p:self.submit("bc_resume_info",model_info,p)
 
     def import_archive(self):
         p=filedialog.askopenfilename(filetypes=[("Demonstrations","*.zip")])
@@ -308,10 +378,23 @@ class DemoPanel:
         config=BCConfig(epochs=int(self.vars["epochs"].get()),learning_rate=float(self.vars["learning_rate"].get()),
                         sequence_length=int(self.vars["sequence_length"].get()),microbatch=int(self.vars["microbatch"].get()),
                         validation_fraction=float(self.vars["validation_fraction"].get()),seed=seed)
+        if (config.validation_fraction and not self.resume_path.get()
+                and len({demo_group(self.rows[p]) for p in paths}) < 2):
+            if not messagebox.askyesno("Один независимый мир",
+                    "Для проверки качества нужны разные миры. Обучить на всех выбранных записях без валидации?",
+                    parent=self.tab):
+                return None
+            config=replace(config, validation_fraction=0.)
         models=self.root_dir.parent/"models"
         models.mkdir(parents=True,exist_ok=True)
-        path=filedialog.asksaveasfilename(defaultextension=".pt",filetypes=[("PyTorch weights","*.pt *.pth")],
-                                          initialdir=str(models),title="Новый файл обученных весов")
+        initial = {}
+        if self.resume_path.get().endswith(".bc-resume.pt"):
+            original = Path(self.resume_path.get().removesuffix(".bc-resume.pt"))
+            if not original.exists():
+                models = original.parent
+                initial["initialfile"] = original.name
+        path=filedialog.asksaveasfilename(parent=self.tab,defaultextension=".pt",filetypes=[("PyTorch weights","*.pt *.pth")],
+                                          initialdir=str(models),title="Новый файл обученных весов", **initial)
         return (paths,path,config) if path else None
 
     def show_progress(self,p):
@@ -340,24 +423,6 @@ class DemoPanel:
         serial=self.preview_serial
         def done(m):
             if serial!=self.preview_serial:return
-            offsets=[]
-            n=0
-            for chunk in m["chunks"]:
-                offsets.append(n)
-                n+=chunk["count"]
-            cache={"index":None,"data":None}
-            def load(step):
-                i=max(i for i,start in enumerate(offsets) if start<=step)
-                if cache["index"]!=i:
-                    cache.update(index=None,data=None)
-                    # Preserve prefix validation; only a single chunk remains cached.
-                    for j,data in enumerate(iter_chunks(path,m)):
-                        if j==i:
-                            cache.update(index=i,data=data)
-                            break
-                d=cache["data"]
-                k=step-offsets[i]
-                name=self.actions[int(d["actions"][k])]["name"]
-                return d["frames"][k].copy(),d["frames"][k+1].copy(),f"Клавиша {name} | reward {d['rewards'][k]:+.3f}"
-            self.preview_window=FrameViewer(self.tab,self.readers,"demo-frame","Демонстрация "+path.name,n,load)
+            self.preview_window=FrameViewer(self.tab,self.readers,"demo-frame","Демонстрация "+path.name,
+                                            m["steps"],demo_loader(path,m,self.actions))
         self.readers.request("demo-meta",lambda:read_meta(path),done,lambda exc:self.details.set(str(exc)))

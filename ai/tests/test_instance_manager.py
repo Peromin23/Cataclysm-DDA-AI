@@ -254,8 +254,18 @@ class ManagerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             AutonomyConfig(autoscale=True, scale_min=5, scale_max=4)
 
+    def test_random_worlds_and_fixed_zero(self):
+        with self.manager() as manager:
+            self.assertEqual([s.seed for s in manager.slots], [None, None])
+            for args, _ in self.calls:
+                self.assertNotIn("--ai-episode-seed", args)
+        self.calls.clear()
+        with self.manager(seed_mode="fixed", seed=0) as manager:
+            for args, _ in self.calls:
+                self.assertEqual(args[args.index("--ai-episode-seed")+1], "0")
+
     def test_isolated_launch_recovery_and_cleanup(self):
-        with self.manager() as m:
+        with self.manager(seed_mode="sequence") as m:
             vec = m.vector_env
             batch, infos = vec.reset()
             self.assertEqual(batch.shape, (2,)+SHAPE)
@@ -426,7 +436,7 @@ class ManagerTests(unittest.TestCase):
                 m.recover_at(0)
 
     def test_config_and_port(self):
-        for change in ({"base_port":65535},{"seed":0xffffffff},
+        for change in ({"base_port":65535},{"seed_mode":"sequence","seed":0xffffffff},
                        {"frame_source":"bad"},{"heartbeat_interval_sec":30}):
             with self.assertRaises(ValueError):
                 load_config({**self.config,**change},self.root)

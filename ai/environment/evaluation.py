@@ -15,7 +15,7 @@ class EvaluationConfig:
             val=getattr(self,key)
             if type(val) is not int or val < 0:
                 raise ValueError(f"Invalid evaluation {key}")
-        if self.slots < 1 or self.steps < 1 or self.seed+self.slots-1 > 0xffffffff:
+        if not 1 <= self.slots <= 128 or self.steps < 1 or self.seed+self.slots-1 > 0xffffffff:
             raise ValueError("Invalid evaluation slots, steps or seed")
 
 

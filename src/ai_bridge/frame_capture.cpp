@@ -196,7 +196,7 @@ captured_frame frame_capture::read_game_target( SDL_Renderer &renderer, int widt
         require( SDL_ConvertPixels( out_w, out_h, read->format, read->pixels, read->pitch,
                                     SDL_PIXELFORMAT_RGB24, rgb.data(), out_w * 3 ),
                  "convert native game frame to RGB24" );
-        return { std::move( rgb ), std::string( human_observation_profile() ) };
+        return { std::move( rgb ), std::string( human_observation_profile() ), out_w, out_h };
     }
     surface_ptr scaled( SDL_CreateSurface( capture_profile::width, capture_profile::height,
                                            SDL_PIXELFORMAT_RGBA32 ) );
@@ -218,21 +218,24 @@ captured_frame frame_capture::read_game_target( SDL_Renderer &renderer, int widt
 
 void frame_capture::save_bmp( const captured_frame &frame, const std::filesystem::path &path )
 {
-    if( frame.rgb.size() != capture_profile::bytes ) {
+    if( frame.width <= 0 || frame.height <= 0 || frame.width > highlight_frame::max_width ||
+        frame.height > highlight_frame::max_height ||
+        frame.rgb.size() != static_cast<std::size_t>( frame.width ) * frame.height * 3 ) {
         throw std::invalid_argument( "invalid frame size for BMP" );
     }
-    surface_ptr surface( SDL_CreateSurface( capture_profile::width, capture_profile::height,
+    const std::size_t row_bytes = static_cast<std::size_t>( frame.width ) * 3;
+    surface_ptr surface( SDL_CreateSurface( frame.width, frame.height,
                                             SDL_PIXELFORMAT_RGB24 ) );
     if( !surface ) {
         fail( "SDL_CreateSurface for BMP" );
     }
     {
         locked_surface lock( surface.get() );
-        for( int y = 0; y < capture_profile::height; ++y ) {
+        for( int y = 0; y < frame.height; ++y ) {
             std::memcpy( static_cast<std::uint8_t *>( surface->pixels ) +
                          static_cast<std::size_t>( y ) * surface->pitch,
-                         frame.rgb.data() + static_cast<std::size_t>( y ) * capture_profile::row_bytes,
-                         capture_profile::row_bytes );
+                         frame.rgb.data() + static_cast<std::size_t>( y ) * row_bytes,
+                         row_bytes );
         }
     }
     require( SDL_SaveBMP( surface.get(), path.u8string().c_str() ), "SDL_SaveBMP" );

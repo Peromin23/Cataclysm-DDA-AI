@@ -20,6 +20,30 @@ class Var:
 
 
 class StudioTests(unittest.TestCase):
+    def test_sequential_demo_viewing_does_not_reread_prefix(self):
+        from unittest.mock import patch
+        from demo_panel import demo_loader
+        from test_demonstrations import recording,read_meta,iter_chunks
+        with tempfile.TemporaryDirectory() as tmp:
+            path=recording(tmp,n=5)
+            with patch("demo_panel.iter_chunks",wraps=iter_chunks) as stream:
+                load=demo_loader(path,read_meta(path),[{"name":"a"},{"name":"b"}])
+                for i in range(5):
+                    self.assertEqual(int(load(i)[1][0,0,0]),20+i)
+                self.assertEqual(stream.call_count,1)
+                self.assertEqual(int(load(1)[1][0,0,0]),21)
+                self.assertEqual(stream.call_count,2)
+
+    def test_world_modes_preserve_fixed_seeds(self):
+        from studio_settings import apply_world_mode
+        for supplied,random,expected in (({},False,"sequence"),({"seed_mode":"random"},False,"sequence"),
+                ({"seed_mode":"fixed","seed":0},False,"fixed"),({"seed_mode":"fixed"},True,"random")):
+            config=dict(supplied)
+            apply_world_mode(config, random)
+            self.assertEqual(config["seed_mode"], expected)
+            if "seed" in supplied:
+                self.assertEqual(config["seed"], supplied["seed"])
+
     def test_gui_tick_retains_pending_hot_settings_in_outer_scope(self):
         # The real Tk loop reads and clears the pending request. If Python
         # treats it as local, the first active tick raises before refreshing

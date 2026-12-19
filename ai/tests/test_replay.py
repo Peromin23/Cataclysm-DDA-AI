@@ -10,6 +10,23 @@ from environment.replay import ReplayRecorder, load_replay, write_highlight_npz
 
 
 class ReplayTests(unittest.TestCase):
+    def test_catalog_includes_legacy_sessions_and_experiments(self):
+        from environment.replay import session_replays
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            frames=np.zeros((2,3,4,4),np.uint8)
+            paths=[]
+            for base in ("checkpoints", "checkpoints/session", "experiments/job/checkpoints/session"):
+                recorder=ReplayRecorder(root/base/"replays")
+                info=dict(episode_id=1,generation_id="g",capture_profile_id="p",step_id=2,
+                          reason="death", replay_run_id=base, replay_global_step=37)
+                paths.append(recorder.record(0,frames,(frames,-1,True,False,info),0,"A",1))
+            (root/"checkpoints/session/replays/replay-broken.npz").write_bytes(b"partial")
+            rows=session_replays(root/"checkpoints",root/"experiments")
+            self.assertCountEqual([row["path"] for row in rows],paths)
+            self.assertTrue(all(row["global_step"]==37 for row in rows))
+            self.assertEqual(len(session_replays(root/"checkpoints")),2)
+
     def test_terminal_and_retention(self):
         with tempfile.TemporaryDirectory() as directory:
             r=ReplayRecorder(directory,frames=2,keep=1)

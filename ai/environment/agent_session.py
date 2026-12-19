@@ -205,10 +205,12 @@ class AgentSession:
             self.last_transitions = {}
             practice = Practice(**cfg.get("practice", {})) if ppo_config else Practice()
             saved_practice = None
+            saved_expert = None
             self.curriculum = None
             if resume and isinstance(self.model, ModelAdapter):
                 payload = CheckpointManager.read(resume, self.model.torch)
                 saved = payload["metadata"]
+                saved_expert = saved.get("expert_dataset")
                 saved_practice = payload["statistics"].get("practice")
                 del payload
                 expected=dict(factory=factory,architecture=architecture(factory,(inference_options or {}).get('model_options')),manifest_hash=load_manifest()[2],observation_shape=list(self.observation_shape),rewards=rewards)
@@ -219,6 +221,11 @@ class AgentSession:
                     changed.append('capture_profiles')
                 if changed:
                     raise ValueError('Checkpoint несовместим до запуска игр: '+', '.join(changed)+'. Выберите новую модель или совместимые веса.')
+            if (self.eval_config and self.eval_config.interval and isinstance(manager, InstanceManager)
+                    and cfg["base_port"] + len(manager.slots) + self.eval_config.slots - 1 > 65535):
+                raise ValueError("Недостаточно портов для оценки поколений")
+            if ppo_config and ppo_config.bc_coef and not self.expert_paths:
+                raise ValueError("Для bc_coef > 0 выберите записи на вкладке «Демонстрации».")
             if practice.enabled:
                 self.curriculum = Curriculum(practice, saved_practice)
                 manager.curriculum = self.curriculum
@@ -295,6 +302,13 @@ class AgentSession:
                     metadata["action_input"]="previous-action-residual-v1"
                 expert=self.trainer.configure_expert(self.expert_paths,metadata["capture_profiles"])
                 if expert:
+                    if saved_expert:
+                        # Reproduce the original expert order after selecting rows in a different
+                        # order or relocating the recordings. Keep the new paths for future saves.
+                        from .behavior_cloning import match_recordings
+                        items, expert = match_recordings(self.trainer.expert_items, expert, saved_expert)
+                        self.trainer.expert_items = items
+                        self.expert_paths = [entry["path"] for entry in expert]
                     metadata["expert_dataset"]=expert
                 if self.initialized_from:
                     # Lineage is provenance, not a resume compatibility requirement.
@@ -323,7 +337,7 @@ class AgentSession:
                     load_config(dict(self.manager.config, instance_count=ac.scale_max))
                     if not ac.scale_min <= n <= ac.scale_max:
                         raise ValueError("Initial count outside autoscaling range")
-                    if self.manager.config["base_port"] + ac.scale_max + self.eval_config.slots - 1 > 65535:
+                    if self.eval_config.interval and self.manager.config["base_port"] + ac.scale_max + self.eval_config.slots - 1 > 65535:
                         raise ValueError("Invalid autoscaling / evaluation port range")
                 self.autonomy.guard(self, force=True)
                 # A known-good initial snapshot also permits recovery from the first update.
@@ -339,7 +353,7 @@ class AgentSession:
                                   ppo=None if ppo_config is None else asdict(ppo_config),
                                   practice=asdict(practice), rewards=rewards,seed=seed,slots=n,manifest_hash=load_manifest()[2],
                                   capture_profiles=sorted(set(x["capture_profile_id"] for x in self.infos)),
-                                  environment={k:cfg.get(k) for k in ("frame_source","observation_height","seed_mode","seed","offscreen","fixed_layout","character_config","keep_worlds")},
+                                  environment={k:cfg.get(k) for k in ("frame_source","observation_height","seed_mode","seed","offscreen","fixed_layout","character_profile","keep_worlds")},
                                   resume=str(resume) if resume else None,weights=str(checkpoint) if checkpoint else None,
                                   resume_rewards_changed=bool(self.checkpoints and self.checkpoints.resume_rewards_changed),
                                   action_input=self.model_card_metadata["action_input"],
@@ -455,6 +469,7 @@ class AgentSession:
         target = path or self.checkpoints.last_path
         if not target:
             raise RuntimeError("No valid checkpoint")
+        prepared = self.checkpoints.prepare_restore(target, self.trainer, portable=True)
         self._close_evaluation()
         self.trainer.discard()
         # Rebuild Adam and AMP scaler: a failed unscale/step may leave an
@@ -469,7 +484,7 @@ class AgentSession:
         if self.model.device.type == "cuda":
             self.model.torch.cuda.empty_cache()
         try:
-            statistics = self.checkpoints.restore(target, self.trainer, self.rng, portable=True)
+            statistics = self.checkpoints.apply_restore(prepared, self.trainer, self.rng)
             self.last_evaluated = statistics.get("last_evaluated",0)
             # Worlds are not rolled back; discard hidden state of the old policy.
             if hasattr(self.model,"reset_memory"):
@@ -575,7 +590,7 @@ class AgentSession:
         auto = AutonomyConfig(**autonomy) if training and autonomy is not None else None
         ev = EvaluationConfig(**evaluation) if training and evaluation is not None else None
         effective_eval = ev if ev is not None else self.eval_config
-        if effective_eval is not None and (effective_eval.slots > 128 or self.manager.config["base_port"] + count + effective_eval.slots - 1 > 65535):
+        if effective_eval is not None and effective_eval.interval and (effective_eval.slots > 128 or self.manager.config["base_port"] + count + effective_eval.slots - 1 > 65535):
             raise ValueError("Evaluation port range or instance count is invalid")
         for value in (checkpoint_interval, checkpoint_keep):
             if value is not None and (type(value) is not int or value < 1):
@@ -613,7 +628,7 @@ class AgentSession:
                 load_config(dict(self.manager.config, instance_count=auto.scale_max))
                 if not auto.scale_min <= count <= auto.scale_max:
                     raise ValueError("Requested count outside autoscaling range")
-                if effective_eval is not None and self.manager.config["base_port"] + auto.scale_max + effective_eval.slots - 1 > 65535:
+                if effective_eval is not None and effective_eval.interval and self.manager.config["base_port"] + auto.scale_max + effective_eval.slots - 1 > 65535:
                     raise ValueError("Autoscaling and evaluation port ranges overlap the limit")
             self.autonomy.config = auto
             self.autonomy.next_check = 0.0
@@ -701,6 +716,10 @@ class AgentSession:
                         self._initial(i, *rows[i])
             if self.trainer is not None:
                 self.trainer.slots = count
+                if (cfg.microbatch, cfg.sequence_length, cfg.minibatch) != (
+                        self.trainer.config.microbatch, self.trainer.config.sequence_length,
+                        self.trainer.config.minibatch):
+                    self.trainer.expert_stream = None
                 self.trainer.config = cfg
                 for group in self.trainer.optimizer.param_groups:
                     group["lr"] = cfg.learning_rate
@@ -842,6 +861,11 @@ class AgentSession:
                 self._notify('checkpoint')
                 saved = self.save_checkpoint()
                 result = dict(checkpoint=saved, rewards=self.checkpoints.metadata.get("rewards", {}))
+            elif self.trainer is not None and self.checkpoints is not None:
+                saved = self.checkpoints.last_path
+                if saved and Path(saved).is_file():
+                    result = dict(checkpoint=saved, rewards=self.checkpoints.metadata.get("rewards", {}),
+                                  previous_checkpoint=True)
         finally:
             self._notify('closing')
             self.close()
@@ -1115,11 +1139,6 @@ class AgentSession:
 
     def stop_recording(self):
         self._finish_demo("stopped")
-        if self.recorder is not None:
-            try:
-                self.recorder.close()
-            except Exception as exc:
-                self._event('Replay writer: '+str(exc))
         self.demo_root=None
         self._event("Запись демонстрации остановлена")
 
@@ -1358,6 +1377,7 @@ class AgentSession:
             rec = self.records[i]
             action = rec["action"]
             row.update(rec, episode_id=info["episode_id"], step_id=info["step_id"],
+                       seed=info.get("seed", row.get("seed")),
                        action_name="—" if action is None else self.actions[action]["name"],
                        fault=self.faults.get(i, ""), capture_profile=info["capture_profile_id"])
             # These are accepted agent observations, not an extra capture request.
@@ -1422,6 +1442,14 @@ class AgentSession:
         self.pending_settings = None
         self._finish_demo("stopped")
         self.demo_root=None
+        # A background highlight may still be publishing its last archive.
+        recorder, self.recorder = self.recorder, None
+        if recorder is not None:
+            try:
+                recorder.close()
+            except Exception as exc:
+                self._event("Replay writer: " + str(exc))
+                self._history_call("event", self.total_steps, "replay_error", {"error": str(exc)})
         self._history_sample(force=True)
         self.history.close('failed' if self.trainer is not None and self.trainer.failed else 'stopped')
         m, self.manager = self.manager, None
