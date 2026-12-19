@@ -13,6 +13,21 @@ from studio_widgets import update_rows,scroll_form
 from studio_analytics import AnalyticsPanel
 
 
+# Optional experiment. Keep installed reward files and the original presets intact.
+MENU_REWARDS = dict(idle_grace_steps=1, idle_penalty=-0.03, idle_limit=-0.05,
+                    useful_bonus=3, damage=-0.15, healing=0.03, death=-50, crash=-50)
+
+
+def idle_total(count, grace, penalty, limit):
+    """Undiscounted idle component for a fresh streak, matching reward_config::idle_cost."""
+    extra = max(0, count - grace)
+    if not limit or not penalty:
+        return extra * penalty
+    return (min(extra, 70) * penalty
+            + min(max(0, extra - 70), 200) * (penalty + limit) / 2
+            + max(0, extra - 270) * limit)
+
+
 _NEED_NAMES = {"health":"Здоровье","hydration":"Вода","nutrition":"Питание","alertness":"Бодрость"}
 _REWARD_NAMES = {
     "state":"Состояние", "change":"Изменение потребностей", "event":"События", "survival":"Выживание",
@@ -145,12 +160,17 @@ class StudioPanels:
             for key, value in dict(idle_grace_steps=30, idle_penalty=-0.01,
                                    idle_limit=-0.05, useful_bonus=3).items():
                 self.reward_fields[key].set(str(value))
+        self.idle_preview = tk.StringVar()
+        for key in ("idle_grace_steps", "idle_penalty", "idle_limit"):
+            self.reward_fields[key].trace_add("write", self.preview_idle)
+        ttk.Label(rewards, textvariable=self.idle_preview, wraplength=920).pack(anchor="w")
         ttk.Label(rewards, wraplength=920, text="После порога первые 70 действий получают обычный штраф, "
                   "следующие 200 — средний между обычным и предельным, далее — предельный. Бонус за "
                   "полезное действие начисляется не чаще раза в игровой час для каждого навыка.").pack(anchor="w")
         bar = ttk.Frame(rewards)
         bar.pack(fill="x")
-        for label, fn in (("Перечитать", self.reload_rewards), ("Учебный профиль", practice_preset), ("Сохранить", self.save_rewards)):
+        for label, fn in (("Перечитать", self.reload_rewards), ("Учебный профиль", practice_preset),
+                          ("Меньше меню", self.menu_profile), ("Сохранить", self.save_rewards)):
             widget = ttk.Button(bar, text=label, command=fn)
             widget.pack(side="left", padx=4)
             settings_widgets.append((widget, "normal"))
@@ -158,7 +178,10 @@ class StudioPanels:
             widget = ttk.Button(bar, text=title, command=lambda d=dynamic: self.activity_profile(d))
             widget.pack(side="left", padx=4)
             settings_widgets.append((widget, "normal"))
-        ttk.Label(rewards, text="Профили меняют только новые коэффициенты. Сохраните изменения перед запуском. Кривые и веса потребностей не меняются.").pack(anchor="w", pady=10)
+        ttk.Label(rewards, wraplength=920, justify="left",
+                  text="«Меньше меню» меняет штрафы за простой, урон, смерть и вылет, награды за лечение "
+                       "и полезные действия. Рекомендуется γ = 0.9995 и 0 секунд на дисконт в настройках PPO. "
+                       "Профили заполняют поля. Нажмите «Сохранить» перед запуском.").pack(anchor="w", pady=10)
         self.stats_text = tk.StringVar(value="Нет данных")
         ttk.Label(stats, textvariable=self.stats_text, justify="left", wraplength=1100).pack(fill="x")
         panes = ttk.Panedwindow(stats, orient="horizontal")
@@ -237,6 +260,24 @@ class StudioPanels:
         cfg = read_json(self.config.get())
         path = Path(cfg.get("reward_config", "ai/config/rewards.json")).expanduser()
         return (self.root_path / path).resolve() if not path.is_absolute() else path.resolve()
+
+    def menu_profile(self):
+        for key, value in MENU_REWARDS.items():
+            self.reward_fields[key].set(str(value))
+        self.status.set("«Меньше меню» выбран. Проверьте коэффициенты и сохраните награды перед запуском.")
+
+    def preview_idle(self, *_):
+        try:
+            grace = int(self.reward_fields["idle_grace_steps"].get())
+            penalty = float(self.reward_fields["idle_penalty"].get())
+            limit = float(self.reward_fields["idle_limit"].get())
+            if (not 0 <= grace < 2**64 or not math.isfinite(penalty) or not math.isfinite(limit)
+                    or penalty > 0 or (limit and (limit > penalty or not penalty))):
+                raise ValueError
+            parts = [f"{n} → {idle_total(n, grace, penalty, limit):.2f}" for n in (5, 10, 49, 100, 300)]
+            self.idle_preview.set("Суммарный штраф за серию действий без игрового времени    " + "    |    ".join(parts))
+        except (ValueError, OverflowError):
+            self.idle_preview.set("Проверьте порог и штрафы бездействия.")
 
     def activity_profile(self, dynamic):
         for key, value in self.activity_defaults.items():

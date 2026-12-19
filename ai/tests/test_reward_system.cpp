@@ -211,6 +211,29 @@ int main() {
         rejected = true;
     }
     assert( rejected );
+    // Studio's optional menu profile. The time-advancing action resets the streak.
+    reward_config menu;
+    menu.idle_grace_steps = 1;
+    menu.idle_penalty = -0.03;
+    menu.idle_limit = -0.05;
+    reward_system navigation;
+    navigation.configure( menu );
+    double idle_total = 0;
+    for( int i = 1; i <= 300; ++i ) {
+        navigation.start( 0, pos );
+        idle_total += navigation.finish( 0, pos, false ).total;
+        if( i == 49 ) {
+            eq( idle_total, -1.44 );
+        }
+    }
+    eq( idle_total, -11.55 );
+    navigation.start( 0, pos );
+    assert( navigation.finish( 1, pos, false ).details.count( "event.idle" ) == 0 );
+    navigation.start( 1, pos );
+    eq( navigation.finish( 1, pos, false ).total, 0 );
+    navigation.start( 1, pos );
+    eq( navigation.finish( 1, pos, false ).total, -0.03 );
+
     reward_config staged;
     staged.idle_grace_steps = 30;
     staged.idle_penalty = -0.01;

@@ -4,6 +4,12 @@ Dates UTC. Experimental releases; game, agent and installer versions are indepen
 
 ## Unreleased
 
+## 0.2.12 — 2026-12-19 (experimental)
+- Try the optional «Меньше меню» preset in Studio and preview the total idle charge for common action sequences. Existing reward files and profiles keep their original values until explicitly saved.
+- Select initial weights separately from BC resume, train on one world with explicit confirmation and recover the original dataset split after moving demonstrations.
+- Improve random world selection, viewport sizing, native HD frame diagnostics, event discovery and replay shutdown.
+- Keep valid PPO updates through checkpoint retries and early cancellation. Preserve confirmed transitions on restart failures and reject unconfirmed practice worlds before committing a resize.
+
 ## 0.2.11 — 2026-12-18 (experimental)
 - Studio keeps the first three training slots in ordinary worlds by default. Additional slots rotate through drinking, bandaging, eating and sleeping. The slot threshold, attempt limits and success targets are configurable.
 - Resume restores progress for each practice slot. Evaluation uses ordinary worlds and survival statistics exclude practice outcomes.

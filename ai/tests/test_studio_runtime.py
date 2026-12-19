@@ -20,6 +20,37 @@ class Var:
 
 
 class StudioTests(unittest.TestCase):
+    def test_menu_profile_and_legacy_idle_preview(self):
+        from studio_panels import StudioPanels, MENU_REWARDS, idle_total
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            panels=StudioPanels.__new__(StudioPanels)
+            panels.root_path=Path(tmp)
+            panels.status,panels.reward_label,panels.idle_preview=Var(""),Var(""),Var("")
+            panels.activity_defaults={}
+            panels.reward_fields={k:Var("") for k in MENU_REWARDS}
+            cfg=Path(tmp)/"environment.json"
+            cfg.write_text('{"reward_config":"weights.json"}',encoding="utf-8")
+            panels.config=Var(str(cfg))
+            out=Path(tmp)/"weights.json"
+            prior=json.loads((Path(__file__).resolve().parents[1]/"config/rewards.json").read_text())
+            prior["visit_new_tile"]=0.007
+            out.write_text(json.dumps(prior),encoding="utf-8")
+            panels.reload_rewards()
+            panels.menu_profile()
+            panels.preview_idle()
+            self.assertIn("49 → -1.44",panels.idle_preview.get())
+            self.assertEqual(json.loads(out.read_text()),prior)
+            panels.save_rewards()
+            self.assertEqual(json.loads(out.read_text()),prior | MENU_REWARDS)
+            panels.reward_fields["idle_penalty"].set("-")
+            panels.preview_idle()
+            self.assertIn("Проверьте",panels.idle_preview.get())
+        self.assertAlmostEqual(idle_total(101,100,-.001,0),-.001)
+        self.assertEqual(idle_total(30,30,-.01,-.05),0)
+        for n,expected in [(1,0),(2,-.03),(71,-2.1),(72,-2.14),(271,-10.1),(272,-10.15)]:
+            self.assertAlmostEqual(idle_total(n,1,-.03,-.05),expected)
+
     def test_sequential_demo_viewing_does_not_reread_prefix(self):
         from unittest.mock import patch
         from demo_panel import demo_loader
